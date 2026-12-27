@@ -128,7 +128,7 @@ async function installStudioMocks(page: Page, state: {
     const url = new URL(req.url());
     const path = url.pathname;
     const method = req.method();
-    const sid = req.headers()['x-small-fling-session'] || 'default';
+    const sid = req.headers()['x-rehydrate-session'] || 'default';
     state.sessionHeadersSeen.add(sid);
 
     if (!state.sessions.some((s) => s.session_id === sid)) {
@@ -606,7 +606,7 @@ test.describe('Per-group Stop, Unified Stop CTA, Chevron Persistence, Cross-Bund
     await expect(page1.getByTestId('session-manager-btn')).toBeVisible();
     await expect(page2.getByTestId('session-manager-btn')).toBeVisible();
 
-    // Two distinct windows must generate two distinct X-Small-Fling-Session IDs!
+    // Two distinct windows must generate two distinct X-Rehydrate-Session IDs!
     await expect.poll(() => mockState.sessionHeadersSeen.size).toBeGreaterThanOrEqual(2);
 
     // Open Session Manager popover on page1, create a new session, verify switch & terminate

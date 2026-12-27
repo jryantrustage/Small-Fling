@@ -211,7 +211,7 @@ def isolated_env(tmp_path):
 
 def test_dynamic_session_database_provisioning_map_json_and_cleanup(isolated_env):
     """Creating a session dynamically generates its own DB, stores unique projects & normalized _map.md JSON, and drops cleanly."""
-    assert make_session_db_name("sess_abc123").startswith("small_fling_sess_")
+    assert make_session_db_name("sess_abc123").startswith("rehydrate_sess_")
     assert len(make_session_db_name("x" * 100)) <= 63
 
     client = TestClient(server_main.app)
@@ -323,19 +323,19 @@ def test_capture_stores_thumbnail_and_highres_in_session_db_for_review(isolated_
 
     # Note: we intentionally did NOT write `frame_00001_00024_db_review.png` to disk —
     # both endpoints MUST fetch directly from the session DB `frame_images` table!
-    hi_resp = client.get(f"/api/frames/{fid}/image", headers={"X-Small-Fling-Session": sid})
+    hi_resp = client.get(f"/api/frames/{fid}/image", headers={"X-Rehydrate-Session": sid})
     assert hi_resp.status_code == 200
     assert hi_resp.headers.get("content-type") == "image/png"
-    assert hi_resp.headers.get("X-Small-Fling-Image-Source") == "session_db_highres"
+    assert hi_resp.headers.get("X-Rehydrate-Image-Source") == "session_db_highres"
     assert hi_resp.content == png_bytes
 
     th_resp = client.get(
         f"/api/frames/{fid}/thumbnail?w=384&h=216&q=80&fmt=webp",
-        headers={"X-Small-Fling-Session": sid},
+        headers={"X-Rehydrate-Session": sid},
     )
     assert th_resp.status_code == 200
     assert th_resp.headers.get("content-type") == "image/webp"
-    assert th_resp.headers.get("X-Small-Fling-Image-Source") == "session_db_thumbnail"
+    assert th_resp.headers.get("X-Rehydrate-Image-Source") == "session_db_thumbnail"
     assert len(th_resp.content) > 0
 
     ov = client.get(f"/api/sessions/{sid}/database").json()["database"]
@@ -655,7 +655,7 @@ async def test_delete_project_drops_dynamic_backend_tables_and_preserves_sibling
         reset_current_session_id(tok)
 
     # Delete Part 1 via REST API -> p1's 4 dynamic tables MUST be dropped; p2 & bundle_dixui stay!
-    del1 = client.delete(f"/api/projects/{p1['id']}", headers={"X-Small-Fling-Session": sid})
+    del1 = client.delete(f"/api/projects/{p1['id']}", headers={"X-Rehydrate-Session": sid})
     assert del1.status_code == 200
     assert sorted(del1.json()["dropped_tables"]) == exp_p1
     assert session_db_manager.list_project_dynamic_tables(p1["id"], session_id=sid) == []
@@ -664,7 +664,7 @@ async def test_delete_project_drops_dynamic_backend_tables_and_preserves_sibling
     assert session_db_manager.get_bundle_map_record("bundle_dixui", session_id=sid) is not None
 
     # Delete Part 2 (last part of bundle_dixui) -> p2's 4 dynamic tables dropped AND bundle_dixui map purged; p_alpha untouched!
-    del2 = client.delete(f"/api/projects/{p2['id']}", headers={"X-Small-Fling-Session": sid})
+    del2 = client.delete(f"/api/projects/{p2['id']}", headers={"X-Rehydrate-Session": sid})
     assert del2.status_code == 200
     assert sorted(del2.json()["dropped_tables"]) == exp_p2
     assert session_db_manager.list_project_dynamic_tables(p2["id"], session_id=sid) == []
@@ -673,7 +673,7 @@ async def test_delete_project_drops_dynamic_backend_tables_and_preserves_sibling
     assert session_db_manager.list_project_dynamic_tables(p_alpha["id"], session_id=sid) == exp_alpha
 
     # Delete bundle_alpha via bundle delete endpoint -> p_alpha's dynamic tables dropped!
-    del_b = client.delete("/api/projects/bundle/bundle_alpha", headers={"X-Small-Fling-Session": sid})
+    del_b = client.delete("/api/projects/bundle/bundle_alpha", headers={"X-Rehydrate-Session": sid})
     assert del_b.status_code == 200
     assert sorted(del_b.json()["dropped_tables"]) == exp_alpha
     assert session_db_manager.list_project_dynamic_tables(p_alpha["id"], session_id=sid) == []
@@ -809,7 +809,7 @@ async def test_delete_session_drops_all_descendant_projects_maps_files_and_dynam
     assert session_db_manager.list_project_dynamic_tables(ps1["id"], session_id=sid_sur) == exp_sur_tables
 
     # Delete Victim Session -> ALL descendant objects MUST be dropped/deleted!
-    del_resp = client.delete(f"/api/sessions/{sid_vic}", headers={"X-Small-Fling-Session": sid_sur})
+    del_resp = client.delete(f"/api/sessions/{sid_vic}", headers={"X-Rehydrate-Session": sid_sur})
     assert del_resp.status_code == 200
     desc_rep = del_resp.json()["deleted_descendants"]
     assert pv1["id"] in desc_rep["deleted_project_ids"]

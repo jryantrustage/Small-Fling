@@ -38,8 +38,19 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const isFetchingSessionsRef = useRef<boolean>(false);
+  const openRef = useRef<boolean>(open);
+  const anyRunningRef = useRef<boolean>(false);
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
+  useEffect(() => {
+    anyRunningRef.current = sessions.some((s) => s.is_any_dag_running);
+  }, [sessions]);
 
   const fetchSessions = useCallback(async () => {
+    if (isFetchingSessionsRef.current) return;
+    isFetchingSessionsRef.current = true;
     try {
       const res = await fetch(`${apiBase}/api/sessions`);
       if (!res.ok) return;
@@ -50,15 +61,20 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
       if (typeof data?.current_session_id === 'string' && data.current_session_id) {
         setCurrentSessionIdState(data.current_session_id);
       }
-    } catch {}
+    } catch {} finally {
+      isFetchingSessionsRef.current = false;
+    }
   }, [apiBase]);
 
   useEffect(() => {
     void fetchSessions();
+    let pollTick = 0;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void fetchSessions();
-      }
+      if (document.visibilityState !== 'visible') return;
+      pollTick += 1;
+      // Poll every 4s while popover is open or a pipeline is active; calm 12s cadence when collapsed & idle
+      if (!openRef.current && !anyRunningRef.current && pollTick % 3 !== 0) return;
+      void fetchSessions();
     }, 4000);
 
     const onWsSessionsUpdated = (ev: Event) => {
@@ -84,14 +100,14 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
       }, 650);
     };
 
-    window.addEventListener('small-fling:sessions-updated', onWsSessionsUpdated);
-    window.addEventListener('small-fling:hierarchy-progress-refresh', onProgressRefresh);
+    window.addEventListener('rehydrate:sessions-updated', onWsSessionsUpdated);
+    window.addEventListener('rehydrate:hierarchy-progress-refresh', onProgressRefresh);
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     return () => {
       window.clearInterval(timer);
       if (progressRefreshTimer !== null) window.clearTimeout(progressRefreshTimer);
-      window.removeEventListener('small-fling:sessions-updated', onWsSessionsUpdated);
-      window.removeEventListener('small-fling:hierarchy-progress-refresh', onProgressRefresh);
+      window.removeEventListener('rehydrate:sessions-updated', onWsSessionsUpdated);
+      window.removeEventListener('rehydrate:hierarchy-progress-refresh', onProgressRefresh);
       window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     };
   }, [fetchSessions]);
@@ -321,7 +337,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
           className="session-manager-popover"
           data-testid="session-manager-popover"
           role="dialog"
-          aria-label="Active Small-Fling Sessions"
+          aria-label="Active Rehydrate Sessions"
         >
           <div className="session-popover-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -486,7 +502,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                         data-testid={`session-db-badge-${s.session_id}`}
                         title={`Dynamic Session Database (${(s.db_backend || 'sqlite').toUpperCase()}): ${s.db_name}`}
                       >
-                        {(s.db_backend === 'postgres' ? 'PG' : 'DB')}·{s.db_name.replace(/^small_fling_sess_/, '')}
+                        {(s.db_backend === 'postgres' ? 'PG' : 'DB')}·{s.db_name.replace(/^(?:rehydrate|small_fling)_sess_/, '')}
                       </span>
                     )}
                     {s.active_project_name && (

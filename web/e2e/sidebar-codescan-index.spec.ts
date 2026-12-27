@@ -1088,7 +1088,7 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
 
     // Must NOT open any "Create New Project" modal dialog or prompt for a project name
     await expect(page.getByText('Create New Project')).toHaveCount(0);
-    await expect(page.getByPlaceholder('e.g. Small-Fling Core')).toHaveCount(0);
+    await expect(page.getByPlaceholder('e.g. Rehydrate Core')).toHaveCount(0);
 
     // Must immediately dispatch POST /api/projects/auto-create-and-run with async_run: true
     await expect.poll(() => autoRunRequests.length, { timeout: 5000 }).toBe(1);

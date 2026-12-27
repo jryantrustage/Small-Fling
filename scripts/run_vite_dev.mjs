@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Resilient auto-restarting supervisor for the Small-Fling Vite dev server.
+ * Resilient auto-restarting supervisor for the Rehydrate Vite dev server.
  *
  * Prevents silent web-server abends and port-5173 collisions by:
  * 1. Proactively detecting and reclaiming any stale listener on the target port
@@ -47,8 +47,15 @@ function appendLog(filePath, level, message) {
 const rawArgs = process.argv.slice(2)
 const viteArgs = rawArgs[0] === '--' ? rawArgs.slice(1) : rawArgs
 
+function envFirst(...names) {
+  for (const n of names) {
+    if (process.env[n] !== undefined && process.env[n] !== '') return process.env[n]
+  }
+  return undefined
+}
+
 // Support override command via env for automated testing of supervisor restart behavior
-const customScript = process.env.SMALL_FLING_VITE_SUPERVISOR_TARGET || ''
+const customScript = envFirst('REHYDRATE_VITE_SUPERVISOR_TARGET', 'SMALL_FLING_VITE_SUPERVISOR_TARGET') || ''
 const targetEntry = customScript ? path.resolve(customScript) : VITE_BIN
 const targetCwd = customScript ? process.cwd() : WEB_DIR
 
@@ -70,35 +77,33 @@ const TARGET_PORT = parseTargetPort(viteArgs)
 
 // FastAPI backend self-healing watchdog configuration:
 // Enabled by default for standard studio runs (no custom test target) unless explicitly disabled
-// via SMALL_FLING_AUTO_ENSURE_BACKEND=0. Never interferes with an active/starting debugpy or
+// via REHYDRATE_AUTO_ENSURE_BACKEND=0. Never interferes with an active/starting debugpy or
 // standalone FastAPI supervisor; only self-heals when port 8000 is persistently ECONNREFUSED
 // with zero backend processes running.
-const BACKEND_PORT = Number(process.env.SMALL_FLING_BACKEND_PORT || process.env.SERVER_PORT || 8000)
-const AUTO_ENSURE_BACKEND =
-  process.env.SMALL_FLING_AUTO_ENSURE_BACKEND !== undefined
-    ? process.env.SMALL_FLING_AUTO_ENSURE_BACKEND !== '0'
-    : !customScript
+const BACKEND_PORT = Number(envFirst('REHYDRATE_BACKEND_PORT', 'SMALL_FLING_BACKEND_PORT', 'SERVER_PORT') || 8000)
+const autoEnsureRaw = envFirst('REHYDRATE_AUTO_ENSURE_BACKEND', 'SMALL_FLING_AUTO_ENSURE_BACKEND')
+const AUTO_ENSURE_BACKEND = autoEnsureRaw !== undefined ? autoEnsureRaw !== '0' : !customScript
 const BACKEND_WATCHDOG_GRACE_MS = Math.max(
   0,
-  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_GRACE_MS || 12_000)
+  Number(envFirst('REHYDRATE_BACKEND_WATCHDOG_GRACE_MS', 'SMALL_FLING_BACKEND_WATCHDOG_GRACE_MS') || 12_000)
 )
 const BACKEND_WATCHDOG_INTERVAL_MS = Math.max(
   250,
-  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_INTERVAL_MS || 5_000)
+  Number(envFirst('REHYDRATE_BACKEND_WATCHDOG_INTERVAL_MS', 'SMALL_FLING_BACKEND_WATCHDOG_INTERVAL_MS') || 5_000)
 )
 const BACKEND_WATCHDOG_THRESHOLD = Math.max(
   1,
-  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD || 5)
+  Number(envFirst('REHYDRATE_BACKEND_WATCHDOG_THRESHOLD', 'SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD') || 5)
 )
 const BACKEND_WATCHDOG_COOLDOWN_MS = Math.max(
   2_000,
-  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_COOLDOWN_MS || 30_000)
+  Number(envFirst('REHYDRATE_BACKEND_WATCHDOG_COOLDOWN_MS', 'SMALL_FLING_BACKEND_WATCHDOG_COOLDOWN_MS') || 30_000)
 )
 const BACKEND_WATCHDOG_HUNG_THRESHOLD = Math.max(
   BACKEND_WATCHDOG_THRESHOLD + 2,
-  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_HUNG_THRESHOLD || 18)
+  Number(envFirst('REHYDRATE_BACKEND_WATCHDOG_HUNG_THRESHOLD', 'SMALL_FLING_BACKEND_WATCHDOG_HUNG_THRESHOLD') || 18)
 )
-const PYTHON_EXECUTABLE = process.env.SMALL_FLING_PYTHON || 'python'
+const PYTHON_EXECUTABLE = envFirst('REHYDRATE_PYTHON', 'SMALL_FLING_PYTHON') || 'python'
 
 function canBindPort(port, host) {
   return new Promise((resolve) => {
@@ -246,10 +251,10 @@ function inspectActiveExternalBackendProcess() {
   // 2. On Windows, verify no debugpy, standalone python server/main.py, run_fastapi_server.py,
   // or ports:clean server task is mid-startup. Use -EncodedCommand (UTF-16LE Base64) so
   // PowerShell CLI argument parsing never strips quotes around -Filter or regex patterns.
-  const customPattern = process.env.SMALL_FLING_EXTERNAL_BACKEND_PATTERN || ''
+  const customPattern = envFirst('REHYDRATE_EXTERNAL_BACKEND_PATTERN', 'SMALL_FLING_EXTERNAL_BACKEND_PATTERN') || ''
   const shouldInspectProcesses =
     process.platform === 'win32' &&
-    (Boolean(customPattern) || (BACKEND_PORT === 8000 && !process.env.SMALL_FLING_FASTAPI_SUPERVISOR_TARGET))
+    (Boolean(customPattern) || (BACKEND_PORT === 8000 && !envFirst('REHYDRATE_FASTAPI_SUPERVISOR_TARGET', 'SMALL_FLING_FASTAPI_SUPERVISOR_TARGET')))
   if (shouldInspectProcesses) {
     try {
       const matchExpr =
@@ -304,22 +309,31 @@ function launchManagedBackend(reason) {
   lastBackendAutoLaunchAt = Date.now()
   const msg = `FastAPI backend on port ${BACKEND_PORT} unreachable (${reason}) — auto-launching supervised FastAPI backend...`
   appendLog(VITE_LOG_FILE, 'WARN', msg)
-  console.warn(`[Vite Supervisor] ${msg}`)
+  try {
+    console.warn(`[Vite Supervisor] ${msg}`)
+  } catch {
+    // Ignore EPIPE if parent IDE terminal ConPTY closed
+  }
 
   const childEnv = {
     ...process.env,
     PYTHONUNBUFFERED: '1',
     PYTHONIOENCODING: 'utf-8',
     SERVER_PORT: String(BACKEND_PORT),
-    SMALL_FLING_SUPERVISOR_EXCLUDE_PIDS: String(process.pid),
+    REHYDRATE_SUPERVISOR_EXCLUDE_PIDS: String(process.pid),
+    REHYDRATE_FASTAPI_DETACHED_STDIO: '1',
   }
 
+  // Use stdio='ignore' for auto-launched FastAPI so a closed/un-drained IDE ConPTY pipe
+  // can NEVER fill its buffer and deadlock FastAPI stdout/stderr writes overnight.
+  // All FastAPI diagnostics and supervisor events still write to backend.log & backend_supervisor.log.
   const backendProc = spawn(
     PYTHON_EXECUTABLE,
     [FASTAPI_SUPERVISOR_SCRIPT, '--port', String(BACKEND_PORT)],
     {
       cwd: PROJECT_ROOT,
-      stdio: ['ignore', 'inherit', 'inherit'],
+      stdio: 'ignore',
+      detached: process.platform !== 'win32',
       env: childEnv,
     }
   )
@@ -379,7 +393,8 @@ async function runBackendWatchdogTick() {
     const extBackend = inspectActiveExternalBackendProcess()
     if (extBackend.active) {
       if (consecutiveBackendRefused >= BACKEND_WATCHDOG_HUNG_THRESHOLD) {
-        const allowRecoverDebugpy = process.env.SMALL_FLING_AUTO_RECOVER_HUNG_DEBUGPY === '1'
+        const allowRecoverDebugpy =
+          envFirst('REHYDRATE_AUTO_RECOVER_HUNG_DEBUGPY', 'SMALL_FLING_AUTO_RECOVER_HUNG_DEBUGPY') === '1'
         if (!extBackend.isDebugpy && !extBackend.isSupervised) {
           const hungMsg = `Unresponsive orphaned FastAPI process pid=${extBackend.pid} refused port ${BACKEND_PORT} ${consecutiveBackendRefused}x — reclaiming and auto-launching supervised FastAPI backend.`
           appendLog(VITE_LOG_FILE, 'WARN', hungMsg)
@@ -390,7 +405,7 @@ async function runBackendWatchdogTick() {
           return
         }
         if (extBackend.isDebugpy && allowRecoverDebugpy) {
-          const dbgRecoverMsg = `Hung debugpy FastAPI pid=${extBackend.pid} refused port ${BACKEND_PORT} ${consecutiveBackendRefused}x — recycling per SMALL_FLING_AUTO_RECOVER_HUNG_DEBUGPY=1.`
+          const dbgRecoverMsg = `Hung debugpy FastAPI pid=${extBackend.pid} refused port ${BACKEND_PORT} ${consecutiveBackendRefused}x — recycling per REHYDRATE_AUTO_RECOVER_HUNG_DEBUGPY=1.`
           appendLog(VITE_LOG_FILE, 'WARN', dbgRecoverMsg)
           forceKillChildTree(extBackend.pid)
           launchManagedBackend(`HUNG_DEBUGPY_PID_${extBackend.pid}_x${consecutiveBackendRefused}`)
@@ -483,7 +498,7 @@ async function startChild() {
       // Prevent Vite's setupSIGTERMListener from binding process.stdin.on('end', closeServerAndExit).
       CI: 'true',
       FORCE_COLOR: process.env.FORCE_COLOR || '1',
-      SMALL_FLING_VITE_SUPERVISED: '1',
+      REHYDRATE_VITE_SUPERVISED: '1',
     },
   })
 

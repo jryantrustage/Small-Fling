@@ -68,7 +68,7 @@ function Save-DeviceCache($key, $addr) {
 }
 
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host "  MATRIX CAPTURE: WIRELESS PIXEL DEVICE MANAGER" -ForegroundColor Green
+Write-Host "  REHYDRATE: WIRELESS PIXEL DEVICE MANAGER" -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Cyan
 
 # Handle Pairing Action
@@ -282,17 +282,17 @@ if ($Action -in @("install", "all")) {
     }
 
     Write-Host "Configuring overlay permissions..." -ForegroundColor Cyan
-    adb -s $chosenSerial shell appops set com.matrixcapture.app SYSTEM_ALERT_WINDOW allow
+    adb -s $chosenSerial shell appops set com.rehydrate.app SYSTEM_ALERT_WINDOW allow
 }
 
 # 4. Launch App
 if ($Action -in @("launch", "all")) {
-    Write-Host "`n[4/4] Launching Matrix Capture on $devLabel ($chosenSerial)..." -ForegroundColor Yellow
-    adb -s $chosenSerial shell am start -n com.matrixcapture.app/.ui.MainActivity
+    Write-Host "`n[4/4] Launching Rehydrate on $devLabel ($chosenSerial)..." -ForegroundColor Yellow
+    adb -s $chosenSerial shell am start -n com.rehydrate.app/.ui.MainActivity
 }
 
 # 5. Stream Logcat if requested
 if ($Action -in @("logs", "all")) {
     Write-Host "`n[+] Wireless debugging active! Streaming logcat for $devLabel (Press Ctrl+C to stop)..." -ForegroundColor Green
-    adb -s $chosenSerial logcat -v time -s "MatrixCapture:*" "DesktopPaginationService:*" "FloatingOverlayService:*" "CaptureViewModel:*" "SegmentRecorderService:*" "KioskManager:*"
+    adb -s $chosenSerial logcat -v time -s "Rehydrate:*" "DesktopPaginationService:*" "FloatingOverlayService:*" "CaptureViewModel:*" "SegmentRecorderService:*" "KioskManager:*"
 }

@@ -143,7 +143,7 @@ test.describe('File-Level Background Swarm Stats & Session DB Badge', () => {
                 is_default: true,
                 is_current: true,
                 db_backend: 'postgres',
-                db_name: 'small_fling_sess_default',
+                db_name: 'rehydrate_sess_default',
                 active_project_id: dixuiProject.id,
                 active_project_name: dixuiProject.name,
                 device_model: 'pixel_8',
@@ -245,7 +245,7 @@ test.describe('File-Level Background Swarm Stats & Session DB Badge', () => {
     });
 
     await page.goto('/');
-    await expect(page.getByTestId('matrix-capture-studio')).toBeVisible();
+    await expect(page.getByTestId('rehydrate-studio')).toBeVisible();
 
     // 1. Open Session Manager popover and confirm dynamic PostgreSQL session database badge is displayed!
     await page.getByTestId('session-manager-btn').click();

@@ -69,9 +69,9 @@
         {
             "label": "adb: install and run",
             "type": "shell",
-            "command": "adb -s 192.168.86.81:44605 install -r app/build/outputs/apk/debug/app-debug.apk && adb -s 192.168.86.81:44605 shell am start -n com.matrixcapture.app/.ui.MainActivity",
+            "command": "adb -s 192.168.86.81:44605 install -r app/build/outputs/apk/debug/app-debug.apk && adb -s 192.168.86.81:44605 shell am start -n com.rehydrate.app/.ui.MainActivity",
             "windows": {
-                "command": "adb -s 192.168.86.81:44605 install -r app/build/outputs/apk/debug/app-debug.apk; if ($LASTEXITCODE -eq 0) { adb -s 192.168.86.81:44605 shell am start -n com.matrixcapture.app/.ui.MainActivity }"
+                "command": "adb -s 192.168.86.81:44605 install -r app/build/outputs/apk/debug/app-debug.apk; if ($LASTEXITCODE -eq 0) { adb -s 192.168.86.81:44605 shell am start -n com.rehydrate.app/.ui.MainActivity }"
             },
             "dependsOn": [
                 "gradle: assembleDebug"
@@ -81,7 +81,7 @@
         {
             "label": "adb: grant overlay permission",
             "type": "shell",
-            "command": "adb -s 192.168.86.81:44605 shell appops set com.matrixcapture.app SYSTEM_ALERT_WINDOW allow",
+            "command": "adb -s 192.168.86.81:44605 shell appops set com.rehydrate.app SYSTEM_ALERT_WINDOW allow",
             "problemMatcher": []
         },
         {
@@ -116,7 +116,7 @@
                     ],
                     "background": {
                         "activeOnStart": true,
-                        "beginsPattern": ".*(FastAPI Supervisor|Launching FastAPI|Uvicorn running|Started server process|Waiting for application startup|Starting MatrixCapture).*",
+                        "beginsPattern": ".*(FastAPI Supervisor|Launching FastAPI|Uvicorn running|Started server process|Waiting for application startup|Starting Rehydrate).*",
                         "endsPattern": ".*Application startup complete.*"
                     }
                 }

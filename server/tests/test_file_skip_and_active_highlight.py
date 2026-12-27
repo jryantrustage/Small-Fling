@@ -559,7 +559,7 @@ def test_queued_bundle_part_skip_persists_to_multipart_and_map_snapshot(tmp_path
 
 
 # ---------------------------------------------------------------------------
-# 6. Mobile Small Fling Monitor: Active Capturing File Display + Mobile Skip Trigger
+# 6. Mobile Rehydrate: Active Capturing File Display + Mobile Skip Trigger
 #    -> Web UI Sidebar Highlight Broadcast + Live _map.md Next-File Jump
 # ---------------------------------------------------------------------------
 

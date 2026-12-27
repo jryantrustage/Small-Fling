@@ -694,7 +694,7 @@ def normalize_map_part_entry(
     fallback_tech_stack: str = "",
 ) -> Dict[str, Any]:
     """
-    Normalizes one `MarkdownMapPartEntry` from `_map.md` into Small-Fling's unified
+    Normalizes one `MarkdownMapPartEntry` from `_map.md` into Rehydrate's unified
     per-part structure containing:
       - Header attributes (`file_name`, `part_number`, `total_parts`, `files_in_part`,
         `total_project_files`, `part_size_kb`, `part_size_bytes`, `part_file_bytes`,

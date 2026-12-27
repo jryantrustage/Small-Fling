@@ -8,4 +8,4 @@
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:canTakeScreenshot="true"
-    android:settingsActivity="com.matrixcapture.app.ui.MainActivity" />
+    android:settingsActivity="com.rehydrate.app.ui.MainActivity" />

@@ -70,9 +70,10 @@ export interface SessionSummary {
   line_count: number;
 }
 
-const SESSION_STORAGE_KEY = 'small_fling_session_id';
-export const SESSION_HEADER_NAME = 'X-Small-Fling-Session';
-export const SESSION_CHANGED_EVENT = 'small-fling:session-changed';
+const SESSION_STORAGE_KEY = 'rehydrate_session_id';
+const LEGACY_SESSION_STORAGE_KEY = 'small_fling_session_id';
+export const SESSION_HEADER_NAME = 'X-Rehydrate-Session';
+export const SESSION_CHANGED_EVENT = 'rehydrate:session-changed';
 
 function generateSessionId(): string {
   try {
@@ -110,7 +111,7 @@ export function getCurrentSessionId(): string {
   } catch {}
 
   try {
-    const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY) || window.sessionStorage.getItem(LEGACY_SESSION_STORAGE_KEY);
     if (stored && stored.trim()) {
       cachedSessionId = sanitizeId(stored);
       return cachedSessionId;

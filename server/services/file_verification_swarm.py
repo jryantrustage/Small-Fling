@@ -78,7 +78,7 @@ from services.session_manager import (
     set_current_session_id,
 )
 
-logger = logging.getLogger("matrix_capture")
+logger = logging.getLogger("rehydrate")
 
 
 def _sanitize_sandbox_rel_path(rel_path: str) -> str:

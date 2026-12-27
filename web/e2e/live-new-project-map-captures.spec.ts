@@ -323,7 +323,7 @@ test.describe('New Project + Live Bundle Detection & Map Image Display', () => {
     });
 
     await page.goto('/');
-    await expect(page.getByTestId('matrix-capture-studio')).toBeVisible();
+    await expect(page.getByTestId('rehydrate-studio')).toBeVisible();
 
     // Close Device Studio modal if auto-opened on mock displays
     const closeDeviceStudioBtn = page.getByRole('button', { name: 'Close Device Studio' });

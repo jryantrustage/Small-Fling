@@ -11,7 +11,7 @@ single-try PIN authentication state machine:
      verifies the phone fingerprint reader is gone while Desktop remains large & all-white,
      then enters the Teams PIN accurately via HID digit keyevents + single HID Enter (66).
   4. Enforces strict single-try policy: on 'Incorrect PIN', immediately stops automated input
-     & capture loop, dispatches a HIGH/CRITICAL priority alert to Small Fling Monitor (Pixel 10),
+     & capture loop, dispatches a HIGH/CRITICAL priority alert to Rehydrate (Pixel 10),
      and blocks any subsequent automatic retry with zero HID commands sent.
 """
 import asyncio
@@ -266,7 +266,7 @@ def test_full_happy_path_esc_then_single_try_hid_pin_and_enter(monkeypatch):
 
 # ---------------------------------------------------------------------------
 # 4. "Incorrect PIN" Single-Try Enforcement: Stops Input + Sends HIGH Priority
-#    Alert to Small Fling Monitor + Blocks Any 2nd Retry With Zero HID Commands
+#    Alert to Rehydrate + Blocks Any 2nd Retry With Zero HID Commands
 # ---------------------------------------------------------------------------
 
 def test_incorrect_pin_stops_automated_input_and_sends_high_priority_monitor_alert(monkeypatch):
@@ -374,7 +374,7 @@ def test_incorrect_pin_stops_automated_input_and_sends_high_priority_monitor_ale
         assert state.orchestration_state["teams_pin_incorrect_halted"] is True
         assert adb.get_teams_pin_lockout_guard()["locked"] is True
 
-        # 2. High-priority stall alert dispatched to Small Fling Monitor app (Pixel 10)
+        # 2. High-priority stall alert dispatched to Rehydrate app (Pixel 10)
         assert len(monitor_alerts) == 1
         assert monitor_alerts[0]["stall_source"] == "teams_incorrect_pin"
         assert monitor_alerts[0]["bypass_cooldown"] is True
@@ -403,7 +403,7 @@ def test_incorrect_pin_stops_automated_input_and_sends_high_priority_monitor_ale
 
 # ---------------------------------------------------------------------------
 # 5. Pre-PIN Safety Gate: If Phone Fingerprint Prompt Persists After HID ESC,
-#    Refuse PIN Entry Completely and Alert Small Fling Monitor!
+#    Refuse PIN Entry Completely and Alert Rehydrate!
 # ---------------------------------------------------------------------------
 
 def test_phone_fingerprint_persisting_after_esc_refuses_pin_and_alerts(monkeypatch):

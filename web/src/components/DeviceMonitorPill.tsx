@@ -83,9 +83,17 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const isFetchingMonitorRef = useRef<boolean>(false);
+  const openRef = useRef<boolean>(open);
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   const fetchMonitorStatus = useCallback(
     async (refreshDevices = false) => {
+      if (isFetchingMonitorRef.current) return;
+      if (!refreshDevices && typeof document !== 'undefined' && document.hidden) return;
+      isFetchingMonitorRef.current = true;
       try {
         const res = await fetch(
           `${apiBase}/api/monitor/status${refreshDevices ? '?refresh_devices=true' : ''}`
@@ -98,6 +106,8 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
         }
       } catch {
         // Ignore transient network errors while backend restarts
+      } finally {
+        isFetchingMonitorRef.current = false;
       }
     },
     [apiBase]
@@ -105,9 +115,14 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
 
   useEffect(() => {
     void fetchMonitorStatus(true);
+    let tick = 0;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
+      tick += 1;
+      // Poll every 6s while popover is open; calm 12s cadence when collapsed
+      if (!openRef.current && tick % 2 !== 0) return;
       void fetchMonitorStatus(false);
-    }, 5000);
+    }, 6000);
     return () => window.clearInterval(id);
   }, [fetchMonitorStatus]);
 
@@ -153,7 +168,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
       if (data?.monitor) setSnap(data.monitor);
       setFeedback(
         data?.status === 'ok'
-          ? `Sent Matrix Capture alert to ${data?.alert?.secondary_model || 'Pixel 10'} ✔`
+          ? `Sent Rehydrate alert to ${data?.alert?.secondary_model || 'Pixel 10'} ✔`
           : `Alert not delivered: ${data?.reason || 'Pixel 10 not connected'}`
       );
     } catch {

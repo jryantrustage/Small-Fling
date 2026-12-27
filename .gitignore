@@ -51,13 +51,23 @@ venv.bak/
 !.env.example
 
 # Server Storage & Database State (server/storage)
-# Ignore uploaded frames and generated data, but keep directory structure
+# Ignore uploaded frames, sandboxes, timelines, caches, and generated data,
+# so IDE file watchers and vscode.git never spin on high-churn runtime artifacts.
 server/storage/frames/*
 !server/storage/frames/.gitkeep
 server/storage/data/*
 !server/storage/data/.gitkeep
 server/storage/logs/*
 !server/storage/logs/.gitkeep
+server/storage/sandbox/
+server/storage/bundle_scan_timelines/
+server/storage/.ov_cache/
+server/data/thumbnails/
+storage/bundles/
+storage/exports/
+storage/data/
+storage/reproduced_*.md
+storage/project_diagnostics_trace.json
 
 # Media & Image Files (Avoid Mock Images & False Positives)
 # No PNG/JPG/JPEG stored in project code; all functionality from live view
@@ -70,10 +80,15 @@ server/storage/logs/*
 !server/storage/frames/.gitkeep
 !tests/test_images/**
 
-# General Databases & SQLite
+# General Databases & SQLite (including WAL/SHM/journal sidecar churn)
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 
 # ==========================================
 # Web Frontend (Vite / React / TypeScript)

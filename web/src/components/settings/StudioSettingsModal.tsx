@@ -400,8 +400,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             </div>
             <p style={{ fontSize: '11px', color: '#c9d1d9', margin: 0, lineHeight: 1.45 }}>
               {autoEnterPin
-                ? `Single-try dual-display flow active (Teams PIN: ${savedDevicePin || devicePinInput || '2992'}). Detects all-white Teams Desktop + Phone Fingerprint prompt → sends HID ESC → verifies Phone fingerprint dismissed & Desktop white PIN prompt → enters Teams PIN + HID Enter once. On "Incorrect PIN", automated input stops immediately & sends a HIGH-PRIORITY alert to Small Fling Monitor.`
-                : 'Safe Mode active: automated PIN entry is disabled. Small-Fling will send HID ESC only to clear biometric overlays and wait for your manual confirmation below.'}
+                ? `Single-try dual-display flow active (Teams PIN: ${savedDevicePin || devicePinInput || '2992'}). Detects all-white Teams Desktop + Phone Fingerprint prompt → sends HID ESC → verifies Phone fingerprint dismissed & Desktop white PIN prompt → enters Teams PIN + HID Enter once. On "Incorrect PIN", automated input stops immediately & sends a HIGH-PRIORITY alert to Rehydrate.`
+                : 'Safe Mode active: automated PIN entry is disabled. Rehydrate will send HID ESC only to clear biometric overlays and wait for your manual confirmation below.'}
             </p>
           </div>
 
@@ -414,7 +414,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     AUTOMATED INPUT STOPPED · SINGLE-TRY LOCKOUT GUARD TRIPPED
                   </div>
                   <div style={{ fontSize: '11px', color: '#f0f6fc', marginTop: '2px', lineHeight: 1.35 }}>
-                    {pinPromptStatus.guard.failure_reason || 'Teams rejected PIN ("Incorrect PIN") — high-priority stall alert sent to Small Fling Monitor.'}
+                    {pinPromptStatus.guard.failure_reason || 'Teams rejected PIN ("Incorrect PIN") — high-priority stall alert sent to Rehydrate.'}
                   </div>
                 </div>
               </div>

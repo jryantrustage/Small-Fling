@@ -121,7 +121,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     pRef.current.setProjectInitProgress(null);
     pRef.current.setSequentialRescanStatus((prev) => ({ ...prev, is_running: false }));
     try {
-      window.dispatchEvent(new CustomEvent('small-fling:dag-state-reset', { detail: { dag: dagSnapshot } }));
+      window.dispatchEvent(new CustomEvent('rehydrate:dag-state-reset', { detail: { dag: dagSnapshot } }));
     } catch {}
   }, [pRef]);
 

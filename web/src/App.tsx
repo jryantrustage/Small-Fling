@@ -1036,7 +1036,7 @@ function AppContent() {
   );
 
   return (
-    <div className="studio-root" data-testid="matrix-capture-studio">
+    <div className="studio-root" data-testid="rehydrate-studio">
       <StudioNavbar
         apiBase={API_BASE}
         projectImportInputRef={projectImportInputRef}

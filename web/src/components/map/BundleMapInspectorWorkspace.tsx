@@ -180,8 +180,8 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
         };
       });
     };
-    window.addEventListener('small-fling:map-frame-captured', onLiveMapFrame);
-    return () => window.removeEventListener('small-fling:map-frame-captured', onLiveMapFrame);
+    window.addEventListener('rehydrate:map-frame-captured', onLiveMapFrame);
+    return () => window.removeEventListener('rehydrate:map-frame-captured', onLiveMapFrame);
   }, [bundleId, bundleName, mapFileName]);
 
   const handleReocrCaptures = useCallback(async () => {

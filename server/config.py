@@ -1,4 +1,4 @@
-"""MatrixCapture Server Configuration Module."""
+"""Rehydrate Server Configuration Module."""
 import os, json
 from pathlib import Path
 from typing import List, Optional
@@ -14,20 +14,29 @@ FRAMES_DIR, DATA_DIR = STORAGE_DIR / "frames", STORAGE_DIR / "data"
 SESSIONS_DATA_DIR = DATA_DIR / "sessions"
 for d in [STORAGE_DIR, FRAMES_DIR, DATA_DIR, SESSIONS_DATA_DIR]: d.mkdir(parents=True, exist_ok=True)
 
+
+def _env_first(*names: str, default: str = "") -> str:
+    for n in names:
+        val = os.environ.get(n)
+        if val is not None and val.strip():
+            return val.strip()
+    return default
+
+
 # Database Backend Configuration:
 #   - "auto" (default): connects to PostgreSQL when reachable (`POSTGRES_ADMIN_URL` / `DATABASE_URL`)
-#     and dynamically runs `CREATE DATABASE small_fling_sess_<id>` per session, with seamless
+#     and dynamically runs `CREATE DATABASE rehydrate_sess_<id>` per session, with seamless
 #     automatic fallback to isolated per-session SQLite databases (`storage/data/sessions/<id>.db`)
 #     when Postgres is offline (e.g. Docker not running or unit tests).
 #   - "postgres": strictly require PostgreSQL.
 #   - "sqlite": force per-session SQLite databases.
-DATABASE_BACKEND: str = os.environ.get("SMALL_FLING_DB_BACKEND", "auto").strip().lower() or "auto"
+DATABASE_BACKEND: str = _env_first("REHYDRATE_DB_BACKEND", "SMALL_FLING_DB_BACKEND", default="auto").lower() or "auto"
 POSTGRES_HOST: str = os.environ.get("POSTGRES_HOST", "127.0.0.1").strip()
 POSTGRES_PORT: int = int(os.environ.get("POSTGRES_PORT", "5432"))
-POSTGRES_USER: str = os.environ.get("POSTGRES_USER", "smallfling").strip()
-POSTGRES_PASSWORD: str = os.environ.get("POSTGRES_PASSWORD", "smallfling").strip()
-POSTGRES_CONTROL_DB: str = os.environ.get("POSTGRES_CONTROL_DB", "small_fling_control").strip()
-POSTGRES_SESSION_DB_PREFIX: str = os.environ.get("POSTGRES_SESSION_DB_PREFIX", "small_fling_sess_").strip()
+POSTGRES_USER: str = os.environ.get("POSTGRES_USER", "rehydrate").strip()
+POSTGRES_PASSWORD: str = os.environ.get("POSTGRES_PASSWORD", "rehydrate").strip()
+POSTGRES_CONTROL_DB: str = os.environ.get("POSTGRES_CONTROL_DB", "rehydrate_control").strip()
+POSTGRES_SESSION_DB_PREFIX: str = os.environ.get("POSTGRES_SESSION_DB_PREFIX", "rehydrate_sess_").strip()
 POSTGRES_ADMIN_URL: str = (
     os.environ.get("POSTGRES_ADMIN_URL", "").strip()
     or os.environ.get("DATABASE_URL", "").strip()

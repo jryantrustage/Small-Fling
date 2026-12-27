@@ -221,9 +221,9 @@ def test_fastapi_supervisor_recovers_from_hard_termination_and_reclaims_port(tmp
 
         # 2. Launch FastAPI supervisor targeting the SAME occupied port
         sup_env = os.environ.copy()
-        sup_env["SMALL_FLING_FASTAPI_SUPERVISOR_TARGET"] = str(stub_script)
-        sup_env["SMALL_FLING_FASTAPI_BASE_BACKOFF_S"] = "0.2"
-        sup_env["SMALL_FLING_FASTAPI_MAX_BACKOFF_S"] = "1.0"
+        sup_env["REHYDRATE_FASTAPI_SUPERVISOR_TARGET"] = str(stub_script)
+        sup_env["REHYDRATE_FASTAPI_BASE_BACKOFF_S"] = "0.2"
+        sup_env["REHYDRATE_FASTAPI_MAX_BACKOFF_S"] = "1.0"
         sup_proc = subprocess.Popen(
             [sys.executable, str(FASTAPI_SUPERVISOR), "--port", str(test_port)],
             env=sup_env,
@@ -304,10 +304,10 @@ def test_fastapi_supervisor_halts_after_rapid_crash_limit(tmp_path):
     crasher.write_text("import sys\nprint('crashing intentionally', flush=True)\nsys.exit(42)\n", encoding="utf-8")
 
     env = os.environ.copy()
-    env["SMALL_FLING_FASTAPI_SUPERVISOR_TARGET"] = str(crasher)
-    env["SMALL_FLING_FASTAPI_MAX_RAPID_CRASHES"] = "2"
-    env["SMALL_FLING_FASTAPI_BASE_BACKOFF_S"] = "0.1"
-    env["SMALL_FLING_FASTAPI_MAX_BACKOFF_S"] = "0.2"
+    env["REHYDRATE_FASTAPI_SUPERVISOR_TARGET"] = str(crasher)
+    env["REHYDRATE_FASTAPI_MAX_RAPID_CRASHES"] = "2"
+    env["REHYDRATE_FASTAPI_BASE_BACKOFF_S"] = "0.1"
+    env["REHYDRATE_FASTAPI_MAX_BACKOFF_S"] = "0.2"
 
     res = subprocess.run(
         [sys.executable, str(FASTAPI_SUPERVISOR), "--port", "0"],
@@ -332,14 +332,14 @@ def test_vite_supervisor_watchdog_auto_heals_dead_fastapi_backend(tmp_path):
     backend_port = _get_free_port()
 
     env = os.environ.copy()
-    env["SMALL_FLING_VITE_SUPERVISOR_TARGET"] = str(vite_stub)
-    env["SMALL_FLING_AUTO_ENSURE_BACKEND"] = "1"
-    env["SMALL_FLING_BACKEND_PORT"] = str(backend_port)
-    env["SMALL_FLING_BACKEND_WATCHDOG_GRACE_MS"] = "300"
-    env["SMALL_FLING_BACKEND_WATCHDOG_INTERVAL_MS"] = "300"
-    env["SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD"] = "2"
-    env["SMALL_FLING_FASTAPI_SUPERVISOR_TARGET"] = str(backend_stub)
-    env["SMALL_FLING_PYTHON"] = sys.executable
+    env["REHYDRATE_VITE_SUPERVISOR_TARGET"] = str(vite_stub)
+    env["REHYDRATE_AUTO_ENSURE_BACKEND"] = "1"
+    env["REHYDRATE_BACKEND_PORT"] = str(backend_port)
+    env["REHYDRATE_BACKEND_WATCHDOG_GRACE_MS"] = "300"
+    env["REHYDRATE_BACKEND_WATCHDOG_INTERVAL_MS"] = "300"
+    env["REHYDRATE_BACKEND_WATCHDOG_THRESHOLD"] = "2"
+    env["REHYDRATE_FASTAPI_SUPERVISOR_TARGET"] = str(backend_stub)
+    env["REHYDRATE_PYTHON"] = sys.executable
 
     vite_sup = subprocess.Popen(
         ["node", str(VITE_SUPERVISOR)],
@@ -389,7 +389,7 @@ def test_vite_supervisor_watchdog_defers_when_external_debugpy_or_backend_starti
     vite_stub.write_text("setInterval(() => {}, 1000);\n", encoding="utf-8")
     backend_stub = _write_stub_http_server(tmp_path / "stub_backend.py")
     # Simulate a slow-starting debugpy / server/main.py process that has not bound the port yet
-    marker_token = f"small_fling_external_startup_{os.getpid()}_{int(time.time())}"
+    marker_token = f"rehydrate_external_startup_{os.getpid()}_{int(time.time())}"
     slow_external = tmp_path / f"{marker_token}.py"
     slow_external.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
     backend_port = _get_free_port()
@@ -404,15 +404,15 @@ def test_vite_supervisor_watchdog_defers_when_external_debugpy_or_backend_starti
     try:
         time.sleep(0.3)
         env = os.environ.copy()
-        env["SMALL_FLING_VITE_SUPERVISOR_TARGET"] = str(vite_stub)
-        env["SMALL_FLING_AUTO_ENSURE_BACKEND"] = "1"
-        env["SMALL_FLING_BACKEND_PORT"] = str(backend_port)
-        env["SMALL_FLING_BACKEND_WATCHDOG_GRACE_MS"] = "200"
-        env["SMALL_FLING_BACKEND_WATCHDOG_INTERVAL_MS"] = "250"
-        env["SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD"] = "2"
-        env["SMALL_FLING_FASTAPI_SUPERVISOR_TARGET"] = str(backend_stub)
-        env["SMALL_FLING_EXTERNAL_BACKEND_PATTERN"] = marker_token
-        env["SMALL_FLING_PYTHON"] = sys.executable
+        env["REHYDRATE_VITE_SUPERVISOR_TARGET"] = str(vite_stub)
+        env["REHYDRATE_AUTO_ENSURE_BACKEND"] = "1"
+        env["REHYDRATE_BACKEND_PORT"] = str(backend_port)
+        env["REHYDRATE_BACKEND_WATCHDOG_GRACE_MS"] = "200"
+        env["REHYDRATE_BACKEND_WATCHDOG_INTERVAL_MS"] = "250"
+        env["REHYDRATE_BACKEND_WATCHDOG_THRESHOLD"] = "2"
+        env["REHYDRATE_FASTAPI_SUPERVISOR_TARGET"] = str(backend_stub)
+        env["REHYDRATE_EXTERNAL_BACKEND_PATTERN"] = marker_token
+        env["REHYDRATE_PYTHON"] = sys.executable
 
         vite_sup = subprocess.Popen(
             ["node", str(VITE_SUPERVISOR)],
@@ -531,8 +531,8 @@ def test_vite_proxy_readiness_gate_suppresses_econnrefused_spam_and_recovers(tmp
     stub_script = _write_stub_http_server(tmp_path / "stub_backend_gate.py")
 
     env = os.environ.copy()
-    env["SMALL_FLING_BACKEND_PORT"] = str(backend_port)
-    env["SMALL_FLING_AUTO_ENSURE_BACKEND"] = "0"
+    env["REHYDRATE_BACKEND_PORT"] = str(backend_port)
+    env["REHYDRATE_AUTO_ENSURE_BACKEND"] = "0"
     env["CI"] = "true"
 
     vite_bin = PROJECT_ROOT / "web" / "node_modules" / "vite" / "bin" / "vite.js"
@@ -716,8 +716,8 @@ def test_vite_proxy_recovers_from_stale_keepalive_socket_hangup_and_uvicorn_conf
     )
 
     v_env = os.environ.copy()
-    v_env["SMALL_FLING_BACKEND_PORT"] = str(backend_port)
-    v_env["SMALL_FLING_AUTO_ENSURE_BACKEND"] = "0"
+    v_env["REHYDRATE_BACKEND_PORT"] = str(backend_port)
+    v_env["REHYDRATE_AUTO_ENSURE_BACKEND"] = "0"
     v_env["CI"] = "true"
     vite_bin = PROJECT_ROOT / "web" / "node_modules" / "vite" / "bin" / "vite.js"
     vite_proc = subprocess.Popen(

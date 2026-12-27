@@ -74,7 +74,7 @@
         android:strokeLineCap="round"
         android:strokeColor="#8894A3B8" />
 
-    <!-- Dynamic "Small Fling" Optical Sweep Arc (glowing outer trail) -->
+    <!-- Dynamic "Rehydrate" Optical Sweep Arc (glowing outer trail) -->
     <path
         android:pathData="M34,71 C46,72 58,64 65,52 C68.5,46 70.5,41 72.5,37"
         android:strokeWidth="6.4"
@@ -93,7 +93,7 @@
         </aapt:attr>
     </path>
 
-    <!-- Dynamic "Small Fling" Core Laser Trajectory Swoop -->
+    <!-- Dynamic "Rehydrate" Core Laser Trajectory Swoop -->
     <path
         android:pathData="M34,71 C46,72 58,64 65,52 C68.5,46 70.5,41 72.5,37"
         android:strokeWidth="3.2"

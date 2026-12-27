@@ -175,19 +175,19 @@ def test_multi_session_isolation_and_crud(isolated_env):
     assert sid_a != sid_b
 
     # Activate DIXUI in Window Alpha and InsuranceApp in Window Beta
-    act_a = client.post(f"/api/projects/{p_dixui['id']}/activate", headers={"X-Small-Fling-Session": sid_a})
+    act_a = client.post(f"/api/projects/{p_dixui['id']}/activate", headers={"X-Rehydrate-Session": sid_a})
     assert act_a.status_code == 200
-    act_b = client.post(f"/api/projects/{p_ins['id']}/activate", headers={"X-Small-Fling-Session": sid_b})
+    act_b = client.post(f"/api/projects/{p_ins['id']}/activate", headers={"X-Rehydrate-Session": sid_b})
     assert act_b.status_code == 200
 
     # Verify each session STILL sees its own active project independently!
-    cur_a = client.get("/api/projects/active", headers={"X-Small-Fling-Session": sid_a}).json()
-    cur_b = client.get("/api/projects/active", headers={"X-Small-Fling-Session": sid_b}).json()
+    cur_a = client.get("/api/projects/active", headers={"X-Rehydrate-Session": sid_a}).json()
+    cur_b = client.get("/api/projects/active", headers={"X-Rehydrate-Session": sid_b}).json()
     assert cur_a["id"] == p_dixui["id"]
     assert cur_b["id"] == p_ins["id"]
 
-    list_a = client.get("/api/projects", headers={"X-Small-Fling-Session": sid_a}).json()
-    list_b = client.get("/api/projects", headers={"X-Small-Fling-Session": sid_b}).json()
+    list_a = client.get("/api/projects", headers={"X-Rehydrate-Session": sid_a}).json()
+    list_b = client.get("/api/projects", headers={"X-Rehydrate-Session": sid_b}).json()
     assert next(p for p in list_a if p["id"] == p_dixui["id"])["is_active"] == 1
     assert next(p for p in list_a if p["id"] == p_ins["id"])["is_active"] == 0
     assert next(p for p in list_b if p["id"] == p_ins["id"])["is_active"] == 1
@@ -201,8 +201,8 @@ def test_multi_session_isolation_and_crud(isolated_env):
     finally:
         reset_current_session_id(tok_a)
 
-    dag_a = client.get("/api/dag/status", headers={"X-Small-Fling-Session": sid_a}).json()
-    dag_b = client.get("/api/dag/status", headers={"X-Small-Fling-Session": sid_b}).json()
+    dag_a = client.get("/api/dag/status", headers={"X-Rehydrate-Session": sid_a}).json()
+    dag_b = client.get("/api/dag/status", headers={"X-Rehydrate-Session": sid_b}).json()
     assert dag_a["capture_loop_running"] is True
     assert dag_a["is_any_dag_running"] is True
     assert "G3" in dag_a["running_group_codes"]
@@ -210,7 +210,7 @@ def test_multi_session_isolation_and_crud(isolated_env):
     assert dag_b["is_any_dag_running"] is False
 
     # List sessions reflects both with accurate active projects & running group badges
-    sess_list = client.get("/api/sessions", headers={"X-Small-Fling-Session": sid_a}).json()["sessions"]
+    sess_list = client.get("/api/sessions", headers={"X-Rehydrate-Session": sid_a}).json()["sessions"]
     by_id = {s["session_id"]: s for s in sess_list}
     assert sid_a in by_id and sid_b in by_id
     assert by_id[sid_a]["active_project_id"] == p_dixui["id"]
@@ -219,7 +219,7 @@ def test_multi_session_isolation_and_crud(isolated_env):
     assert by_id[sid_b]["is_any_dag_running"] is False
 
     # Terminate Window Alpha -> removed cleanly; Window Beta unaffected
-    del_a = client.delete(f"/api/sessions/{sid_a}", headers={"X-Small-Fling-Session": sid_b})
+    del_a = client.delete(f"/api/sessions/{sid_a}", headers={"X-Rehydrate-Session": sid_b})
     assert del_a.status_code == 200
     remaining_ids = {s["session_id"] for s in del_a.json()["sessions"]}
     assert sid_a not in remaining_ids

@@ -139,9 +139,9 @@ function isRecoverableDevError(err: unknown): boolean {
   return false
 }
 
-const PROCESS_GUARDS_KEY = '__smallFlingViteProcessGuardsInstalled__'
-const ACTIVE_SERVER_KEY = '__smallFlingActiveViteServer__'
-const SIGNAL_SHUTDOWN_KEY = '__smallFlingViteSignalShuttingDown__'
+const PROCESS_GUARDS_KEY = '__rehydrateViteProcessGuardsInstalled__'
+const ACTIVE_SERVER_KEY = '__rehydrateActiveViteServer__'
+const SIGNAL_SHUTDOWN_KEY = '__rehydrateViteSignalShuttingDown__'
 
 interface CloseableViteServer {
   close: () => Promise<void>
@@ -252,9 +252,9 @@ function installProcessResilienceGuards(): void {
   })
 }
 
-function smallFlingDevResiliencePlugin(): Plugin {
+function rehydrateDevResiliencePlugin(): Plugin {
   return {
-    name: 'small-fling-dev-resilience',
+    name: 'rehydrate-dev-resilience',
     apply: 'serve',
     configureServer(server) {
       const g = globalThis as Record<string, unknown>
@@ -337,7 +337,7 @@ function smallFlingDevResiliencePlugin(): Plugin {
 
 // Reusable keep-alive HTTP agent prevents TIME_WAIT localhost ephemeral port churn
 // during 1.2s UI polling (~300-500 req/min) against FastAPI on 127.0.0.1:<BACKEND_PORT>.
-const BACKEND_PORT = Number(process.env.SMALL_FLING_BACKEND_PORT || process.env.SERVER_PORT || 8000) || 8000
+const BACKEND_PORT = Number(process.env.REHYDRATE_BACKEND_PORT || process.env.SMALL_FLING_BACKEND_PORT || process.env.SERVER_PORT || 8000) || 8000
 const BACKEND_HTTP_TARGET = `http://127.0.0.1:${BACKEND_PORT}`
 const BACKEND_WS_TARGET = `ws://127.0.0.1:${BACKEND_PORT}`
 
@@ -432,7 +432,7 @@ function sendBackendUnavailableJson(res: http.ServerResponse, url: string, code 
   res.writeHead(503, {
     'Content-Type': 'application/json',
     'Retry-After': '2',
-    'X-Small-Fling-Proxy-Error': code,
+    'X-Rehydrate-Proxy-Error': code,
   })
   res.end(
     JSON.stringify({
@@ -455,7 +455,7 @@ function sendBackendUnavailableJson(res: http.ServerResponse, url: string, code 
 }
 
 const baseViteLogger = createLogger()
-const smallFlingViteLogger: typeof baseViteLogger = {
+const rehydrateViteLogger: typeof baseViteLogger = {
   ...baseViteLogger,
   error(msg, options) {
     const errObj = options?.error as (NodeJS.ErrnoException & { stack?: string }) | undefined
@@ -561,13 +561,13 @@ function replayIdempotentProxyRequestFresh(
   origErrMsg: string
 ): boolean {
   const method = String(req.method || 'GET').toUpperCase()
-  const reqAny = req as http.IncomingMessage & { __smallFlingRetried?: boolean; aborted?: boolean }
+  const reqAny = req as http.IncomingMessage & { __rehydrateRetried?: boolean; aborted?: boolean }
   // Note: On Node 24, `req.destroyed` becomes true as soon as the 0-byte GET body finishes
   // reading (autoDestroy on Readable), even while the client connection (`res.socket`) is open.
   // Check `req.aborted` and `res.destroyed` / `res.socket.destroyed` instead!
   if (
     !IDEMPOTENT_RETRY_METHODS.has(method) ||
-    reqAny.__smallFlingRetried ||
+    reqAny.__rehydrateRetried ||
     reqAny.aborted ||
     res.headersSent ||
     res.writableEnded ||
@@ -576,7 +576,7 @@ function replayIdempotentProxyRequestFresh(
   ) {
     return false
   }
-  reqAny.__smallFlingRetried = true
+  reqAny.__rehydrateRetried = true
 
   const targetPath = req.url || '/api/health'
   const forwardHeaders: http.OutgoingHttpHeaders = { ...req.headers, connection: 'close' }
@@ -644,8 +644,8 @@ function replayIdempotentProxyRequestFresh(
 
 // https://vite.dev/config/
 export default defineConfig({
-  customLogger: smallFlingViteLogger,
-  plugins: [react(), smallFlingDevResiliencePlugin()],
+  customLogger: rehydrateViteLogger,
+  plugins: [react(), rehydrateDevResiliencePlugin()],
   envDir: '..',
   server: {
     watch: {

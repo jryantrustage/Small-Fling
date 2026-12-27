@@ -1203,7 +1203,7 @@ async def get_mobile_monitor_dashboard(
 async def get_mobile_monitor_projects_tree(
     target_session_id: Optional[str] = Query(None),
 ):
-    """Strictly read-only nested Projects -> (`_map.md` + Parts) -> Files tree for Small Fling Monitor."""
+    """Strictly read-only nested Projects -> (`_map.md` + Parts) -> Files tree for Rehydrate."""
     from services import device_monitor_service as dms
     return await asyncio.to_thread(
         dms.get_monitor_projects_tree,
@@ -1222,7 +1222,7 @@ async def get_mobile_monitor_recent_captures(
     map_file_name: Optional[str] = Query(None),
     anchor_line: Optional[int] = Query(None, ge=1),
 ):
-    """On-demand strictly read-only CoverFlow captures & Mini-Map endpoint for Small Fling Monitor."""
+    """On-demand strictly read-only CoverFlow captures & Mini-Map endpoint for Rehydrate."""
     from services import device_monitor_service as dms
     return await asyncio.to_thread(
         dms.get_recent_captures_snapshot,
@@ -1240,7 +1240,7 @@ async def get_mobile_monitor_recent_captures(
 @router.post("/api/monitor/files/skip")
 async def toggle_mobile_monitor_file_skip(req: Request):
     """
-    Session-aware endpoint triggered from the Pixel 10 Small Fling Monitor mobile app to
+    Session-aware endpoint triggered from the Pixel 10 Rehydrate mobile app to
     flag or unflag a specific `_map.md` file to skip during capture & reproduction.
 
     Persists the skip flag to SQLite, `bundle_maps/*_map.json`, and all active sessions'
@@ -1273,7 +1273,7 @@ async def toggle_mobile_monitor_file_skip(req: Request):
     ).strip()
     file_number = int(payload.get("file_number") or 0)
     skipped = bool(payload.get("skipped", True))
-    reason = str(payload.get("reason") or ("Skipped from Small Fling Monitor (mobile)" if skipped else "")).strip()
+    reason = str(payload.get("reason") or ("Skipped from Rehydrate (mobile)" if skipped else "")).strip()
     req_pid = str(payload.get("project_id") or "").strip() or None
     req_bid = str(payload.get("bundle_id") or "").strip() or None
     req_part_no = int(payload.get("part_number") or 0)

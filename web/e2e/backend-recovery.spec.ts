@@ -14,7 +14,7 @@ test.describe('FastAPI Backend Unreachable (HTTP 503) Reproduction & Recovery', 
         await route.fulfill({
           status: 503,
           contentType: 'application/json',
-          headers: { 'Retry-After': '2', 'X-Small-Fling-Proxy-Error': 'ECONNREFUSED' },
+          headers: { 'Retry-After': '2', 'X-Rehydrate-Proxy-Error': 'ECONNREFUSED' },
           body: JSON.stringify({
             status: 'unavailable',
             code: 'ECONNREFUSED',

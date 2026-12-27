@@ -1,5 +1,5 @@
 """
-REST API for managing concurrent Small-Fling browser sessions.
+REST API for managing concurrent Rehydrate browser sessions.
 
 Supports listing all active sessions, starting new isolated sessions, renaming /
 switching a session's active project or device, stopping all pipelines in a

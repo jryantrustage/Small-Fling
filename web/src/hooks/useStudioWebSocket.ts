@@ -336,7 +336,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               eofLines: mEof,
             });
             try {
-              window.dispatchEvent(new CustomEvent('small-fling:map-frame-captured', { detail: msg }));
+              window.dispatchEvent(new CustomEvent('rehydrate:map-frame-captured', { detail: msg }));
             } catch {}
           } else if (msg.type === 'document_updated') {
             const docObj = msg.data || msg.document;
@@ -418,7 +418,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               p.setProjectInitProgress(null);
               p.setIsAutoCreatingProject(false);
               if (msg.dag) {
-                try { window.dispatchEvent(new CustomEvent('small-fling:dag-state-reset', { detail: { dag: msg.dag } })); } catch {}
+                try { window.dispatchEvent(new CustomEvent('rehydrate:dag-state-reset', { detail: { dag: msg.dag } })); } catch {}
               }
             } else {
               p.setShowDag(true);
@@ -733,7 +733,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               p.addTelemetryEvent('SYSTEM', String(msg.message));
             }
             try {
-              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
+              window.dispatchEvent(new CustomEvent('rehydrate:hierarchy-progress-refresh'));
             } catch {}
           } else if (msg.type === 'config_updated') {
             if (typeof msg.auto_enter_pin === 'boolean') p.setAutoEnterPin(msg.auto_enter_pin);
@@ -761,12 +761,12 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             });
             p.fetchData();
             try {
-              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
-              window.dispatchEvent(new CustomEvent('small-fling:analyzer-workspace-ready', { detail: msg }));
+              window.dispatchEvent(new CustomEvent('rehydrate:hierarchy-progress-refresh'));
+              window.dispatchEvent(new CustomEvent('rehydrate:analyzer-workspace-ready', { detail: msg }));
             } catch {}
           } else if (msg.type === 'sessions_updated') {
             try {
-              window.dispatchEvent(new CustomEvent('small-fling:sessions-updated', { detail: { sessions: msg.sessions } }));
+              window.dispatchEvent(new CustomEvent('rehydrate:sessions-updated', { detail: { sessions: msg.sessions } }));
             } catch {}
           } else if (msg.type === 'session_projects_cleared' || msg.type === 'all_sessions_deleted') {
             if (Array.isArray(msg.deleted_project_ids)) {
@@ -787,9 +787,9 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               });
             }
             try {
-              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
+              window.dispatchEvent(new CustomEvent('rehydrate:hierarchy-progress-refresh'));
               if (Array.isArray(msg.sessions)) {
-                window.dispatchEvent(new CustomEvent('small-fling:sessions-updated', { detail: { sessions: msg.sessions } }));
+                window.dispatchEvent(new CustomEvent('rehydrate:sessions-updated', { detail: { sessions: msg.sessions } }));
               }
             } catch {}
           } else if (msg.type === 'projects_updated') {
@@ -816,7 +816,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               }
             }
             try {
-              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
+              window.dispatchEvent(new CustomEvent('rehydrate:hierarchy-progress-refresh'));
             } catch {}
           } else if (msg.type === 'scan_aborted') {
             p.resetTransientPipelineUiState(msg.dag);
@@ -834,7 +834,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               p.resetTransientPipelineUiState(msg.dag);
             } else {
               try {
-                window.dispatchEvent(new CustomEvent('small-fling:dag-state-reset', { detail: { dag: msg.dag, running_groups: msg.running_groups, is_any_dag_running: msg.is_any_dag_running } }));
+                window.dispatchEvent(new CustomEvent('rehydrate:dag-state-reset', { detail: { dag: msg.dag, running_groups: msg.running_groups, is_any_dag_running: msg.is_any_dag_running } }));
               } catch {}
             }
             if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));

@@ -2,7 +2,7 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "MatrixCapture (Pixel 10 Pro XL)",
+            "name": "Rehydrate (Pixel 10 Pro XL)",
             "type": "android",
             "request": "launch",
             "appSrcRoot": "${workspaceFolder}/app/src/main",
@@ -61,9 +61,9 @@
             "stopAll": false
         },
         {
-            "name": "Complete Pipeline (MatrixCapture App + Studio)",
+            "name": "Complete Pipeline (Rehydrate App + Studio)",
             "configurations": [
-                "MatrixCapture (Pixel 10 Pro XL)",
+                "Rehydrate (Pixel 10 Pro XL)",
                 "FastAPI Studio Backend",
                 "Web Studio (Browser)"
             ],

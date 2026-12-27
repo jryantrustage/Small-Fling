@@ -683,8 +683,8 @@ class ModalOverlayClassifier(BaseClassifier):
 
 class MatrixAppOverlayClassifier(BaseClassifier):
     id = "matrix_app_overlay"
-    issue_description = "mobile app matrix capture appearing over teams markdown"
-    fix_description = "minimize or reposition matrix capture overlay"
+    issue_description = "mobile app rehydrate appearing over teams markdown"
+    fix_description = "minimize or reposition rehydrate overlay"
     severity = "blocking"
 
     async def detect(self, context: ClassifierContext) -> ClassificationResult:
@@ -712,7 +712,7 @@ class MatrixAppOverlayClassifier(BaseClassifier):
             issue_name=self.issue_description,
             fix_name=self.fix_description,
             severity=self.severity,
-            details=f"Matrix Capture overlay detected over editor ({green_pixel_count} green pixels)" if is_overlapping else "Matrix Capture overlay not obscuring editor text",
+            details=f"Rehydrate overlay detected over editor ({green_pixel_count} green pixels)" if is_overlapping else "Rehydrate overlay not obscuring editor text",
             metadata={"green_pixel_count": green_pixel_count}
         )
 

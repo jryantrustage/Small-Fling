@@ -192,16 +192,27 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
     };
   }, [activeStreamUrl, paused]);
 
-  // Re-bind live MJPEG stream if the browser tab was backgrounded (>= 5s) so stale sockets auto-recover
+  // Pause live MJPEG stream while the browser tab is hidden (prevents overnight socket + encoder churn)
+  // and cleanly re-bind the live stream when returning to visibility.
   useEffect(() => {
     const handleVisibility = () => {
       if (document.hidden) {
         hiddenSinceRef.current = Date.now();
+        if (streamRetryTimerRef.current !== null) {
+          window.clearTimeout(streamRetryTimerRef.current);
+          streamRetryTimerRef.current = null;
+        }
+        if (fallbackReconnectTimerRef.current !== null) {
+          window.clearTimeout(fallbackReconnectTimerRef.current);
+          fallbackReconnectTimerRef.current = null;
+        }
+        if (imgRef.current) {
+          imgRef.current.removeAttribute('src');
+        }
         return;
       }
-      const hiddenMs = hiddenSinceRef.current > 0 ? Date.now() - hiddenSinceRef.current : 0;
       hiddenSinceRef.current = 0;
-      if (!paused && hiddenMs >= 5000 && imgRef.current && activeStreamUrl) {
+      if (!paused && imgRef.current && activeStreamUrl) {
         isOnStaticFallbackRef.current = false;
         streamErrorStageRef.current = 'stream';
         const sep = activeStreamUrl.includes('?') ? '&' : '?';

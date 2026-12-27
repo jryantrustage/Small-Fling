@@ -131,7 +131,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           </button>
         )}
         <span className="brand-dot" />
-        <h1 className="brand-title" style={{ fontSize: '13.5px', fontWeight: 800, margin: 0, whiteSpace: 'nowrap' }}>Small-Fling</h1>
+        <h1 className="brand-title" style={{ fontSize: '13.5px', fontWeight: 800, margin: 0, whiteSpace: 'nowrap' }}>Rehydrate</h1>
       </div>
 
       <input

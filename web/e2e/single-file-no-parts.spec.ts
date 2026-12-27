@@ -396,7 +396,7 @@ test.describe('Single-Markdown ("No Parts") triggers & sidebar hydration', () =>
 
     await installSingleFileMocks(page, state);
     await page.goto('/');
-    await expect(page.getByTestId('matrix-capture-studio')).toBeVisible();
+    await expect(page.getByTestId('rehydrate-studio')).toBeVisible();
 
     // Expand left Projects sidebar if collapsed into the narrow rail
     const expandRailBtn = page.getByRole('button', { name: 'Expand Projects Left Sidebar' });

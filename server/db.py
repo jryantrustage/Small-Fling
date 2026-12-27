@@ -7,22 +7,27 @@ import config
 
 _LEGACY_DB_PATH = Path(__file__).parent / "data" / "matrix_capture.db"
 DATA_DIR, FRAMES_DIR = config.DATA_DIR, config.FRAMES_DIR
-DB_PATH = DATA_DIR / "matrix_capture.db"
+_LEGACY_STORAGE_DB_PATH = DATA_DIR / "matrix_capture.db"
+DB_PATH = DATA_DIR / "rehydrate.db"
 
 def _ensure_storage_db_migrated():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if _LEGACY_DB_PATH.exists() and _LEGACY_DB_PATH.stat().st_size > 4096:
-        if not DB_PATH.exists() or DB_PATH.stat().st_size < 4096:
+    if DB_PATH.exists() and DB_PATH.stat().st_size >= 4096:
+        return
+    for legacy_src in (_LEGACY_STORAGE_DB_PATH, _LEGACY_DB_PATH):
+        if legacy_src.exists() and legacy_src.stat().st_size > 4096:
             try:
-                src = sqlite3.connect(str(_LEGACY_DB_PATH), timeout=10.0)
+                src = sqlite3.connect(str(legacy_src), timeout=10.0)
                 dst = sqlite3.connect(str(DB_PATH), timeout=10.0)
                 with dst:
                     src.backup(dst)
                 dst.close()
                 src.close()
-            except Exception as e:
+                return
+            except Exception:
                 import shutil
-                shutil.copy2(str(_LEGACY_DB_PATH), str(DB_PATH))
+                shutil.copy2(str(legacy_src), str(DB_PATH))
+                return
 
 _ensure_storage_db_migrated()
 

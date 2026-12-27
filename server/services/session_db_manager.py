@@ -3,16 +3,16 @@ Dual-Driver Control DB + Dynamic Per-Session Database Manager
 (`server/services/session_db_manager.py`).
 
 Architecture:
-  1. **Backend Session State Control Database** (`small_fling_control` in PostgreSQL, or
-     `<data_dir>/small_fling_control.db` in automatic SQLite fallback):
+  1. **Backend Session State Control Database** (`rehydrate_control` in PostgreSQL, or
+     `<data_dir>/rehydrate_control.db` in automatic SQLite fallback):
        - Persists `session_registry` with every session's runtime state, active project,
          device assignment, DAG/telemetry/multipart JSON checkpoints, and dynamic DB handle.
   2. **Dynamic Per-Session Database** (generated automatically on session creation):
        - PostgreSQL mode (`DATABASE_BACKEND` in `auto`/`postgres` when reachable):
-         Executes `CREATE DATABASE small_fling_sess_<safe_id>` (via `psycopg.sql.Identifier`),
+         Executes `CREATE DATABASE rehydrate_sess_<safe_id>` (via `psycopg.sql.Identifier`),
          opens a per-session `psycopg_pool.ConnectionPool`, and runs normalized DDL.
-       - Automatic SQLite fallback (when Docker Postgres is offline or `SMALL_FLING_DB_BACKEND=sqlite`):
-         Creates `<data_dir>/sessions/small_fling_sess_<safe_id>.db` with WAL mode and the
+       - Automatic SQLite fallback (when Docker Postgres is offline or `REHYDRATE_DB_BACKEND=sqlite`):
+         Creates `<data_dir>/sessions/rehydrate_sess_<safe_id>.db` with WAL mode and the
          exact same normalized schema so offline dev & pytest run identically.
        - Inside EVERY session database:
            * `session_projects` — unique projects in this session
@@ -43,6 +43,7 @@ import socket
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from urllib.parse import urlparse
 from datetime import datetime
@@ -71,9 +72,9 @@ def make_session_db_name(session_id: str) -> str:
     """Deterministic, PostgreSQL-safe identifier for a session's dynamic database."""
     sid = sanitize_session_id(session_id).lower()
     slug = re.sub(r"[^a-z0-9_]+", "_", sid).strip("_") or "default"
-    prefix = re.sub(r"[^a-z0-9_]+", "_", (config.POSTGRES_SESSION_DB_PREFIX or "small_fling_sess_").lower())
+    prefix = re.sub(r"[^a-z0-9_]+", "_", (config.POSTGRES_SESSION_DB_PREFIX or "rehydrate_sess_").lower())
     if not prefix or not prefix[0].isalpha():
-        prefix = f"sf_{prefix}"
+        prefix = f"rh_{prefix}"
     # PostgreSQL max identifier length is 63 chars
     max_slug_len = max(8, 63 - len(prefix))
     if len(slug) > max_slug_len:
@@ -482,6 +483,10 @@ def _session_ddl(is_pg: bool) -> List[str]:
     ]
 
 
+class _SessionSQLiteConnection(sqlite3.Connection):
+    """Weak-referenceable SQLite connection subclass so dead threads' connections are automatically reclaimed."""
+
+
 class _DBSessionHandle:
     """Thin dialect-agnostic execution handle over either a PostgreSQL connection or SQLite connection."""
 
@@ -502,15 +507,27 @@ class _DBSessionHandle:
 
     def fetchone(self, query: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
         cur = self.execute(query, params)
-        row = cur.fetchone()
-        if row is None:
-            return None
-        return dict(row)
+        try:
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return dict(row)
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
 
     def fetchall(self, query: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
         cur = self.execute(query, params)
-        rows = cur.fetchall()
-        return [dict(r) for r in rows]
+        try:
+            rows = cur.fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
 
     def commit(self) -> None:
         self.conn.commit()
@@ -519,9 +536,9 @@ class _DBSessionHandle:
 class SessionDBManager:
     """
     Manages:
-      - Control DB (`small_fling_control` in Postgres or `<data_dir>/small_fling_control.db` in SQLite)
-      - Dynamic per-session databases (`CREATE DATABASE small_fling_sess_<id>` in Postgres or
-        `<data_dir>/sessions/small_fling_sess_<id>.db` in SQLite).
+      - Control DB (`rehydrate_control` in Postgres or `<data_dir>/rehydrate_control.db` in SQLite)
+      - Dynamic per-session databases (`CREATE DATABASE rehydrate_sess_<id>` in Postgres or
+        `<data_dir>/sessions/rehydrate_sess_<id>.db` in SQLite).
     """
 
     def __init__(self) -> None:
@@ -535,10 +552,14 @@ class SessionDBManager:
         self._pg_session_pools: Dict[str, Any] = {}
         self._initialized_dbs: set[str] = set()
         self._initialized_project_tables: set[Tuple[str, str]] = set()
+        self._wal_initialized_paths: set[str] = set()
         self._sqlite_local = threading.local()
-        self._sqlite_all_conns: List[sqlite3.Connection] = []
-        self._sqlite_conns_by_path: Dict[str, List[sqlite3.Connection]] = {}
+        self._sqlite_all_conns: "weakref.WeakSet[sqlite3.Connection]" = weakref.WeakSet()
+        self._sqlite_conns_by_path: Dict[str, "weakref.WeakSet[sqlite3.Connection]"] = {}
         self._known_sessions: Dict[str, Dict[str, Any]] = {}
+        self._control_upsert_cache: Dict[str, Tuple[Tuple[Any, ...], float]] = {}
+        self._test_override_cache: Tuple[str, str, bool] = ("", "", False)
+        self._resolved_path_cache: Dict[str, str] = {}
 
     def _get_base_data_dir(self) -> Path:
         """
@@ -558,12 +579,20 @@ class SessionDBManager:
         return config.DATA_DIR
 
     def _is_test_db_override(self) -> bool:
-        """Detect when pytest monkeypatched `db.DB_PATH` to a temp directory."""
+        """Detect when pytest monkeypatched `db.DB_PATH` to a temp directory (cached to avoid Win32 realpath stalls)."""
         try:
             import db as _db
-            cur_p = Path(_db.DB_PATH).resolve()
-            default_p = (config.DATA_DIR / "matrix_capture.db").resolve()
-            return cur_p != default_p
+            raw_cur = str(getattr(_db, "DB_PATH", "") or "")
+            raw_def = str(config.DATA_DIR / "rehydrate.db")
+            c_cur, c_def, c_val = self._test_override_cache
+            if raw_cur == c_cur and raw_def == c_def:
+                return c_val
+            cur_p = Path(raw_cur).resolve()
+            default_p = Path(raw_def).resolve()
+            legacy_p = (config.DATA_DIR / "matrix_capture.db").resolve()
+            val = (cur_p != default_p) and (cur_p != legacy_p)
+            self._test_override_cache = (raw_cur, raw_def, val)
+            return val
         except Exception:
             return False
 
@@ -636,14 +665,19 @@ class SessionDBManager:
 
     def resolve_backend(self, force_probe: bool = False) -> str:
         """Returns `'postgres'` or `'sqlite'` without blocking the asyncio event loop."""
-        pref = (os.environ.get("SMALL_FLING_DB_BACKEND") or config.DATABASE_BACKEND or "auto").strip().lower()
+        pref = (
+            os.environ.get("REHYDRATE_DB_BACKEND")
+            or os.environ.get("SMALL_FLING_DB_BACKEND")
+            or config.DATABASE_BACKEND
+            or "auto"
+        ).strip().lower()
         if pref == "sqlite":
             return "sqlite"
         if pref == "auto" and self._is_test_db_override():
             return "sqlite"
         if not HAS_PSYCOPG:
             if pref == "postgres":
-                raise RuntimeError("SMALL_FLING_DB_BACKEND=postgres requested but psycopg is not installed")
+                raise RuntimeError("REHYDRATE_DB_BACKEND=postgres requested but psycopg is not installed")
             return "sqlite"
 
         now = time.monotonic()
@@ -662,9 +696,19 @@ class SessionDBManager:
         ok = self._probe_postgres_sync(strict=(pref == "postgres"))
         return "postgres" if ok else "sqlite"
 
+    def _fast_path_key(self, db_path: Path) -> str:
+        raw = str(db_path)
+        cached = self._resolved_path_cache.get(raw)
+        if cached is not None:
+            return cached
+        resolved = str(db_path.resolve())
+        if len(self._resolved_path_cache) > 256:
+            self._resolved_path_cache.clear()
+        self._resolved_path_cache[raw] = resolved
+        return resolved
+
     def _sqlite_connect(self, db_path: Path) -> sqlite3.Connection:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        key = str(db_path.resolve())
+        key = self._fast_path_key(db_path)
         conns_map: Dict[str, sqlite3.Connection] = getattr(self._sqlite_local, "conns", None)
         if conns_map is None:
             conns_map = {}
@@ -672,21 +716,36 @@ class SessionDBManager:
         existing = conns_map.get(key)
         if existing is not None:
             try:
-                existing.execute("SELECT 1;")
+                cur = existing.execute("SELECT 1;")
+                cur.close()
                 return existing
             except sqlite3.Error:
                 conns_map.pop(key, None)
 
-        conn = sqlite3.connect(str(db_path), timeout=15.0, check_same_thread=False)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(
+            str(db_path),
+            timeout=15.0,
+            check_same_thread=False,
+            factory=_SessionSQLiteConnection,
+        )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=15000;")
-        conn.execute("PRAGMA journal_mode=WAL;")
+        if key not in self._wal_initialized_paths:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            self._wal_initialized_paths.add(key)
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA cache_size=-2000;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
         conns_map[key] = conn
         with self._lock:
-            self._sqlite_all_conns.append(conn)
-            self._sqlite_conns_by_path.setdefault(key, []).append(conn)
+            self._sqlite_all_conns.add(conn)
+            by_path = self._sqlite_conns_by_path.get(key)
+            if by_path is None:
+                by_path = weakref.WeakSet()
+                self._sqlite_conns_by_path[key] = by_path
+            by_path.add(conn)
         return conn
 
     def _get_pg_control_pool(self) -> Any:
@@ -729,13 +788,47 @@ class SessionDBManager:
             return pool
 
     def _control_sqlite_path(self) -> Path:
-        return self._get_base_data_dir() / "small_fling_control.db"
+        base = self._get_base_data_dir()
+        target = base / "rehydrate_control.db"
+        legacy = base / "small_fling_control.db"
+        if not target.exists() and legacy.exists() and legacy.stat().st_size > 0:
+            try:
+                src = sqlite3.connect(str(legacy), timeout=10.0)
+                dst = sqlite3.connect(str(target), timeout=10.0)
+                with dst:
+                    src.backup(dst)
+                dst.close()
+                src.close()
+            except Exception:
+                try:
+                    shutil.copy2(str(legacy), str(target))
+                except Exception:
+                    return legacy
+        return target
 
     def _session_sqlite_path(self, session_id: str) -> Path:
         db_name = make_session_db_name(session_id)
         sess_dir = self._get_base_data_dir() / "sessions"
         sess_dir.mkdir(parents=True, exist_ok=True)
-        return sess_dir / f"{db_name}.db"
+        target = sess_dir / f"{db_name}.db"
+        if not target.exists():
+            # Seamless zero-copy migration for pre-rename `small_fling_sess_<slug>.db` files
+            sid = sanitize_session_id(session_id).lower()
+            slug = re.sub(r"[^a-z0-9_]+", "_", sid).strip("_") or "default"
+            legacy = sess_dir / f"small_fling_sess_{slug}.db"
+            if legacy.exists():
+                try:
+                    legacy.rename(target)
+                    for suffix in ("-wal", "-shm"):
+                        leg_s = Path(f"{legacy}{suffix}")
+                        if leg_s.exists():
+                            try:
+                                leg_s.rename(Path(f"{target}{suffix}"))
+                            except OSError:
+                                pass
+                except OSError:
+                    return legacy
+        return target
 
     @contextmanager
     def control_connection(self) -> Iterator[_DBSessionHandle]:
@@ -757,7 +850,7 @@ class SessionDBManager:
             path = self._control_sqlite_path()
             conn = self._sqlite_connect(path)
             handle = _DBSessionHandle(conn, is_pg=False)
-            init_key = f"sqlite:control:{path.resolve()}"
+            init_key = f"sqlite:control:{self._fast_path_key(path)}"
             if init_key not in self._initialized_dbs:
                 with self._lock:
                     if init_key not in self._initialized_dbs:
@@ -778,7 +871,7 @@ class SessionDBManager:
     ) -> Dict[str, Any]:
         """
         Dynamically generates & initializes a dedicated database for `session_id`
-        (PostgreSQL `CREATE DATABASE small_fling_sess_<id>` or isolated SQLite `.db` file)
+        (PostgreSQL `CREATE DATABASE rehydrate_sess_<id>` or isolated SQLite `.db` file)
         and registers the session in the Control Database.
         """
         sid = sanitize_session_id(session_id or get_current_session_id())
@@ -804,7 +897,7 @@ class SessionDBManager:
             path = self._session_sqlite_path(sid)
             dsn = str(path)
             display_dsn = str(path)
-            init_key = f"sqlite:sess:{path.resolve()}"
+            init_key = f"sqlite:sess:{self._fast_path_key(path)}"
             if init_key not in self._initialized_dbs:
                 with self._lock:
                     if init_key not in self._initialized_dbs:
@@ -820,12 +913,28 @@ class SessionDBManager:
             "db_backend": backend,
             "db_name": db_name,
             "db_dsn": display_dsn,
+            "init_key": init_key,
             "created_at": now,
         }
         with self._lock:
             self._known_sessions[sid] = dict(info)
 
-        # Register in Control DB
+        # Register in Control DB (debounced when identical metadata was already persisted within 30s)
+        upsert_sig = (
+            sid,
+            name or "",
+            backend,
+            db_name,
+            display_dsn,
+            active_project_id or "",
+            device_model or "pixel_8",
+            device_serial or "",
+        )
+        now_m = time.monotonic()
+        prev_up = self._control_upsert_cache.get(sid)
+        if prev_up is not None and prev_up[0] == upsert_sig and (now_m - prev_up[1]) < 30.0:
+            return info
+
         try:
             with self.control_connection() as ctrl:
                 ctrl.execute(
@@ -860,6 +969,7 @@ class SessionDBManager:
                     ),
                 )
                 ctrl.commit()
+            self._control_upsert_cache[sid] = (upsert_sig, now_m)
         except Exception as exc:
             print(f"[SessionDBManager] control registry upsert note: {exc}")
 
@@ -868,15 +978,21 @@ class SessionDBManager:
     @contextmanager
     def session_connection(self, session_id: Optional[str] = None) -> Iterator[_DBSessionHandle]:
         sid = sanitize_session_id(session_id or get_current_session_id())
-        info = self.ensure_session_database(sid)
-        if info["db_backend"] == "postgres":
-            db_name = info["db_name"]
+        backend = self.resolve_backend()
+        if backend == "postgres":
+            db_name = make_session_db_name(sid)
+            init_key = f"pg:sess:{db_name}"
+            if init_key not in self._initialized_dbs:
+                self.ensure_session_database(sid)
             dsn = _replace_dsn_database(config.POSTGRES_ADMIN_URL, db_name)
             pool = self._get_pg_session_pool(db_name, dsn)
             with pool.connection() as conn:
                 yield _DBSessionHandle(conn, is_pg=True)
         else:
             path = self._session_sqlite_path(sid)
+            init_key = f"sqlite:sess:{self._fast_path_key(path)}"
+            if init_key not in self._initialized_dbs or sid not in self._known_sessions:
+                self.ensure_session_database(sid)
             conn = self._sqlite_connect(path)
             yield _DBSessionHandle(conn, is_pg=False)
 
@@ -1367,6 +1483,7 @@ class SessionDBManager:
 
         with self._lock:
             self._known_sessions.pop(sid, None)
+            self._control_upsert_cache.pop(sid, None)
             self._initialized_project_tables = {
                 k for k in self._initialized_project_tables if k[0] != sid
             }
@@ -1380,21 +1497,21 @@ class SessionDBManager:
                 self._initialized_dbs.discard(f"pg:sess:{db_name}")
             else:
                 path = self._session_sqlite_path(sid)
-                key = str(path.resolve())
+                key = self._fast_path_key(path)
                 conns_map: Dict[str, sqlite3.Connection] = getattr(self._sqlite_local, "conns", None) or {}
                 c_local = conns_map.pop(key, None)
-                to_close = self._sqlite_conns_by_path.pop(key, [])
+                by_path = self._sqlite_conns_by_path.pop(key, None)
+                to_close = list(by_path) if by_path is not None else []
                 if c_local is not None and c_local not in to_close:
                     to_close.append(c_local)
-                closed_ids = {id(c) for c in to_close}
-                if closed_ids:
-                    self._sqlite_all_conns = [c for c in self._sqlite_all_conns if id(c) not in closed_ids]
                 for c in to_close:
+                    self._sqlite_all_conns.discard(c)
                     try:
                         c.close()
                     except Exception:
                         pass
                 self._initialized_dbs.discard(f"sqlite:sess:{key}")
+                self._wal_initialized_paths.discard(key)
 
         if backend == "postgres":
             try:
@@ -2595,6 +2712,9 @@ class SessionDBManager:
                 dyn = self.ensure_project_tables(project_id, session_id=sid, handle=h)
                 p_fi_tbl = dyn.get("frame_images", "")
                 if p_fi_tbl:
+                    # Avoid double-storing full-res PNG blobs inside SQLite (which bloated session DBs >1.5GB):
+                    # `frame_images` holds the authoritative `highres_bytes`; per-project dynamic index table
+                    # keeps the lightweight WebP thumbnail + full highres metadata (`highres_size`, dimensions, sha256).
                     h.execute(
                         f"""
                         INSERT INTO {p_fi_tbl} (
@@ -2633,7 +2753,7 @@ class SessionDBManager:
                             int(bottom_line or 0),
                             filename or f"{frame_id}.png",
                             highres_mime,
-                            bytes(highres_bytes),
+                            b"",
                             len(highres_bytes),
                             int(highres_width or 0),
                             int(highres_height or 0),
@@ -2782,7 +2902,10 @@ class SessionDBManager:
             self._sqlite_conns_by_path.clear()
             self._initialized_dbs.clear()
             self._initialized_project_tables.clear()
+            self._wal_initialized_paths.clear()
             self._known_sessions.clear()
+            self._control_upsert_cache.clear()
+            self._resolved_path_cache.clear()
             if hasattr(self._sqlite_local, "conns"):
                 self._sqlite_local.conns = {}
 

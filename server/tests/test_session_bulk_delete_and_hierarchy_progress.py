@@ -300,7 +300,7 @@ def test_delete_all_projects_of_session_clears_db_tables_telemetry_and_preserves
     assert len(session_db_manager.list_project_dynamic_tables(pa2["id"], session_id=sid_a)) == 4
 
     # Delete ALL projects of Session A -> Session A stays alive, all its projects/tables/telemetry cleared, Session B untouched!
-    res = client.delete(f"/api/sessions/{sid_a}/projects", headers={"X-Small-Fling-Session": sid_a})
+    res = client.delete(f"/api/sessions/{sid_a}/projects", headers={"X-Rehydrate-Session": sid_a})
     assert res.status_code == 200
     body = res.json()
     dp = body["deleted_projects"]
@@ -440,7 +440,7 @@ def test_session_pulldown_returns_project_names_and_completion_percentages(isola
     finally:
         reset_current_session_id(tok)
 
-    sess_resp = client.get("/api/sessions", headers={"X-Small-Fling-Session": sid}).json()
+    sess_resp = client.get("/api/sessions", headers={"X-Rehydrate-Session": sid}).json()
     s_rec = next(s for s in sess_resp["sessions"] if s["session_id"] == sid)
     assert s_rec["projects_count"] == 2
     assert 45.0 <= s_rec["overall_completion_pct"] <= 55.0
@@ -496,7 +496,7 @@ def test_project_hierarchy_progress_across_project_parts_files_by_phase(isolated
     finally:
         reset_current_session_id(tok)
 
-    resp = client.get("/api/projects/progress-hierarchy", headers={"X-Small-Fling-Session": sid})
+    resp = client.get("/api/projects/progress-hierarchy", headers={"X-Rehydrate-Session": sid})
     assert resp.status_code == 200
     data = resp.json()
 
@@ -551,7 +551,7 @@ def test_dynamic_session_description_and_cascading_monitor_projects_tree_isolati
     sid_b = client.post("/api/sessions", json={"name": "Beta Session"}).json()["session"]["session_id"]
 
     # Initially empty -> dynamic Standby description
-    init_sess = client.get("/api/sessions", headers={"X-Small-Fling-Session": sid_a}).json()["sessions"]
+    init_sess = client.get("/api/sessions", headers={"X-Rehydrate-Session": sid_a}).json()["sessions"]
     rec_a0 = next(s for s in init_sess if s["session_id"] == sid_a)
     assert "Standby" in rec_a0["description"]
     assert rec_a0["bundles_count"] == 0
@@ -595,7 +595,7 @@ def test_dynamic_session_description_and_cascading_monitor_projects_tree_isolati
         reset_current_session_id(tok_b)
 
     # 1. `/api/sessions` reflects dynamic descriptions per session
-    sessions_after = client.get("/api/sessions", headers={"X-Small-Fling-Session": sid_a}).json()["sessions"]
+    sessions_after = client.get("/api/sessions", headers={"X-Rehydrate-Session": sid_a}).json()["sessions"]
     rec_a = next(s for s in sessions_after if s["session_id"] == sid_a)
     rec_b = next(s for s in sessions_after if s["session_id"] == sid_b)
     assert "DIXUI" in rec_a["description"]

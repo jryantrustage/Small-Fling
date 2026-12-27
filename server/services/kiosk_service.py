@@ -209,11 +209,11 @@ async def query_kiosk_status(serial: Optional[str] = None) -> Dict[str, Any]:
     # 3. Query Device Owner / Active Admin
     res_owners = await adb.run_adb_shell("dpm list-owners", ser, timeout=2.0)
     owners_out = res_owners.get("stdout", "") if res_owners.get("status") == "ok" else ""
-    is_owner = "com.matrixcapture.app" in owners_out
+    is_owner = "com.rehydrate.app" in owners_out
 
     res_admin = await adb.run_adb_shell("dumpsys device_policy | grep -i KioskAdminReceiver", ser, timeout=2.0)
     admin_out = res_admin.get("stdout", "") if res_admin.get("status") == "ok" else ""
-    is_admin = ("com.matrixcapture.app" in admin_out) or ("KioskAdminReceiver" in admin_out)
+    is_admin = ("com.rehydrate.app" in admin_out) or ("KioskAdminReceiver" in admin_out)
 
     # 4. Connected Displays
     displays = await get_connected_displays(ser)
@@ -300,17 +300,17 @@ async def lock_external_display(
         await adb.run_adb_shell("settings put global policy_control immersive.full=*", ser)
 
     # 2. Check if active admin is configured, if not, set it
-    await adb.run_adb_shell("dpm set-active-admin com.matrixcapture.app/.kiosk.KioskAdminReceiver", ser)
+    await adb.run_adb_shell("dpm set-active-admin com.rehydrate.app/.kiosk.KioskAdminReceiver", ser)
 
-    # 3. If target package is com.matrixcapture.app or generic, launch KioskPresentationActivity
-    if not package_id or package_id == "com.matrixcapture.app":
-        launch_cmd = f"am start -n com.matrixcapture.app/.kiosk.KioskPresentationActivity --display {display_id}"
+    # 3. If target package is com.rehydrate.app or generic, launch KioskPresentationActivity
+    if not package_id or package_id == "com.rehydrate.app":
+        launch_cmd = f"am start -n com.rehydrate.app/.kiosk.KioskPresentationActivity --display {display_id}"
         await adb.run_adb_shell(launch_cmd, ser)
         await asyncio.sleep(0.3)
     
     # 4. Send RPC broadcast to KioskCommandReceiver inside Android app
     bcast_cmd = (
-        f"am broadcast -a com.matrixcapture.app.action.LOCK_EXTERNAL_DISPLAY "
+        f"am broadcast -a com.rehydrate.app.action.LOCK_EXTERNAL_DISPLAY "
         f"--ei display_id {display_id} "
         f"--es package_id '{package_id}' "
         f"--es mode '{mode}' "
@@ -408,7 +408,7 @@ async def release_lock(admin_pin: Optional[str] = None, serial: Optional[str] = 
     await adb.run_adb_shell("input keycombination 4 187", ser)
 
     # 2. Send Release Broadcast to Android KioskManager
-    await adb.run_adb_shell("am broadcast -a com.matrixcapture.app.action.RELEASE_LOCK", ser)
+    await adb.run_adb_shell("am broadcast -a com.rehydrate.app.action.RELEASE_LOCK", ser)
 
     # 3. Restore global system restrictions
     await adb.run_adb_shell("settings put global policy_control null", ser)
@@ -448,8 +448,8 @@ async def provision_device_admin(serial: Optional[str] = None) -> Dict[str, Any]
             "owner_output": "Success: mock device owner"
         }
 
-    admin_res = await adb.run_adb_shell("dpm set-active-admin com.matrixcapture.app/.kiosk.KioskAdminReceiver", ser)
-    owner_res = await adb.run_adb_shell("dpm set-device-owner com.matrixcapture.app/.kiosk.KioskAdminReceiver", ser)
+    admin_res = await adb.run_adb_shell("dpm set-active-admin com.rehydrate.app/.kiosk.KioskAdminReceiver", ser)
+    owner_res = await adb.run_adb_shell("dpm set-device-owner com.rehydrate.app/.kiosk.KioskAdminReceiver", ser)
 
     is_owner = "Success" in owner_res.get("stdout", "")
     is_admin = "Success" in admin_res.get("stdout", "") or admin_res.get("code") == 0

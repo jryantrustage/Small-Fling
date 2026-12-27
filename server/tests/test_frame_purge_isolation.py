@@ -76,7 +76,7 @@ def test_frame_image_availability_and_disk_thumbnail_fallback(tmp_path, monkeypa
     1. GET /api/frames annotates `image_available=True` for frames present on disk and `False`
        for frames whose PNG is missing from `server/storage/frames/`.
     2. GET /api/frames/{frame_id}/image falls back cleanly to a cached disk thumbnail (HTTP 200
-       with `X-Small-Fling-Image-Fallback: disk_thumbnail`) when the source PNG is missing,
+       with `X-Rehydrate-Image-Fallback: disk_thumbnail`) when the source PNG is missing,
        returning HTTP 404 only when neither PNG nor thumbnail exists.
     """
     frames_dir = tmp_path / "frames"
@@ -120,7 +120,7 @@ def test_frame_image_availability_and_disk_thumbnail_fallback(tmp_path, monkeypa
     # Missing PNG with cached disk thumbnail -> HTTP 200 fallback with header!
     r_fb = client.get(f"/api/frames/{fid_thumb_only}/image")
     assert r_fb.status_code == 200
-    assert r_fb.headers.get("x-small-fling-image-fallback") == "disk_thumbnail"
+    assert r_fb.headers.get("x-rehydrate-image-fallback") == "disk_thumbnail"
     assert r_fb.headers.get("content-type") == "image/webp"
 
     # Missing both PNG and thumbnail -> HTTP 404

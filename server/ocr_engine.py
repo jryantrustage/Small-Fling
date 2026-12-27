@@ -21,11 +21,11 @@ try:
 except Exception:
     pass
 
-# OpenVINO CPU dynamic-shape acceleration is opt-in (SMALL_FLING_USE_OPENVINO_OCR=1) because
+# OpenVINO CPU dynamic-shape acceleration is opt-in (REHYDRATE_USE_OPENVINO_OCR=1) because
 # OpenVINO's CPU dynamic-shape JIT/oneDNN cache retains ~50MB per distinct input (H, W) shape
 # (verified +3.0GB in 60 varying-width OCR calls -> 14.0GB private commit overnight).
 # Standard ONNX Runtime CPU (`rapidocr_onnxruntime`) stays completely flat (+0.3MB across 60 calls).
-_USE_OPENVINO_OCR = os.environ.get("SMALL_FLING_USE_OPENVINO_OCR", "0").strip().lower() in ("1", "true", "yes")
+_USE_OPENVINO_OCR = (os.environ.get("REHYDRATE_USE_OPENVINO_OCR") or os.environ.get("SMALL_FLING_USE_OPENVINO_OCR") or "0").strip().lower() in ("1", "true", "yes")
 _ov_core = None
 _ov_cache_dir = None
 if _USE_OPENVINO_OCR:
@@ -132,6 +132,44 @@ _rapid_ocr_instance = None
 _rapid_ocr_init_lock = threading.Lock()
 _fast_ocr_executor = ThreadPoolExecutor(max_workers=4)
 
+def _tune_rapidocr_ort_sessions(ocr_inst) -> None:
+    """
+    Re-applies explicit ONNX Runtime `SessionOptions` (`intra_op_num_threads=4`,
+    `inter_op_num_threads=1`, `enable_cpu_mem_arena=False`, `enable_mem_pattern=False`)
+    because `rapidocr_onnxruntime.OrtInferSession` ignores thread kwargs and leaves
+    `intra=0` (all cores) and `enable_mem_pattern=True` (per-shape native memory growth).
+    """
+    try:
+        import onnxruntime as ort
+        import rapidocr_onnxruntime
+
+        pkg_dir = Path(rapidocr_onnxruntime.__file__).parent
+        model_targets = [
+            (getattr(ocr_inst, "text_detector", None), "infer", pkg_dir / "models" / "ch_PP-OCRv3_det_infer.onnx"),
+            (getattr(ocr_inst, "text_recognizer", None), "session", pkg_dir / "models" / "ch_PP-OCRv3_rec_infer.onnx"),
+        ]
+        for sub, attr_name, model_path in model_targets:
+            if sub is None or not model_path.exists():
+                continue
+            wrapper = getattr(sub, attr_name, None)
+            if wrapper is None or not hasattr(wrapper, "session"):
+                continue
+            sess_opt = ort.SessionOptions()
+            sess_opt.log_severity_level = 4
+            sess_opt.enable_cpu_mem_arena = False
+            sess_opt.enable_mem_pattern = False
+            sess_opt.intra_op_num_threads = 4
+            sess_opt.inter_op_num_threads = 1
+            sess_opt.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            wrapper.session = ort.InferenceSession(
+                str(model_path),
+                sess_options=sess_opt,
+                providers=[("CPUExecutionProvider", {"arena_extend_strategy": "kSameAsRequested"})],
+            )
+    except Exception as e:
+        print(f"[OCR] ORT session tuning note: {e}")
+
+
 def get_rapid_ocr():
     global _rapid_ocr_instance
     if _rapid_ocr_instance is None and RapidOCR is not None:
@@ -146,8 +184,9 @@ def get_rapid_ocr():
                     if _USE_OPENVINO_OCR and _ov_core is not None:
                         _rapid_ocr_instance = _accelerate_rapidocr_with_openvino(raw_ocr)
                     else:
+                        _tune_rapidocr_ort_sessions(raw_ocr)
                         _rapid_ocr_instance = raw_ocr
-                        print("[OCR] Initialized RapidOCR on ONNX Runtime CPU (4 intra-op threads, bounded memory)")
+                        print("[OCR] Initialized RapidOCR on ONNX Runtime CPU (4 intra-op threads, mem_pattern=False, bounded memory)")
                 except Exception as e:
                     print(f"[Worker] RapidOCR init error: {e}")
     return _rapid_ocr_instance
@@ -891,7 +930,7 @@ def detect_editor_gutter_geometry(
     if probe_strip.size == 0:
         return default_geom
 
-    # Fast <0.2ms guard for Small-Fling baked zero-gutter visual place-stamp overlay:
+    # Fast <0.2ms guard for Rehydrate baked zero-gutter visual place-stamp overlay:
     # NEVER classify the stamped gutter panel as an editor line-number column, and ALWAYS
     # measure `code_left_x` strictly to the right of `stamp_x2 + 2` so 100% of code pixels stay pure!
     baked_stamp_cv = None
@@ -2230,14 +2269,28 @@ _RE_MULTI_SPACE = re.compile(r"\s+")
 # Thread-safe bounded SHA-256 content-hash memoization caches for row pixel slices, frame scans, and line sanitization
 _ROW_SLICE_OCR_CACHE_LOCK = threading.Lock()
 _ROW_SLICE_OCR_CACHE: Dict[str, Tuple[str, float]] = {}
-_ROW_SLICE_OCR_CACHE_MAX = 65536
+_ROW_SLICE_OCR_CACHE_MAX = 16384
 
 _FRAME_SCAN_CACHE_LOCK = threading.Lock()
 _FRAME_SCAN_CACHE: Dict[Tuple[str, str], Dict[str, Any]] = {}
-_FRAME_SCAN_CACHE_MAX = 256
+_FRAME_SCAN_CACHE_MAX = 48
 
 _SANITIZE_LINE_CACHE: Dict[Tuple[int, str], str] = {}
-_SANITIZE_LINE_CACHE_MAX = 65536
+_SANITIZE_LINE_CACHE_MAX = 16384
+
+
+def trim_ocr_memory_caches() -> Dict[str, int]:
+    """Releases bounded in-memory OCR caches under memory pressure so overnight runs stay flat."""
+    cleared = {"row_slices": 0, "frame_scans": 0, "sanitized_lines": 0}
+    with _ROW_SLICE_OCR_CACHE_LOCK:
+        cleared["row_slices"] = len(_ROW_SLICE_OCR_CACHE)
+        _ROW_SLICE_OCR_CACHE.clear()
+    with _FRAME_SCAN_CACHE_LOCK:
+        cleared["frame_scans"] = len(_FRAME_SCAN_CACHE)
+        _FRAME_SCAN_CACHE.clear()
+    cleared["sanitized_lines"] = len(_SANITIZE_LINE_CACHE)
+    _SANITIZE_LINE_CACHE.clear()
+    return cleared
 
 
 def _recognize_row_slice_cached(ocr_inst, tight_crop: np.ndarray) -> Tuple[str, float]:

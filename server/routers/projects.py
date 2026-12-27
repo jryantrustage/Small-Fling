@@ -1430,7 +1430,7 @@ def _reset_dag_and_runtime_after_project_delete(has_active_project: bool, stoppe
         state.latest_telemetry["current_page"] = 0
         state.latest_telemetry["is_pacing"] = False
         state.latest_telemetry["phase"] = "IDLE"
-        state.latest_telemetry["status_message"] = "Matrix Capture Studio ready"
+        state.latest_telemetry["status_message"] = "Rehydrate Studio ready"
         state.orchestration_state["eof_reached"] = False
         state.orchestration_state["manual_attention_required"] = False
         state.orchestration_state["halt_reason"] = None

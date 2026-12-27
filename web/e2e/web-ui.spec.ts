@@ -9,7 +9,7 @@ test.describe('Web UI Automation & Screen Capture Suite', () => {
 
   test('should load dashboard, verify title, and capture primary UI screenshot', async ({ page }) => {
     // Verify title and main root container
-    await expect(page).toHaveTitle(/MatrixCapture|Live OCR|Studio/i);
+    await expect(page).toHaveTitle(/Rehydrate|Live OCR|Studio/i);
     const root = page.locator('#root');
     await expect(root).toBeVisible();
 

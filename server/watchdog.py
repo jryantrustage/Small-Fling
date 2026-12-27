@@ -1,5 +1,5 @@
 """
-MatrixCapture Standalone Watchdog Module.
+Rehydrate Standalone Watchdog Module.
 Provides lightweight visual inspection before issuing scroll keystrokes (e.g. down arrows)
 using local Ollama multimodal models (PaliGemma 2 / Gemma 4 / MiniCPM-V).
 """

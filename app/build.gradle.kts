@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "com.matrixcapture.app"
+    namespace = "com.rehydrate.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.matrixcapture.app"
+        applicationId = "com.rehydrate.app"
         minSdk = 31 // Android 12+ for modern VirtualDisplay & foreground service guarantees; tested on Android 15/16
         targetSdk = 35
         versionCode = 2

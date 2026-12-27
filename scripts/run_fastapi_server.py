@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Resilient auto-restarting supervisor for the Small-Fling FastAPI backend.
+Resilient auto-restarting supervisor for the Rehydrate FastAPI backend.
 
 Prevents silent backend outages (HTTP 503 / ECONNREFUSED on port 8000) by:
 1. Proactively detecting and reclaiming any stale listener on the target port
@@ -48,11 +48,19 @@ SUPERVISOR_LOG_FILE = LOG_DIR / "backend_supervisor.log"
 CRASH_LOG_FILE = LOG_DIR / "backend_crash.log"
 STATE_FILE = LOG_DIR / "fastapi_supervisor.json"
 
+def _env_first(*names: str, default: str = "") -> str:
+    for n in names:
+        v = os.environ.get(n)
+        if v is not None and v != "":
+            return v
+    return default
+
+
 MAX_LOG_BYTES = 5 * 1024 * 1024
-MAX_RAPID_CRASHES = max(1, int(os.environ.get("SMALL_FLING_FASTAPI_MAX_RAPID_CRASHES", "5")))
-HEALTHY_UPTIME_S = max(1.0, float(os.environ.get("SMALL_FLING_FASTAPI_HEALTHY_UPTIME_S", "30")))
-BASE_BACKOFF_S = max(0.1, float(os.environ.get("SMALL_FLING_FASTAPI_BASE_BACKOFF_S", "1.0")))
-MAX_BACKOFF_S = max(BASE_BACKOFF_S, float(os.environ.get("SMALL_FLING_FASTAPI_MAX_BACKOFF_S", "10.0")))
+MAX_RAPID_CRASHES = max(1, int(_env_first("REHYDRATE_FASTAPI_MAX_RAPID_CRASHES", "SMALL_FLING_FASTAPI_MAX_RAPID_CRASHES", default="5")))
+HEALTHY_UPTIME_S = max(1.0, float(_env_first("REHYDRATE_FASTAPI_HEALTHY_UPTIME_S", "SMALL_FLING_FASTAPI_HEALTHY_UPTIME_S", default="30")))
+BASE_BACKOFF_S = max(0.1, float(_env_first("REHYDRATE_FASTAPI_BASE_BACKOFF_S", "SMALL_FLING_FASTAPI_BASE_BACKOFF_S", default="1.0")))
+MAX_BACKOFF_S = max(BASE_BACKOFF_S, float(_env_first("REHYDRATE_FASTAPI_MAX_BACKOFF_S", "SMALL_FLING_FASTAPI_MAX_BACKOFF_S", default="10.0")))
 
 
 def _utc_iso() -> str:
@@ -218,7 +226,53 @@ def ensure_target_port_free(port: int, reason: str, extra_exclude_pids: Optional
     return False
 
 
-def force_kill_child_tree(pid: int) -> None:
+def _is_pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return code.value == STILL_ACTIVE
+                return False
+            finally:
+                k32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _win32_terminate_pid(pid: int) -> bool:
+    if sys.platform != "win32" or not pid or pid <= 0:
+        return False
+    try:
+        import ctypes
+        PROCESS_TERMINATE = 0x0001
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(PROCESS_TERMINATE, False, int(pid))
+        if not h:
+            return False
+        try:
+            return bool(k32.TerminateProcess(h, 1))
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return False
+
+
+def force_kill_child_tree(pid: int, proc: Optional[subprocess.Popen] = None) -> None:
     if not pid or pid <= 0:
         return
     if sys.platform == "win32":
@@ -227,15 +281,35 @@ def force_kill_child_tree(pid: int) -> None:
                 ["taskkill.exe", "/F", "/T", "/PID", str(pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=4,
+                timeout=8,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            append_log(SUPERVISOR_LOG_FILE, "WARN", f"taskkill.exe /F /T /PID {pid} note: {exc}")
+        # Escalate if child is still alive (prevents wedged zombie FastAPI locking port 8000 forever)
+        still_alive = (proc is not None and proc.poll() is None) or _is_pid_alive(pid)
+        if still_alive and proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+        if (proc is not None and proc.poll() is None) or _is_pid_alive(pid):
+            ok = _win32_terminate_pid(pid)
+            append_log(
+                SUPERVISOR_LOG_FILE,
+                "WARN",
+                f"Escalated to Win32 TerminateProcess for wedged FastAPI pid={pid} (ok={ok})",
+            )
     else:
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
 
 def _probe_health_async(
@@ -244,6 +318,7 @@ def _probe_health_async(
     stop_event: threading.Event,
     attempt: int,
     enable_hang_watchdog: bool = False,
+    proc: Optional[subprocess.Popen] = None,
 ) -> None:
     if not port or port <= 0:
         return
@@ -283,14 +358,28 @@ def _probe_health_async(
     # Continuous runtime liveness watchdog: if FastAPI stops answering `/api/health`
     # for `hang_threshold` consecutive probes (default 6 x 10s = 60s), mark state
     # `unresponsive` and recycle the frozen child tree so the supervisor auto-restarts it!
-    probe_interval_s = max(1.0, float(os.environ.get("SMALL_FLING_SUPERVISOR_HEALTH_INTERVAL_S", "10.0")))
-    probe_timeout_s = max(1.0, float(os.environ.get("SMALL_FLING_SUPERVISOR_HEALTH_TIMEOUT_S", "4.0")))
-    hang_threshold = max(2, int(os.environ.get("SMALL_FLING_SUPERVISOR_HANG_THRESHOLD_PROBES", "6")))
+    probe_interval_s = max(1.0, float(_env_first("REHYDRATE_SUPERVISOR_HEALTH_INTERVAL_S", "SMALL_FLING_SUPERVISOR_HEALTH_INTERVAL_S", default="10.0")))
+    probe_timeout_s = max(1.0, float(_env_first("REHYDRATE_SUPERVISOR_HEALTH_TIMEOUT_S", "SMALL_FLING_SUPERVISOR_HEALTH_TIMEOUT_S", default="4.0")))
+    hang_threshold = max(2, int(_env_first("REHYDRATE_SUPERVISOR_HANG_THRESHOLD_PROBES", "SMALL_FLING_SUPERVISOR_HANG_THRESHOLD_PROBES", default="6")))
     consecutive_fails = 0
+    last_wall_ts = time.time()
 
     while not stop_event.is_set():
         if stop_event.wait(probe_interval_s):
             return
+        now_wall = time.time()
+        wall_elapsed = now_wall - last_wall_ts
+        last_wall_ts = now_wall
+        # Guard against Windows Modern Standby / sleep resume clock jumps falsely tripping hang threshold
+        if wall_elapsed > max(45.0, probe_interval_s * 4.0):
+            if consecutive_fails > 0:
+                append_log(
+                    SUPERVISOR_LOG_FILE,
+                    "INFO",
+                    f"System wake/clock jump detected ({wall_elapsed:.1f}s gap) — resetting health probe counter.",
+                )
+                consecutive_fails = 0
+            continue
         try:
             with opener.open(url, timeout=probe_timeout_s) as resp:
                 if 200 <= resp.status < 300:
@@ -336,24 +425,36 @@ def _probe_health_async(
                 },
                 port=port,
             )
-            force_kill_child_tree(child_pid)
+            # Retry termination up to 3 times to guarantee frozen child never survives and wedges port 8000
+            for _kill_try in range(3):
+                force_kill_child_tree(child_pid)
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+                if not _is_pid_alive(child_pid) and (proc is None or proc.poll() is not None):
+                    return
+                if stop_event.wait(1.0):
+                    return
             return
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Resilient auto-restarting supervisor for Small-Fling FastAPI backend.")
+    parser = argparse.ArgumentParser(description="Resilient auto-restarting supervisor for Rehydrate FastAPI backend.")
     parser.add_argument("--port", type=int, default=int(os.environ.get("SERVER_PORT", "8000")))
     parser.add_argument("--host", type=str, default=os.environ.get("SERVER_HOST", "0.0.0.0"))
     args, extra_args = parser.parse_known_args()
 
-    custom_target = os.environ.get("SMALL_FLING_FASTAPI_SUPERVISOR_TARGET", "").strip()
+    custom_target = _env_first("REHYDRATE_FASTAPI_SUPERVISOR_TARGET", "SMALL_FLING_FASTAPI_SUPERVISOR_TARGET", default="").strip()
     target_entry = Path(custom_target).resolve() if custom_target else MAIN_ENTRY
     target_cwd = Path.cwd() if custom_target else SERVER_DIR
     target_port = int(args.port) if args.port and args.port > 0 else (0 if custom_target else 8000)
 
     # Preserve caller PID exclusions (e.g. when launched by Vite supervisor watchdog)
     extra_exclude_pids: List[int] = []
-    raw_excl = os.environ.get("SMALL_FLING_SUPERVISOR_EXCLUDE_PIDS", "").strip()
+    raw_excl = _env_first("REHYDRATE_SUPERVISOR_EXCLUDE_PIDS", "SMALL_FLING_SUPERVISOR_EXCLUDE_PIDS", default="").strip()
     if raw_excl:
         for tok in raw_excl.split(","):
             tok = tok.strip()
@@ -410,6 +511,8 @@ def main() -> int:
             child_env["SERVER_HOST"] = str(args.host)
             if target_port > 0:
                 child_env["SERVER_PORT"] = str(target_port)
+            child_env["REHYDRATE_FASTAPI_SUPERVISED"] = "1"
+            child_env["REHYDRATE_FASTAPI_SUPERVISOR_PID"] = str(os.getpid())
             child_env["SMALL_FLING_FASTAPI_SUPERVISED"] = "1"
             child_env["SMALL_FLING_FASTAPI_SUPERVISOR_PID"] = str(os.getpid())
 
@@ -422,10 +525,15 @@ def main() -> int:
             )
 
             try:
+                detach_stdio = (
+                    _env_first("REHYDRATE_FASTAPI_DETACHED_STDIO", "SMALL_FLING_FASTAPI_DETACHED_STDIO", default="0") == "1"
+                )
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(target_cwd),
                     stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL if detach_stdio else None,
+                    stderr=subprocess.DEVNULL if detach_stdio else None,
                     env=child_env,
                 )
             except Exception as exc:
@@ -452,14 +560,15 @@ def main() -> int:
             )
 
             probe_stop = threading.Event()
+            hang_wd_val = _env_first("REHYDRATE_SUPERVISOR_HANG_WATCHDOG", "SMALL_FLING_SUPERVISOR_HANG_WATCHDOG", default="")
             enable_hang_wd = (
-                os.environ.get("SMALL_FLING_SUPERVISOR_HANG_WATCHDOG", "1") != "0"
-                and (not custom_target or os.environ.get("SMALL_FLING_SUPERVISOR_HANG_WATCHDOG") == "1")
+                (hang_wd_val != "0")
+                and (not custom_target or hang_wd_val == "1")
             )
             if target_port > 0:
                 probe_t = threading.Thread(
                     target=_probe_health_async,
-                    args=(target_port, proc.pid, probe_stop, attempt, enable_hang_wd),
+                    args=(target_port, proc.pid, probe_stop, attempt, enable_hang_wd, proc),
                     name="FastApiHealthProbe",
                     daemon=True,
                 )

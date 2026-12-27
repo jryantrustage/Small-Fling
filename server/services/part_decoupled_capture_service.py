@@ -2363,7 +2363,7 @@ async def run_decoupled_part_capture_group(
                 "gutter_badge": f"L{char_track_line}+PD{eff_pd_par}",
                 "top_pd_badge": f"PD{eff_pd_top}",
             }
-            # Bake crisp visual gutter place-stamp overlay + lossless PNG `SmallFlingWrapStamp` metadata
+            # Bake crisp visual gutter place-stamp overlay + lossless PNG `RehydrateWrapStamp` metadata
             # directly into the empty left gutter (strictly left of code col 0 — ZERO code pixels altered!)
             if cur_img is not None:
                 try:

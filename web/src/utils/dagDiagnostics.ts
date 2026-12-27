@@ -656,7 +656,7 @@ ${JSON.stringify({
   const prompt = `# 🛠️ System Performance & 100% OCR Accuracy Steering Prompt
 
 ## Objective
-Analyze root cause of latency/performance and steer DAG file positioning, frame-to-OCR correlation, and targeted re-scanning in the Small-Fling pipeline.
+Analyze root cause of latency/performance and steer DAG file positioning, frame-to-OCR correlation, and targeted re-scanning in the Rehydrate pipeline.
 
 ---
 

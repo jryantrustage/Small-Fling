@@ -18,13 +18,36 @@ accurate completion percentages.
 
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
+import threading
+import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import db
 from services.session_db_manager import session_db_manager
 from services.session_manager import DEFAULT_SESSION_ID, get_current_session_id, sanitize_session_id
+
+_SESSION_SUMMARY_CACHE_LOCK = threading.Lock()
+_SESSION_SUMMARY_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
+_SESSION_SUMMARY_CACHE_TTL_S = 2.5
+
+
+def _db_file_sig(path_obj: Path) -> Tuple[int, int, int, int]:
+    try:
+        st = path_obj.stat() if path_obj.exists() else None
+        wal = Path(str(path_obj) + "-wal")
+        wst = wal.stat() if wal.exists() else None
+        return (
+            int(st.st_mtime_ns) if st else 0,
+            int(st.st_size) if st else 0,
+            int(wst.st_mtime_ns) if wst else 0,
+            int(wst.st_size) if wst else 0,
+        )
+    except Exception:
+        return (0, 0, 0, 0)
 
 
 def _clamp_pct(val: float) -> float:
@@ -593,7 +616,7 @@ def build_dynamic_session_description(
     Dynamically generates both a rich human-readable session `description` and a compact
     `short_description` describing the unique projects/bundles in the session and their
     live capture / OCR / sandbox reproduction progress.
-    Used across BOTH the Small-Fling Web UI and the Android Small Fling Monitor.
+    Used across BOTH the Rehydrate Web UI and the Android Rehydrate App.
     """
     groups = [str(g).strip() for g in (running_group_codes or []) if str(g).strip()]
     ov_i = int(round(max(0.0, min(100.0, float(overall_pct or 0.0)))))
@@ -668,10 +691,34 @@ def compute_session_projects_summary(
     """
     Computes project names, deduplicated unique bundle summaries, phase rollups,
     completion percentages, and a dynamic session description for BOTH the Web UI
-    Session Manager and the Android Small Fling Monitor.
+    Session Manager and the Android Rehydrate App.
     Strictly scoped to projects owned by `session_id` (plus `active_project_id` if set).
     """
     sid = sanitize_session_id(session_id or get_current_session_id())
+    main_sig = _db_file_sig(Path(db.DB_PATH))
+    sess_sig = (
+        _db_file_sig(session_db_manager._session_sqlite_path(sid))
+        if session_db_manager.resolve_backend() == "sqlite"
+        else (0, 0, 0, 0)
+    )
+    cache_key = (
+        sid,
+        str(active_project_id or ""),
+        tuple(running_group_codes or ()),
+        bool(is_running),
+        bool(is_halted),
+        bool(is_stalled),
+        str(halted_node_label or ""),
+        str(db.DB_PATH),
+        main_sig,
+        sess_sig,
+    )
+    now_m = time.monotonic()
+    with _SESSION_SUMMARY_CACHE_LOCK:
+        hit = _SESSION_SUMMARY_CACHE.get(cache_key)
+        if hit is not None and (now_m - hit[0]) < _SESSION_SUMMARY_CACHE_TTL_S:
+            return copy.deepcopy(hit[1])
+
     owned = db.get_projects_by_session(sid)
     by_id: Dict[str, Dict[str, Any]] = {str(p["id"]): p for p in owned if p.get("id")}
 
@@ -798,7 +845,7 @@ def compute_session_projects_summary(
         active_project_name=act_name,
     )
 
-    return {
+    result = {
         "session_id": sid,
         "projects_count": len(items),
         "bundles_count": len(unique_bundles),
@@ -816,6 +863,11 @@ def compute_session_projects_summary(
         "unique_bundles": unique_bundles,
         "projects": items,
     }
+    with _SESSION_SUMMARY_CACHE_LOCK:
+        if len(_SESSION_SUMMARY_CACHE) >= 32:
+            _SESSION_SUMMARY_CACHE.clear()
+        _SESSION_SUMMARY_CACHE[cache_key] = (now_m, copy.deepcopy(result))
+    return result
 
 
 def compute_project_hierarchy_progress(

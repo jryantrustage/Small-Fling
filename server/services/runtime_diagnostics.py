@@ -127,7 +127,7 @@ def get_process_memory_mb() -> Dict[str, Any]:
 def setup_backend_logging() -> logging.Logger:
     """Configure non-blocking rotating file logging & native crash handlers (idempotent)."""
     global _initialized, _crash_file_handle, _log_queue_listener
-    logger = logging.getLogger("matrix_capture")
+    logger = logging.getLogger("rehydrate")
     if _initialized:
         return logger
     _initialized = True
@@ -156,7 +156,9 @@ def setup_backend_logging() -> logging.Logger:
         print(f"[Diagnostics] Failed to initialize rotating log file: {e}", flush=True)
 
     stream_h = logging.StreamHandler(sys.stdout)
-    stream_h.setLevel(logging.WARNING)
+    # Only surface ERROR+ to IDE/ConPTY stdout (all INFO/WARNING diagnostics persist in backend.log)
+    # so overnight polling/warning bursts never flood the IDE terminal buffer.
+    stream_h.setLevel(logging.ERROR)
     stream_h.setFormatter(fmt)
     downstream_handlers.append(stream_h)
 
@@ -284,7 +286,7 @@ def offload_uvicorn_loggers_to_queue() -> None:
 
 def install_asyncio_exception_handler(loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
     """Attach an exception handler to the running asyncio event loop."""
-    logger = logging.getLogger("matrix_capture")
+    logger = logging.getLogger("rehydrate")
     try:
         lp = loop or asyncio.get_running_loop()
     except RuntimeError:
@@ -444,7 +446,7 @@ def register_inflight(method: str, path: str, query: str = "") -> str:
 
     _metrics_summary["total_requests"] += 1
     if storm_alert is not None:
-        logging.getLogger("matrix_capture").warning(
+        logging.getLogger("rehydrate").warning(
             "REQUEST STORM DETECTED: %s (%d reqs/5s, %d concurrent in-flight) — possible React useEffect fetch loop or client retry flood",
             storm_alert["route"],
             storm_alert["hits_5s"],
@@ -467,7 +469,7 @@ def finish_inflight(req_id: str, status_code: int, duration_ms: float, error_msg
                     st["slow_count"] += 1
     path = info["path"] if info else "?"
     method = info["method"] if info else "?"
-    logger = logging.getLogger("matrix_capture")
+    logger = logging.getLogger("rehydrate")
 
     if status_code >= 500 or error_msg:
         _metrics_summary["error_5xx_count"] += 1
@@ -520,7 +522,7 @@ async def event_loop_watchdog_loop(interval_s: float = 0.5, warn_lag_ms: float =
     global _event_loop_thread_id, _loop_heartbeat_monotonic, _latest_stall_stack
     global _baseline_private_mb, _peak_private_mb
 
-    logger = logging.getLogger("matrix_capture")
+    logger = logging.getLogger("rehydrate")
     install_asyncio_exception_handler()
     _event_loop_thread_id = threading.get_ident()
     _loop_heartbeat_monotonic = time.monotonic()
@@ -608,6 +610,55 @@ async def event_loop_watchdog_loop(interval_s: float = 0.5, warn_lag_ms: float =
             if delta_mb >= 500.0 and not mem_growth_warned:
                 mem_growth_warned = True
                 record_error("memory_growth_alert", f"Private memory grew +{delta_mb:.1f}MB above baseline ({_baseline_private_mb:.1f}MB -> {mem['private_mb']:.1f}MB)")
+
+            # Proactive overnight memory ceiling guard: run GC >= 1.2GB and trim rebuildable
+            # OCR/thumbnail/inspect caches >= 1.6GB so private commit never climbs toward OOM.
+            if mem["private_mb"] >= 1200.0:
+                def _reclaim_memory(aggressive: bool) -> Dict[str, Any]:
+                    import gc as _gc
+                    trimmed: Dict[str, Any] = {}
+                    if aggressive:
+                        try:
+                            import ocr_engine as _oe
+                            if hasattr(_oe, "trim_ocr_memory_caches"):
+                                trimmed["ocr"] = _oe.trim_ocr_memory_caches()
+                        except Exception:
+                            pass
+                        try:
+                            from routers import frames_document as _fd
+                            if hasattr(_fd, "clear_ocr_inspect_cache"):
+                                _fd.clear_ocr_inspect_cache()
+                            if hasattr(_fd, "_get_cached_thumbnail_bytes") and hasattr(_fd._get_cached_thumbnail_bytes, "cache_clear"):
+                                _fd._get_cached_thumbnail_bytes.cache_clear()
+                                trimmed["thumbnails"] = True
+                        except Exception:
+                            pass
+                        try:
+                            from services import accuracy_verifier as _av
+                            if hasattr(_av, "_SYNTAX_TOKEN_CACHE"):
+                                _av._SYNTAX_TOKEN_CACHE.clear()
+                                trimmed["syntax_tokens"] = True
+                        except Exception:
+                            pass
+                    _gc.collect()
+                    after_m = get_process_memory_mb()
+                    return {"after": after_m, "trimmed": trimmed}
+
+                try:
+                    aggressive_trim = mem["private_mb"] >= 1600.0
+                    rec_out = await asyncio.to_thread(_reclaim_memory, aggressive_trim)
+                    after_priv = rec_out["after"]["private_mb"]
+                    if aggressive_trim or (mem["private_mb"] - after_priv) >= 20.0:
+                        logger.info(
+                            "MEMORY GUARD RECLAIM (aggressive=%s): private %.1fMB -> %.1fMB (%+.1fMB) trimmed=%s",
+                            aggressive_trim,
+                            mem["private_mb"],
+                            after_priv,
+                            after_priv - mem["private_mb"],
+                            rec_out["trimmed"],
+                        )
+                except Exception:
+                    pass
 
 
 def get_runtime_diagnostics_snapshot() -> Dict[str, Any]:

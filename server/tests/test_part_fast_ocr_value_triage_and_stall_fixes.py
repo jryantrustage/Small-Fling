@@ -450,8 +450,8 @@ def test_resolve_backend_nonblocking_when_postgres_offline(monkeypatch):
     """Verifies `resolve_backend()` never stalls for 4s when Postgres is offline."""
     mgr = SessionDBManager()
     # Point to an unreachable loopback port (ephemeral closed port) and force auto mode
-    monkeypatch.setenv("SMALL_FLING_DB_BACKEND", "auto")
-    monkeypatch.setattr(config, "POSTGRES_ADMIN_URL", "postgresql://smallfling:smallfling@127.0.0.1:59999/small_fling_control")
+    monkeypatch.setenv("REHYDRATE_DB_BACKEND", "auto")
+    monkeypatch.setattr(config, "POSTGRES_ADMIN_URL", "postgresql://rehydrate:rehydrate@127.0.0.1:59999/rehydrate_control")
     monkeypatch.setattr(mgr, "_is_test_db_override", lambda: False)
 
     t0 = time.perf_counter()
@@ -539,7 +539,7 @@ def test_value_triage_rest_endpoints_and_apply_skips(isolated_env):
     finally:
         reset_current_session_id(tok)
 
-    hdrs = {"X-Small-Fling-Session": sid}
+    hdrs = {"X-Rehydrate-Session": sid}
     tr = client.get(f"/api/projects/{pid}/value-triage", headers=hdrs)
     assert tr.status_code == 200
     body = tr.json()
@@ -714,7 +714,7 @@ def test_map_hierarchy_audit_rest_endpoint_strict_422_and_200(isolated_env):
     finally:
         reset_current_session_id(tok)
 
-    hdrs = {"X-Small-Fling-Session": sid}
+    hdrs = {"X-Rehydrate-Session": sid}
     # Non-strict returns 200 with passed=False
     r_soft = client.get(f"/api/projects/{pid}/map-hierarchy-audit?strict=false", headers=hdrs)
     assert r_soft.status_code == 200

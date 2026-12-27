@@ -1,5 +1,5 @@
 """
-Multi-session concurrency manager for Small-Fling.
+Multi-session concurrency manager for Rehydrate.
 
 Provides isolated per-session runtime state (active project, captured frames,
 document lines, DAG state, telemetry, multipart bundle state, running group
@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 DEFAULT_SESSION_ID = "default"
 
 CURRENT_SESSION_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "small_fling_session_id",
+    "rehydrate_session_id",
     default=DEFAULT_SESSION_ID,
 )
 
@@ -311,7 +311,7 @@ class _SessionListProxy(_SessionProxyMixin, MutableSequence):
 
 
 class SessionContext:
-    """Encapsulates all mutable runtime state for a single Small-Fling browser session."""
+    """Encapsulates all mutable runtime state for a single Rehydrate browser session."""
 
     def __init__(
         self,
@@ -712,7 +712,7 @@ class SessionContext:
 
 
 class SessionManager:
-    """Thread-safe manager of all active Small-Fling SessionContext instances."""
+    """Thread-safe manager of all active Rehydrate SessionContext instances."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -959,7 +959,7 @@ class SessionManager:
                 "current_page": 0,
                 "is_pacing": False,
                 "phase": "IDLE",
-                "status_message": "Matrix Capture Studio ready",
+                "status_message": "Rehydrate Studio ready",
                 "codescan_index": [],
                 "codescan_index_summary": None,
                 "active_codescan_file": None,

@@ -90,7 +90,7 @@ const PixelDeviceCard: React.FC<PixelDeviceCardProps> = ({
           <div
             className={`device-select-checkbox ${isSelected && !isDisabled ? 'checked' : ''}`}
             style={{ flexShrink: 0, ...(isDisabled && showReservedBadge ? { opacity: 0.35, cursor: 'not-allowed' } : {}) }}
-            title={isDisabled ? (showReservedBadge ? `Enable ${deviceLabel} first to select it` : `${deviceLabel} is disabled in Small-Fling`) : (isSelected ? 'Selected / Dedicated Device' : `Click to select ${deviceLabel}`)}
+            title={isDisabled ? (showReservedBadge ? `Enable ${deviceLabel} first to select it` : `${deviceLabel} is disabled in Rehydrate`) : (isSelected ? 'Selected / Dedicated Device' : `Click to select ${deviceLabel}`)}
           >
             {isSelected && !isDisabled && <Check size={12} strokeWidth={3} />}
           </div>
@@ -1201,14 +1201,14 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                         onChange={(e) => setTargetPackage(e.target.value)}
                       />
                       <div className="kiosk-package-pills">
-                        {['com.microsoft.teams', 'com.matrixcapture.app'].map(pkg => (
+                        {['com.microsoft.teams', 'com.rehydrate.app'].map(pkg => (
                           <button
                             key={pkg}
                             type="button"
                             className={`kiosk-pkg-pill ${targetPackage === pkg ? 'active' : ''}`}
                             onClick={() => setTargetPackage(pkg)}
                           >
-                            {pkg === 'com.microsoft.teams' ? 'Microsoft Teams' : 'MatrixCapture Kiosk'}
+                            {pkg === 'com.microsoft.teams' ? 'Microsoft Teams' : 'Rehydrate Kiosk'}
                           </button>
                         ))}
                       </div>
@@ -1403,7 +1403,7 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                     showReservedBadge: false,
                     showDisableButton: true,
                     onToggleDisable: () => handleDeviceDisableToggle('pixel_8', isP8Disabled),
-                    disableTitle: isP8Disabled ? 'Re-enable Pixel 8 in Small-Fling' : 'Disable Pixel 8 in Small-Fling so it is never used as a fallback',
+                    disableTitle: isP8Disabled ? 'Re-enable Pixel 8 in Rehydrate' : 'Disable Pixel 8 in Rehydrate so it is never used as a fallback',
                     connectPlaceholder: '192.168.86.85:40575',
                     pairIpPlaceholder: '192.168.86.85:41143',
                     pairCodePlaceholder: '608440',
@@ -1426,7 +1426,7 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                     showReservedBadge: true,
                     showDisableButton: Boolean(onToggleDisableDeviceModel),
                     onToggleDisable: () => onToggleDisableDeviceModel?.('pixel_10', !isP10Disabled),
-                    disableTitle: isP10Disabled ? 'Re-enable Pixel 10 for Small-Fling' : 'Disable Pixel 10 in Small-Fling so another app on this laptop can use it exclusively without auto-switching',
+                    disableTitle: isP10Disabled ? 'Re-enable Pixel 10 for Rehydrate' : 'Disable Pixel 10 in Rehydrate so another app on this laptop can use it exclusively without auto-switching',
                     connectPlaceholder: '192.168.86.81:44587',
                     pairIpPlaceholder: '192.168.86.81:44587',
                     pairCodePlaceholder: '6-digit Pairing Code',
@@ -1449,15 +1449,15 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                         type="button"
                         onClick={handleFallbackToggle}
                         className={`ds-fallback-btn ${isFallbackDisabled ? 'dedicated' : 'auto'}`}
-                        title="When enabled, Small-Fling is strictly dedicated to the selected device and will never switch to the fallback device"
+                        title="When enabled, Rehydrate is strictly dedicated to the selected device and will never switch to the fallback device"
                       >
                         {isFallbackDisabled ? 'Fallback: DISABLED ✔' : 'Disable Auto-Fallback'}
                       </button>
                     </div>
                     <div className="ds-fallback-desc">
                       {isFallbackDisabled
-                        ? `Small-Fling is strictly locked to ${deviceModel === 'pixel_8' ? 'Pixel 8' : 'Pixel 10'} and will never switch to ${deviceModel === 'pixel_8' ? 'Pixel 10' : 'Pixel 8'} while you develop another app on this laptop.`
-                        : 'Small-Fling may fall back to another connected ADB device if the primary device disconnects.'}
+                        ? `Rehydrate is strictly locked to ${deviceModel === 'pixel_8' ? 'Pixel 8' : 'Pixel 10'} and will never switch to ${deviceModel === 'pixel_8' ? 'Pixel 10' : 'Pixel 8'} while you develop another app on this laptop.`
+                        : 'Rehydrate may fall back to another connected ADB device if the primary device disconnects.'}
                     </div>
                   </div>
 

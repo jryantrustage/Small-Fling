@@ -27,7 +27,7 @@ def _isolate_timing_storage(monkeypatch, tmp_path: Path) -> None:
 
 
 def _isolate_db(monkeypatch, tmp_path: Path) -> None:
-    test_db = tmp_path / "test_small_fling.db"
+    test_db = tmp_path / "test_rehydrate.db"
     monkeypatch.setattr(db, "DB_PATH", test_db)
     db.init_db()
 

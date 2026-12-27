@@ -39,7 +39,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-logger = logging.getLogger("matrix_capture")
+logger = logging.getLogger("rehydrate")
 
 # Closed set of canonical camelCase JSON keys emitted by Analyzer in `[project]_map.md`
 CANONICAL_MAP_JSON_KEYS: Dict[str, str] = {

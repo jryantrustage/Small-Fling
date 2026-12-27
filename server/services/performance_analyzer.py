@@ -163,7 +163,7 @@ def generate_ai_resolution_prompt(analysis: Dict[str, Any], dag_state: Dict[str,
     prompt = f"""# 🛠️ System Performance Degradation Resolution Prompt
 
 ## Objective
-Analyze the root cause of latency and performance degradation in the Small-Fling pagination & markdown extraction DAG pipeline, and implement code/configuration optimizations to resolve the bottleneck.
+Analyze the root cause of latency and performance degradation in the Rehydrate pagination & markdown extraction DAG pipeline, and implement code/configuration optimizations to resolve the bottleneck.
 
 ---
 
@@ -746,11 +746,11 @@ def generate_dag2_ai_optimization_prompt(report: Dict[str, Any]) -> str:
         ke_alerts.append("✅ **STABLE VIEWPORT**: All dispatched key events preserved `FilePreviewActivity` in the active foreground.")
     ke_alerts_text = "\n".join(ke_alerts)
 
-    prompt = f"""# Small-Fling DAG 2 Loop Acceleration & Bottleneck Optimization Prompt (Gemini 3.8 Revision)
+    prompt = f"""# Rehydrate DAG 2 Loop Acceleration & Bottleneck Optimization Prompt (Gemini 3.8 Revision)
 
 ## Role & Objective
 You are an expert Performance Systems Engineer and Principal Android Automation Architect. 
-Your task is to analyze the empirical millisecond benchmark data below from the **Small-Fling DAG 2 Markdown Pagination & Capture Pipeline**, identify the latency bottlenecks, and revise the Python backend codebase to dramatically reduce loop latency so that the total time per DAG 2 loop (expressed in minutes and seconds) consistently improves with each consecutive run.
+Your task is to analyze the empirical millisecond benchmark data below from the **Rehydrate DAG 2 Markdown Pagination & Capture Pipeline**, identify the latency bottlenecks, and revise the Python backend codebase to dramatically reduce loop latency so that the total time per DAG 2 loop (expressed in minutes and seconds) consistently improves with each consecutive run.
 
 ---
 

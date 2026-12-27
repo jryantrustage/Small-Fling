@@ -1445,8 +1445,8 @@ async def get_frame_image(frame_id: str, raw: bool = Query(False)):
                     media_type=str(db_img.get("mime") or "image/png"),
                     headers={
                         **no_cache_hdrs,
-                        "X-Small-Fling-Image-Source": "session_db_highres",
-                        "Access-Control-Expose-Headers": "X-Small-Fling-Image-Source",
+                        "X-Rehydrate-Image-Source": "session_db_highres",
+                        "Access-Control-Expose-Headers": "X-Rehydrate-Image-Source",
                     },
                 )
         except Exception:
@@ -1460,8 +1460,8 @@ async def get_frame_image(frame_id: str, raw: bool = Query(False)):
                 media_type=fb_media,
                 headers={
                     **no_cache_hdrs,
-                    "X-Small-Fling-Image-Fallback": "disk_thumbnail",
-                    "Access-Control-Expose-Headers": "X-Small-Fling-Image-Fallback",
+                    "X-Rehydrate-Image-Fallback": "disk_thumbnail",
+                    "Access-Control-Expose-Headers": "X-Rehydrate-Image-Fallback",
                 },
             )
         raise
@@ -1668,8 +1668,8 @@ async def get_frame_thumbnail(
                 db_hdrs = {
                     "ETag": etag_db,
                     "Cache-Control": "public, max-age=31536000, immutable" if (v or "").strip() else "no-cache, must-revalidate",
-                    "X-Small-Fling-Image-Source": "session_db_thumbnail",
-                    "Access-Control-Expose-Headers": "X-Small-Fling-Image-Source",
+                    "X-Rehydrate-Image-Source": "session_db_thumbnail",
+                    "Access-Control-Expose-Headers": "X-Rehydrate-Image-Source",
                 }
                 if request is not None:
                     inm = request.headers.get("if-none-match")
@@ -2060,7 +2060,7 @@ async def get_page_report():
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     lines_report = [
-        "# Matrix Capture - Page Line Numbers & Coverage Report",
+        "# Rehydrate - Page Line Numbers & Coverage Report",
         f"Generated: {now_str}",
         f"Total Captured Frames: {len(frames)}",
         f"Total Verified Lines: {len(state.document_lines)}",

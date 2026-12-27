@@ -9,7 +9,7 @@ Regression tests for:
    - Evaluates `_map.md` data-driven progress (project, part, active file from `codescan_index`,
      lines, DAG node) and flags stalls ONLY when running and delayed past thresholds.
    - Never sends alerts to Pixel 10 when idle, healthy, or advancing normally.
-   - Sends Matrix Capture broadcast alert to secondary Pixel 10 device (discovered independently
+   - Sends Rehydrate broadcast alert to secondary Pixel 10 device (discovered independently
      of `adb.disabled_devices`) on capture delay or data-driven DAG step delay, enforces
      cooldown, and clears alert on recovery.
    - Pushes live project/part/file/line/flash_red payload to Pixel 8 phone overlay.
@@ -1789,6 +1789,7 @@ def test_unexpected_pipeline_halt_detects_severe_halted_state_and_alerts_pixel10
                 "target_total_lines": 17922,
                 "status_message": "DAG Group 'Initialize' complete: 17,922 total lines ready for capture",
             })
+            state.orchestration_state["status"] = "IDLE"
             state.orchestration_state["user_stopped_pipeline"] = False
             state.orchestration_state["pipeline_halted_unexpectedly"] = False
             state.orchestration_state["halt_reason"] = None

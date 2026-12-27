@@ -313,7 +313,7 @@ test.describe('Consolidated Left Sidebar, Left File Audit Fly-Out, & Right Works
     });
 
     await page.goto('/');
-    await page.waitForSelector('[data-testid="matrix-capture-studio"]');
+    await page.waitForSelector('[data-testid="rehydrate-studio"]');
 
     // 0. Verify Comprehensive All-Inclusive DAG is relocated to the FULL CENTER AREA (no top mini ribbon!)
     await expect(page.locator('.dag-pipeline-ribbon-wrapper')).toHaveCount(0);

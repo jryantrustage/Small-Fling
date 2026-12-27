@@ -46,9 +46,29 @@ def sanitize_for_json(obj: Any) -> Any:
     if hasattr(obj, "_unwrap") and callable(getattr(obj, "_unwrap")):
         obj = obj._unwrap()
     if isinstance(obj, dict):
-        return {str(k): sanitize_for_json(v) for k, v in obj.items()}
+        # Snapshot dict items with retry so concurrent worker-thread mutations never raise
+        # `RuntimeError: dictionary changed size during iteration` during JSON serialization.
+        for _ in range(4):
+            try:
+                items = list(obj.items())
+                return {str(k): sanitize_for_json(v) for k, v in items}
+            except RuntimeError:
+                time.sleep(0.001)
+        out_d: Dict[str, Any] = {}
+        for k in list(obj.keys()):
+            try:
+                out_d[str(k)] = sanitize_for_json(obj[k])
+            except (KeyError, RuntimeError):
+                continue
+        return out_d
     elif isinstance(obj, (list, tuple, set, frozenset)):
-        return [sanitize_for_json(v) for v in obj]
+        for _ in range(4):
+            try:
+                seq = list(obj)
+                return [sanitize_for_json(v) for v in seq]
+            except RuntimeError:
+                time.sleep(0.001)
+        return []
     elif isinstance(obj, (np.bool_, getattr(np, 'bool', np.bool_))):
         return bool(obj)
     elif isinstance(obj, np.integer):
@@ -753,7 +773,7 @@ def track_project_task(
 
 latest_telemetry: Dict[str, Any] = {
     "device_id": "idle", "is_pacing": False, "current_page": 0, "current_top_line": 0, "current_bottom_line": 0,
-    "target_total_lines": config.TARGET_TOTAL_LINES, "dwell_countdown_ms": 0, "phase": "IDLE", "status_message": "Matrix Capture Studio ready",
+    "target_total_lines": config.TARGET_TOTAL_LINES, "dwell_countdown_ms": 0, "phase": "IDLE", "status_message": "Rehydrate Studio ready",
     "last_heartbeat": None,
     "keyboard_visible": False,
     "desktop_keyboard_prohibited": True,
@@ -1183,10 +1203,13 @@ def _parse_iso_to_ms(iso_str: Optional[str]) -> Optional[int]:
 
 _last_diagnostics_trace_save_mono: float = 0.0
 _last_diagnostics_trace_file: Optional[Path] = None
+_last_workspace_mirror_trace_mono: float = 0.0
+_last_workspace_mirror_trace_hash: str = ""
 
 
 def save_diagnostics_trace(force: bool = False) -> None:
     global _last_diagnostics_trace_save_mono, _last_diagnostics_trace_file
+    global _last_workspace_mirror_trace_mono, _last_workspace_mirror_trace_hash
     try:
         now_m = time.monotonic()
         # Debounce rapid burst trace writes (keep event loop free from multi-MB JSON disk thrash),
@@ -1199,13 +1222,23 @@ def save_diagnostics_trace(force: bool = False) -> None:
         ):
             return
         DIAGNOSTICS_TRACE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        serialized = json.dumps(project_diagnostics_trace, separators=(",", ":"), cls=NumpySafeJSONEncoder)
+        serialized = fast_json_dumps_safe(project_diagnostics_trace)
         with open(DIAGNOSTICS_TRACE_FILE, "w", encoding="utf-8") as f:
             f.write(serialized)
         if DIAGNOSTICS_TRACE_FILE == _DEFAULT_DIAGNOSTICS_TRACE_FILE and _WORKSPACE_MIRROR_TRACE_FILE.parent.exists():
+            # Throttle workspace mirror writes (min 10s unless forced, and skip identical payloads)
+            # so keeping `storage/project_diagnostics_trace.json` open in an IDE does not thrash editor reloads.
             try:
-                with open(_WORKSPACE_MIRROR_TRACE_FILE, "w", encoding="utf-8") as fm:
-                    fm.write(serialized)
+                import hashlib as _hl
+                cur_h = _hl.md5(serialized.encode("utf-8", errors="ignore")).hexdigest()
+                if (
+                    cur_h != _last_workspace_mirror_trace_hash
+                    and (force or (now_m - _last_workspace_mirror_trace_mono) >= 10.0)
+                ):
+                    with open(_WORKSPACE_MIRROR_TRACE_FILE, "w", encoding="utf-8") as fm:
+                        fm.write(serialized)
+                    _last_workspace_mirror_trace_mono = now_m
+                    _last_workspace_mirror_trace_hash = cur_h
             except Exception:
                 pass
         _last_diagnostics_trace_save_mono = now_m
@@ -3212,7 +3245,7 @@ dag_state: Dict[str, Any] = {
                     },
                     "matrix_app_overlay": {
                         "name": "Matrix App Capture Check",
-                        "description": "Is the mobile app matrix capture appearing over the teams markdown?",
+                        "description": "Is the mobile app rehydrate appearing over the teams markdown?",
                         "enabled": True,
                         "severity": "blocking"
                     },
@@ -7000,7 +7033,7 @@ def _install_session_aware_state_proxies() -> None:
     template_latest_telemetry.update({
         "is_pacing": False,
         "phase": "IDLE",
-        "status_message": "Matrix Capture Studio ready",
+        "status_message": "Rehydrate Studio ready",
         "current_top_line": 0,
         "current_bottom_line": 0,
         "current_page": 0,

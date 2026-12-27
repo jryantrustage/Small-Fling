@@ -182,7 +182,7 @@ export function useDeviceActions(p: UseDeviceActionsParams) {
         const devLabel = model === 'pixel_8' ? 'Pixel 8' : 'Pixel 10';
         p.addTelemetryEvent(
           'SYSTEM',
-          nextDisabled ? `${devLabel} DISABLED in Small-Fling (Reserved for other app — will never auto-connect or fallback)` : `${devLabel} ENABLED in Small-Fling`
+          nextDisabled ? `${devLabel} DISABLED in Rehydrate (Reserved for other app — will never auto-connect or fallback)` : `${devLabel} ENABLED in Rehydrate`
         );
       }
     } catch (err: any) {
@@ -266,7 +266,7 @@ export function useDeviceActions(p: UseDeviceActionsParams) {
 
   const handleSelectDevice = async (dev: 'pixel_10' | 'pixel_8') => {
     if (p.disabledDevices.includes(dev)) {
-      p.addTelemetryEvent('ERROR', `${dev === 'pixel_8' ? 'Pixel 8' : 'Pixel 10'} is currently disabled in Small-Fling. Enable it first in the Device drawer if you wish to select it.`);
+      p.addTelemetryEvent('ERROR', `${dev === 'pixel_8' ? 'Pixel 8' : 'Pixel 10'} is currently disabled in Rehydrate. Enable it first in the Device drawer if you wish to select it.`);
       return;
     }
     p.setDeviceModel(dev);

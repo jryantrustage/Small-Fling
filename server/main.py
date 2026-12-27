@@ -119,7 +119,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
 
-app = FastAPI(title="MatrixCapture Frame & Verification Server", version="2.5.0", lifespan=lifespan)
+app = FastAPI(title="Rehydrate Frame & Verification Server", version="2.5.0", lifespan=lifespan)
 # Reload trigger: 2026-11-04-v4
 
 app.add_middleware(
@@ -134,7 +134,9 @@ app.add_middleware(
 @app.middleware("http")
 async def session_context_middleware(request: Request, call_next):
     raw_sid = (
-        request.headers.get("X-Small-Fling-Session")
+        request.headers.get("X-Rehydrate-Session")
+        or request.headers.get("x-rehydrate-session")
+        or request.headers.get("X-Small-Fling-Session")
         or request.headers.get("x-small-fling-session")
         or request.query_params.get("session_id")
         or "default"
@@ -142,9 +144,16 @@ async def session_context_middleware(request: Request, call_next):
     sid = sanitize_session_id(raw_sid)
     tok = set_current_session_id(sid)
     try:
-        session_manager.get_or_create_session(sid, touch=True)
+        # Fast O(1) in-memory lookup on event loop for existing sessions; offload new-session
+        # creation & SQLite hydration to a worker thread so middleware never stalls the loop.
+        ctx = session_manager.get_session(sid)
+        if ctx is not None and not ctx.terminated:
+            ctx.touch()
+        else:
+            from services.session_manager import run_in_session_thread
+            await run_in_session_thread(session_manager.get_or_create_session, sid, touch=True)
         response = await call_next(request)
-        response.headers["X-Small-Fling-Session"] = sid
+        response.headers["X-Rehydrate-Session"] = sid
         return response
     finally:
         reset_current_session_id(tok)
@@ -211,6 +220,7 @@ async def custom_generic_exception_handler(request: Request, exc: Exception):
 async def websocket_endpoint(websocket: WebSocket):
     raw_sid = (
         websocket.query_params.get("session_id")
+        or websocket.headers.get("x-rehydrate-session")
         or websocket.headers.get("x-small-fling-session")
         or "default"
     )
@@ -471,7 +481,7 @@ async def reset_state(payload: Optional[ResetStateRequest] = None):
     state.latest_telemetry.update({
         "device_id": "idle", "is_pacing": False, "current_page": 0,
         "current_top_line": 0, "current_bottom_line": 0, "target_total_lines": tlines,
-        "dwell_countdown_ms": 0, "phase": "IDLE", "status_message": "Matrix Capture Studio ready",
+        "dwell_countdown_ms": 0, "phase": "IDLE", "status_message": "Rehydrate Studio ready",
         "last_heartbeat": None, "keyboard_visible": False
     })
     # Reset DAG nodes to clean idle state
@@ -542,7 +552,7 @@ if __name__ == "__main__":
                 print(f"[RETRY] Port {config.SERVER_PORT} busy or releasing during restart. Retrying in 1s (attempt {attempt + 1}/{max_retries})...")
                 try:
                     exclude_pids = [str(os.getpid())]
-                    if os.environ.get("SMALL_FLING_FASTAPI_SUPERVISED") == "1":
+                    if os.environ.get("REHYDRATE_FASTAPI_SUPERVISED") == "1" or os.environ.get("SMALL_FLING_FASTAPI_SUPERVISED") == "1":
                         ppid = os.getppid()
                         if ppid and ppid > 0:
                             exclude_pids.append(str(ppid))

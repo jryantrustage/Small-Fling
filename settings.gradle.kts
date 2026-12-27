@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MatrixCapture"
+rootProject.name = "Rehydrate"
 include(":app")

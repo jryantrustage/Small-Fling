@@ -276,7 +276,7 @@ export function useBackendPolling(params: UseBackendPollingParams) {
           consecutivePollFailuresRef.current += 1;
           setBackendSupervisorStatus(detectedSupervisorStatus);
           const diagSummary = `${failureDetails.slice(0, 2).join(' | ')} (${elapsedMs}ms, attempt #${consecutivePollFailuresRef.current})`;
-          console.warn('[Small-Fling API Poll Failure]', diagSummary);
+          console.warn('[Rehydrate API Poll Failure]', diagSummary);
           if (consecutivePollFailuresRef.current >= 2) {
             setBackendConnected(false);
             setConnectionBannerKind(directProbeAlsoFailed ? 'both_down' : 'fastapi_down');
@@ -445,7 +445,7 @@ export function useBackendPolling(params: UseBackendPollingParams) {
     } catch (pollErr: any) {
       consecutivePollFailuresRef.current += 1;
       const reason = `${pollErr?.name || 'Error'}: ${pollErr?.message || String(pollErr)}`;
-      console.warn('[Small-Fling API Poll Exception]', reason);
+      console.warn('[Rehydrate API Poll Exception]', reason);
       if (consecutivePollFailuresRef.current >= 2) {
         setBackendConnected(false);
         setBackendUnreachableReason(reason);
@@ -509,9 +509,25 @@ export function useBackendPolling(params: UseBackendPollingParams) {
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, POLL_INTERVAL_MS);
+    let idleSkipCount = 0;
+    const interval = setInterval(() => {
+      const cur = paramsRef.current;
+      const isActiveWork = Boolean(
+        cur.isCaptureLoopRunning ||
+          (cur.projectInitProgress?.active && cur.projectInitProgress.status === 'running')
+      );
+      // Poll at full cadence (1.2s) during active capture/init, and calm 3x backoff (~3.6s)
+      // when idle to eliminate overnight HTTP polling storms (~6 req/s -> <1.5 req/s).
+      if (!isActiveWork && consecutivePollFailuresRef.current === 0) {
+        idleSkipCount = (idleSkipCount + 1) % 3;
+        if (idleSkipCount !== 0) return;
+      } else {
+        idleSkipCount = 0;
+      }
+      fetchData();
+    }, POLL_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [fetchData]);
+  }, [fetchData, paramsRef]);
 
   // Telemetry-directed polling while project initialization is running (with strict in-flight guard to prevent request storms)
   const initActive = Boolean(params.projectInitProgress?.active && params.projectInitProgress.status === 'running');

@@ -287,7 +287,7 @@ def _get_or_create_standby_frame(mode: str = "desktop") -> bytes:
     else:
         img = np.zeros((540, 960, 3), dtype=np.uint8)
         img[:] = (23, 17, 13)  # #0d1117 in BGR
-        title = f"MATRIX CAPTURE STUDIO  |  {mode.upper()} VIEW"
+        title = f"REHYDRATE STUDIO  |  {mode.upper()} VIEW"
         sub = "Awaiting live display stream from Android device..."
         cv2.putText(img, title, (60, 250), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (157, 255, 0), 2, cv2.LINE_AA)
         cv2.putText(img, sub, (60, 290), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (158, 148, 139), 1, cv2.LINE_AA)
@@ -351,7 +351,7 @@ async def get_active_adb_serial(requested_serial: Optional[str] = None, force_re
         keys = p8_keys if pref == "pixel_8" else p10_keys
         other_keys = p10_keys if pref == "pixel_8" else p8_keys
 
-        # Filter out any device models explicitly disabled in Small-Fling (e.g. Pixel 10 reserved for another app)
+        # Filter out any device models explicitly disabled in Rehydrate (e.g. Pixel 10 reserved for another app)
         filtered_active = []
         for dev in active:
             m_str = (dev["serial"] + " " + dev.get("model", "") + " " + dev.get("raw", "")).lower()
@@ -1513,7 +1513,7 @@ async def _halt_and_alert_teams_pin_failure(
     """
     Immediately trips the lockout guard, stops all automated input & active capture loops,
     broadcasts the failure over WebSocket, and dispatches a HIGH/CRITICAL priority stall alert
-    to the Small Fling Monitor app on Pixel 10.
+    to the Rehydrate app on Pixel 10.
     """
     tripped = _trip_teams_pin_lockout_guard(
         reason=reason,
@@ -2642,7 +2642,7 @@ async def auto_handle_pin_authentication(
          + HID `Enter` (`keyevent 66`) once.
       4. Immediately checks BOTH displays after Enter: if 'Incorrect PIN' (or persistent PIN prompt)
          appears, STOPS all automated input/capture immediately, trips the lockout guard, and sends
-         a HIGH/CRITICAL priority stall alert to the Pixel 10 Small Fling Monitor app.
+         a HIGH/CRITICAL priority stall alert to the Pixel 10 Rehydrate app.
     """
     import config
     teams_pin_default = str(getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "2992") or "2992").strip()
@@ -3139,7 +3139,7 @@ async def auto_handle_pin_authentication(
                     err_txt = str(post_obs.get("error_text") or "Incorrect PIN")
                     post_message = (
                         f"Teams rejected PIN with 'Incorrect PIN' ({err_txt}) on single attempt — "
-                        "automated input STOPPED immediately and high-priority alert sent to Small Fling Monitor."
+                        "automated input STOPPED immediately and high-priority alert sent to Rehydrate."
                     )
                     actions.append(post_message)
                     halt_out = await _halt_and_alert_teams_pin_failure(
@@ -3221,7 +3221,7 @@ async def auto_handle_pin_authentication(
                     post_message = (
                         f"Teams PIN did NOT clear the all-white authentication prompt after single try "
                         f"({post_obs.get('details') or post_screen_state}). "
-                        "Automated input STOPPED and high-priority alert sent to Small Fling Monitor."
+                        "Automated input STOPPED and high-priority alert sent to Rehydrate."
                     )
                     actions.append(post_message)
                     halt_out = await _halt_and_alert_teams_pin_failure(
@@ -4981,7 +4981,7 @@ async def maximize_floating_markdown_window(
 async def auto_fix_viewport(serial: Optional[str] = None, display_id: Optional[int] = None) -> Dict[str, Any]:
     """
     High-speed viewport auto-fix & keyboard dismiss for external desktop displays:
-    1. Sends AUTO_REFRESH_DISPLAY broadcast to MatrixCapture Kiosk app.
+    1. Sends AUTO_REFRESH_DISPLAY broadcast to Rehydrate Kiosk app.
     2. Brings the editor task to front, and maximizes/repositions if floating or gutter-clipped
        (never resizes via `cmd activity task resize` which reloads Teams Chromium WebView).
     3. Dismisses any visible IME / soft keyboard cleanly on primary display (disp 0) without sending Escape to editor.
@@ -5007,7 +5007,7 @@ async def auto_fix_viewport(serial: Optional[str] = None, display_id: Optional[i
     await enforce_markdown_only_on_desktop(ser, display_id)
 
     cmd = (
-        f"am broadcast -a com.matrixcapture.app.action.AUTO_REFRESH_DISPLAY --ei display_id {display_id} >/dev/null 2>&1; "
+        f"am broadcast -a com.rehydrate.app.action.AUTO_REFRESH_DISPLAY --ei display_id {display_id} >/dev/null 2>&1; "
         f"settings put secure show_ime_with_hard_keyboard 0"
     )
     res = await run_adb_shell(cmd, ser, timeout=4.0)
@@ -7610,10 +7610,30 @@ async def resolve_and_dismiss_mini_modals(
 
 
 
+_last_idle_alignment_fp: Dict[str, Tuple[str, float]] = {}
+
+
+def _fast_alignment_frame_fingerprint(snap_bytes: bytes) -> str:
+    """Sub-millisecond 32x18 quantized grayscale fingerprint so unchanged idle screens skip 4-7s RapidOCR scans."""
+    try:
+        import hashlib as _hl
+        arr = np.frombuffer(snap_bytes, dtype=np.uint8)
+        im = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
+        if im is not None and im.size > 0:
+            small = cv2.resize(im, (32, 18), interpolation=cv2.INTER_AREA)
+            quant = (small // 16).astype(np.uint8)
+            return _hl.blake2b(quant.tobytes(), digest_size=12).hexdigest()
+    except Exception:
+        pass
+    import hashlib as _hl
+    return _hl.blake2b(snap_bytes[:16384], digest_size=12).hexdigest()
+
+
 async def check_and_update_alignment(
     serial: Optional[str] = None,
     use_cached_only: bool = False,
     skip_classifiers: bool = False,
+    skip_if_unchanged: bool = False,
 ) -> Dict[str, Any]:
     from services import state
     active_serial = await get_active_adb_serial(serial)
@@ -7644,6 +7664,16 @@ async def check_and_update_alignment(
             # Sync to frame cache so stream generator shares this fresh frame
             if not use_cached_only:
                 _update_frame_cache(active_serial, "desktop", snap_bytes)
+
+            # In background idle polling, skip redundant 4-7s RapidOCR + classifier scans when the
+            # screen image is perceptually identical (re-verify at most once every 60s).
+            if skip_if_unchanged and state.latest_alignment_status.get("timestamp"):
+                fp = await asyncio.to_thread(_fast_alignment_frame_fingerprint, snap_bytes)
+                now_m = time.monotonic()
+                prev_fp, prev_ts = _last_idle_alignment_fp.get(active_serial, ("", 0.0))
+                if fp and fp == prev_fp and (now_m - prev_ts) < 60.0:
+                    return state.latest_alignment_status
+                _last_idle_alignment_fp[active_serial] = (fp, now_m)
 
             dpi_factor, _ = await fetch_current_display_dpi_factor(active_serial)
             res = await asyncio.to_thread(detect_teams_markdown_alignment, snap_bytes, None, dpi_factor)
@@ -7746,26 +7776,59 @@ async def check_and_update_alignment(
 
 async def alignment_monitor_loop():
     from services import state
+    from services.session_manager import session_manager
     loop_tick = 0
     while True:
         try:
-            # Calm idle cadence (6s) when not actively capturing to avoid continuous CPU/OpenVINO load
-            sleep_s = 2.5 if getattr(state, "capture_loop_running", False) else 6.0
+            is_capturing = bool(getattr(state, "capture_loop_running", False))
+            is_bundle_det = bool(getattr(state, "bundle_detect_running", False))
+            any_dag_active = False
+            try:
+                with session_manager._lock:
+                    any_dag_active = any(
+                        (not getattr(c, "terminated", False))
+                        and (c.is_any_dag_running() or bool(getattr(c, "capture_loop_running", False)))
+                        for c in session_manager._sessions.values()
+                    )
+            except Exception:
+                any_dag_active = False
+            has_ui_clients = bool(getattr(state.ws_manager, "active", None))
+
+            # Active capture: 2.5s cached check; Idle with UI viewer: 15s (fingerprinted);
+            # Unattended idle with 0 WebSocket clients: 25s sleep & skip heavy OCR/classifiers!
+            if is_capturing:
+                sleep_s = 2.5
+            elif any_dag_active or is_bundle_det:
+                sleep_s = 6.0
+            elif has_ui_clients:
+                sleep_s = 15.0
+            else:
+                sleep_s = 25.0
+
             await asyncio.sleep(sleep_s)
             loop_tick += 1
             if getattr(state, "headless_mode", False):
                 continue
+            if not is_capturing and not is_bundle_det and not any_dag_active and not has_ui_clients:
+                # Zero connected UI clients and no active pipeline: avoid burning CPU/RAM on overnight RapidOCR
+                continue
             serial = await get_active_adb_serial()
             if not serial:
                 continue
-            if getattr(state, "capture_loop_running", False):
+            if is_capturing:
                 # While capture loop is running in visual mode, refresh alignment from cached frame
                 # (zero ADB capture contention) immediately if currently unaligned or every 2nd tick (~5s).
                 if not state.latest_alignment_status.get("is_aligned") or (loop_tick % 2 == 0):
                     await check_and_update_alignment(serial, use_cached_only=True, skip_classifiers=True)
                 continue
-            await check_and_update_alignment(serial)
-        except Exception: await asyncio.sleep(4.0)
+            await check_and_update_alignment(
+                serial,
+                skip_if_unchanged=(not any_dag_active and not is_bundle_det),
+            )
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            await asyncio.sleep(4.0)
 
 async def get_live_view_metadata(serial: Optional[str] = None, mode: str = "desktop") -> Dict[str, Any]:
     from services import state
@@ -7799,7 +7862,7 @@ async def get_live_view_metadata(serial: Optional[str] = None, mode: str = "desk
             res_p = await run_adb_shell("ps -A -o USER,PID,PPID,VSZ,RSS,NAME", active_ser)
             if res_p.get("status") == "ok" and res_p.get("stdout"):
                 for line in res_p["stdout"].splitlines():
-                    if any(k in line for k in ["com.microsoft.teams", "com.matrixcapture.app"]):
+                    if any(k in line for k in ["com.microsoft.teams", "com.rehydrate.app"]):
                         parts = line.split()
                         if len(parts) >= 6:
                             p_name = parts[5]
@@ -7808,7 +7871,7 @@ async def get_live_view_metadata(serial: Optional[str] = None, mode: str = "desk
                             if "teams" in p_name and "com.microsoft.teams/" in focused_app:
                                 if m_act := re.search(r'com\.microsoft\.teams/([^\s}]+)', focused_app): act = m_act.group(1).split(".")[-1]
                             running_processes.append({
-                                "name": p_name, "label": "Microsoft Teams (Markdown Viewer)" if "teams" in p_name else "MatrixCapture Engine",
+                                "name": p_name, "label": "Microsoft Teams (Markdown Viewer)" if "teams" in p_name else "Rehydrate Engine",
                                 "pid": parts[1], "ppid": parts[2], "user": parts[0], "rss_kb": p_rss, "rss_mb": round(p_rss / 1024.0, 1),
                                 "activity": act or ("FilePreviewActivity" if "teams" in p_name else "DesktopPaginationService"),
                                 "is_focused": p_name in focused_app or p_name in focused_window

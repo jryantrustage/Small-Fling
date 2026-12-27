@@ -2,7 +2,7 @@
 Persistent Structured DAG Trace Logger
 ======================================
 Writes structured JSONL + human-readable trace entries to `server/storage/logs/dag_trace.log`
-(and forwards warnings/errors to `matrix_capture` logger) so every window framing check,
+(and forwards warnings/errors to `rehydrate` logger) so every window framing check,
 maximize/reposition click attempt, FrameAcquire duplicate-capture guard decision, Node 4
 orphan purge, Node T recovery step, and loop state transition is permanently auditable.
 """
@@ -37,7 +37,7 @@ def _ensure_logger() -> logging.Logger:
         if _trace_logger is not None:
             return _trace_logger
         _LOG_DIR.mkdir(parents=True, exist_ok=True)
-        lg = logging.getLogger("matrix_capture.dag_trace")
+        lg = logging.getLogger("rehydrate.dag_trace")
         lg.setLevel(logging.INFO)
         lg.propagate = False
         if not lg.handlers:
@@ -113,7 +113,7 @@ def trace_dag_event(
             "FRAME_ACQUIRE_ABORTED",
             "NODE4_ORPHAN_PURGED",
         ):
-            main_lg = logging.getLogger("matrix_capture")
+            main_lg = logging.getLogger("rehydrate")
             summary = f"[DAG_TRACE:{event}]"
             if node_id:
                 summary += f" [{node_id}]"

@@ -145,8 +145,8 @@ export const ProjectHierarchyProgressPanel: React.FC<ProjectHierarchyProgressPan
     const onRefresh = () => {
       void fetchHierarchy();
     };
-    window.addEventListener('small-fling:hierarchy-progress-refresh', onRefresh);
-    return () => window.removeEventListener('small-fling:hierarchy-progress-refresh', onRefresh);
+    window.addEventListener('rehydrate:hierarchy-progress-refresh', onRefresh);
+    return () => window.removeEventListener('rehydrate:hierarchy-progress-refresh', onRefresh);
   }, [fetchHierarchy]);
 
   const toggleBundle = (bundleId: string) => {

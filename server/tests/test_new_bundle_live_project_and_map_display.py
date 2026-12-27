@@ -15,7 +15,7 @@ Verifies:
      - Each captured page broadcasts `map_frame_captured` with real `top_line`/`bottom_line`,
        updates `resolve_bundle_map_artifact`, `list_bundle_map_summaries`, and
        `device_monitor_service.get_recent_captures_snapshot` with `text_capture_health.status == "ok"`
-       and `project_name == "CommonUI_develop"` (never `"Small-Fling"`).
+       and `project_name == "CommonUI_develop"` (never `"Rehydrate"`).
   4. If the scan is cancelled/interrupted mid-map-capture, the project remains visible and the
      captured live map frames are checkpointed with their line bounds intact.
 """
@@ -230,7 +230,7 @@ async def test_new_bundle_detect_creates_project_immediately_and_clears_stale_co
     assert ins_after["bundle_id"] == "bundle_insuranceapp_impact"
     assert ins_after["target_total_lines"] == 934
 
-    # Monitor evaluation MUST report CommonUI_develop (NEVER "Small-Fling") and 0 stale InsuranceApp files!
+    # Monitor evaluation MUST report CommonUI_develop (NEVER "Rehydrate") and 0 stale InsuranceApp files!
     ev = dms.evaluate_data_driven_progress(readonly=True)
     assert ev["project_name"].lower() == "commonui_develop"
     assert ev["map_expected_files"] == 0

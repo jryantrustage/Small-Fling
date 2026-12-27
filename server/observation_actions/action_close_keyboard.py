@@ -62,8 +62,8 @@ class CloseKeyboardAction(ObservationActionPlugin):
         await run_adb_shell("settings put secure accessibility_soft_keyboard_mode 1", serial, timeout=1.0)
         actions_taken.append("Set accessibility_soft_keyboard_mode 1 (SHOW_MODE_HIDDEN)")
 
-        # 3. Broadcast MatrixCapture close keyboard action if receiver installed
-        await run_adb_shell("am broadcast -a com.matrixcapture.app.ACTION_CLOSE_KEYBOARD >/dev/null 2>&1", serial, timeout=1.0)
+        # 3. Broadcast Rehydrate close keyboard action if receiver installed
+        await run_adb_shell("am broadcast -a com.rehydrate.app.ACTION_CLOSE_KEYBOARD >/dev/null 2>&1", serial, timeout=1.0)
 
         # 4. Dismiss keyboard cleanly without sending KEYCODE_ESCAPE to external display
         await dismiss_keyboard(serial, disp_id)

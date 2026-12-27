@@ -1,6 +1,6 @@
 # Test Image Fixtures & Ground-Truth Reference Assets
 
-This directory contains organized, curated test image assets for end-to-end verification, DAG calibration, and OCR regression testing across Small-Fling.
+This directory contains organized, curated test image assets for end-to-end verification, DAG calibration, and OCR regression testing across Rehydrate.
 
 ## Directory Structure
 

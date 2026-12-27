@@ -89,9 +89,40 @@ async def get_orchestration_state():
 @router.post("/api/orchestrate")
 async def handle_orchestration_command(payload: OrchestrationRequest):
     return await handle_orchestrate_command(payload)
+_DATASTORE_STATS_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "data": None}
+
+
 def _collect_live_datastore_stats(proj: Optional[Dict[str, Any]], session_id: str) -> Dict[str, Any]:
-    """Fast indexed counts across workspace SQLite + per-session DB tables for the real-time Comprehensive DAG view."""
+    """Fast indexed counts across workspace SQLite + per-session DB tables for the real-time Comprehensive DAG view (TTL-cached)."""
     pid = str((proj or {}).get("id") or "")
+    try:
+        db_p = Path(db.DB_PATH)
+        st = db_p.stat() if db_p.exists() else None
+        wal_p = Path(str(db_p) + "-wal")
+        wst = wal_p.stat() if wal_p.exists() else None
+        ast_node = state.dag_state.get("nodes", {}).get("ast_compiler_validator", {}) or {}
+        cs_list = (proj or {}).get("codescan_index") or []
+        cache_key = (
+            session_id,
+            pid,
+            str(db_p),
+            int(st.st_mtime_ns) if st else 0,
+            int(st.st_size) if st else 0,
+            int(wst.st_mtime_ns) if wst else 0,
+            int(wst.st_size) if wst else 0,
+            len(cs_list) if isinstance(cs_list, list) else 0,
+            str(ast_node.get("status") or ""),
+        )
+    except Exception:
+        cache_key = None
+    now_m = time.monotonic()
+    if (
+        cache_key is not None
+        and _DATASTORE_STATS_CACHE["key"] == cache_key
+        and _DATASTORE_STATS_CACHE["data"] is not None
+        and (now_m - float(_DATASTORE_STATS_CACHE["ts"])) < 2.0
+    ):
+        return dict(_DATASTORE_STATS_CACHE["data"])
     out: Dict[str, Any] = {
         "session_id": session_id,
         "active_project_id": pid,
@@ -220,6 +251,10 @@ def _collect_live_datastore_stats(proj: Optional[Dict[str, Any]], session_id: st
     except Exception:
         pass
 
+    if cache_key is not None:
+        _DATASTORE_STATS_CACHE["key"] = cache_key
+        _DATASTORE_STATS_CACHE["ts"] = now_m
+        _DATASTORE_STATS_CACHE["data"] = dict(out)
     return out
 
 

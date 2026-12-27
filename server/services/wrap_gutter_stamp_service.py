@@ -6,7 +6,7 @@ a 400,000+ character word-wrapped single line), this service:
   1. Renders a crisp, high-contrast visual place-stamp overlay strictly inside the empty left
      gutter (strictly left of `code_left_x` and above the bottom-left `Offline` badge, plus a
      compact top-margin stitch-anchor strip strictly above row 0) so ZERO code pixels are altered.
-  2. Embeds a lossless machine-readable `SmallFlingWrapStamp` PNG `tEXt` chunk + a 2px high-chroma
+  2. Embeds a lossless machine-readable `RehydrateWrapStamp` PNG `tEXt` chunk + a 2px high-chroma
      gutter signature rail so RapidOCR and gutter detectors recognize stamped zero-gutter frames in
      <0.5ms and NEVER misread stamped text (`L8087`, `+PD142`, `~248K`) as real gutter digits or code.
   3. Provides deterministic last-line-of-image-N -> first-line-of-image-(N+1) visual-row overlap
@@ -27,7 +27,8 @@ import cv2
 import numpy as np
 from PIL import Image, PngImagePlugin
 
-WRAP_STAMP_PNG_KEY = "SmallFlingWrapStamp"
+WRAP_STAMP_PNG_KEY = "RehydrateWrapStamp"
+LEGACY_WRAP_STAMP_PNG_KEY = "SmallFlingWrapStamp"
 WRAP_STAMP_VERSION = 2
 
 # Distinct high-chroma BGR signature colors that never occur in Teams' achromatic neutral-gray gutter
@@ -65,8 +66,8 @@ def _ascii_safe_label(text: str, max_len: int = 36) -> str:
 
 def read_wrap_stamp_from_png(path_or_bytes: Union[str, Path, bytes, bytearray]) -> Optional[Dict[str, Any]]:
     """
-    Reads the embedded `SmallFlingWrapStamp` PNG `tEXt` chunk in <0.5ms without decoding pixel data.
-    Returns the parsed dictionary if present and valid, otherwise None.
+    Reads the embedded `RehydrateWrapStamp` (or legacy `SmallFlingWrapStamp`) PNG `tEXt` chunk
+    in <0.5ms without decoding pixel data. Returns the parsed dictionary if present and valid, otherwise None.
     """
     try:
         if isinstance(path_or_bytes, (bytes, bytearray)):
@@ -74,13 +75,13 @@ def read_wrap_stamp_from_png(path_or_bytes: Union[str, Path, bytes, bytearray]) 
                 return None
             bio = io.BytesIO(path_or_bytes)
             with Image.open(bio) as im:
-                raw = im.info.get(WRAP_STAMP_PNG_KEY)
+                raw = im.info.get(WRAP_STAMP_PNG_KEY) or im.info.get(LEGACY_WRAP_STAMP_PNG_KEY)
         else:
             p = Path(path_or_bytes)
             if not p.exists():
                 return None
             with Image.open(p) as im:
-                raw = im.info.get(WRAP_STAMP_PNG_KEY)
+                raw = im.info.get(WRAP_STAMP_PNG_KEY) or im.info.get(LEGACY_WRAP_STAMP_PNG_KEY)
         if not raw:
             return None
         parsed = json.loads(str(raw))
@@ -410,7 +411,7 @@ def encode_stamped_wrap_png(
 ) -> Tuple[bytes, Dict[str, Any]]:
     """
     Renders the zero-gutter place-stamp overlay onto a copy of `img_bgr` and encodes it as PNG
-    with the lossless machine-readable `SmallFlingWrapStamp` `tEXt` metadata chunk embedded.
+    with the lossless machine-readable `RehydrateWrapStamp` `tEXt` metadata chunk embedded.
     Returns `(png_bytes, enriched_wrap_telemetry)`.
     """
     stamped_bgr, stamp_meta = render_zero_gutter_place_stamp(

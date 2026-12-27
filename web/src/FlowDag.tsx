@@ -239,8 +239,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     let tickCount = 0;
     const timer = window.setInterval(() => {
       tickCount += 1;
-      // Poll every 1.8s when active, every 3.6s when idle, and skip when tab is hidden
-      if (!dagRunningRef.current && tickCount % 2 !== 0) return;
+      // Poll every 1.8s when active, every 5.4s when idle, and skip when tab is hidden
+      if (!dagRunningRef.current && tickCount % 3 !== 0) return;
       fetchDagStatus(false);
     }, 1800);
     return () => window.clearInterval(timer);
@@ -279,10 +279,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       setPopoverNodeId(null);
       fetchDagStatus();
     };
-    window.addEventListener('small-fling:dag-state-reset', onDagStateReset);
+    window.addEventListener('rehydrate:dag-state-reset', onDagStateReset);
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     return () => {
-      window.removeEventListener('small-fling:dag-state-reset', onDagStateReset);
+      window.removeEventListener('rehydrate:dag-state-reset', onDagStateReset);
       window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     };
   }, [fetchDagStatus]);

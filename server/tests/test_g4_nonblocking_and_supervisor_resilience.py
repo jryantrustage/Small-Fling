@@ -352,9 +352,9 @@ def test_fastapi_supervisor_detects_and_recycles_hung_child(tmp_path, monkeypatc
     assert spec and spec.loader
     spec.loader.exec_module(mod)
 
-    monkeypatch.setenv("SMALL_FLING_SUPERVISOR_HEALTH_INTERVAL_S", "1.0")
-    monkeypatch.setenv("SMALL_FLING_SUPERVISOR_HEALTH_TIMEOUT_S", "1.0")
-    monkeypatch.setenv("SMALL_FLING_SUPERVISOR_HANG_THRESHOLD_PROBES", "2")
+    monkeypatch.setenv("REHYDRATE_SUPERVISOR_HEALTH_INTERVAL_S", "1.0")
+    monkeypatch.setenv("REHYDRATE_SUPERVISOR_HEALTH_TIMEOUT_S", "1.0")
+    monkeypatch.setenv("REHYDRATE_SUPERVISOR_HANG_THRESHOLD_PROBES", "2")
 
     states_written = []
     killed_pids = []

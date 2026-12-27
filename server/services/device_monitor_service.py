@@ -7,9 +7,9 @@ Evaluates live capture and DAG progression strictly against `_map.md` expectatio
 2. Expected DAG node step advancement (G1..G5 node/stage transitions, batch OCR index,
    and stitching/reconciliation budgets scaled to `_map.md` data).
 
-Dispatches Matrix Capture Android alerts to the secondary connected device (Pixel 10)
+Dispatches Rehydrate Android alerts to the secondary connected device (Pixel 10)
 ONLY when an actual data-driven advancement delay/stall is detected while running,
-and pushes live project/part/file/line/stall telemetry to the Matrix Capture overlay
+and pushes live project/part/file/line/stall telemetry to the Rehydrate overlay
 on the primary capture phone (Pixel 8 Display #0).
 """
 
@@ -36,11 +36,12 @@ from services.session_manager import (
     set_current_session_id,
 )
 
-MATRIX_CAPTURE_RECEIVER = "com.matrixcapture.app/.kiosk.KioskCommandReceiver"
-ACTION_UPDATE_OVERLAY_STATUS = "com.matrixcapture.app.action.UPDATE_OVERLAY_STATUS"
-ACTION_PIPELINE_STALL_ALERT = "com.matrixcapture.app.action.PIPELINE_STALL_ALERT"
-ACTION_PIPELINE_RECOVERED = "com.matrixcapture.app.action.PIPELINE_RECOVERED"
-ACTION_PIPELINE_STATUS_UPDATE = "com.matrixcapture.app.action.PIPELINE_STATUS_UPDATE"
+REHYDRATE_RECEIVER = "com.rehydrate.app/.kiosk.KioskCommandReceiver"
+MATRIX_CAPTURE_RECEIVER = REHYDRATE_RECEIVER
+ACTION_UPDATE_OVERLAY_STATUS = "com.rehydrate.app.action.UPDATE_OVERLAY_STATUS"
+ACTION_PIPELINE_STALL_ALERT = "com.rehydrate.app.action.PIPELINE_STALL_ALERT"
+ACTION_PIPELINE_RECOVERED = "com.rehydrate.app.action.PIPELINE_RECOVERED"
+ACTION_PIPELINE_STATUS_UPDATE = "com.rehydrate.app.action.PIPELINE_STATUS_UPDATE"
 
 # FLAG_RECEIVER_INCLUDE_BACKGROUND (0x01000000) | FLAG_INCLUDE_STOPPED_PACKAGES (0x00000020)
 BROADCAST_WAKE_FLAGS = "0x01000020"
@@ -279,13 +280,13 @@ _ADB_REVERSE_CACHE: Dict[str, float] = {}
 
 def detect_local_backend_url(force_refresh: bool = False) -> str:
     """Auto-detects this host PC's LAN URL (e.g. http://192.168.86.97:8000) for mobile clients."""
-    explicit = str(os.environ.get("SMALL_FLING_PUBLIC_URL") or "").strip().rstrip("/")
+    explicit = str(os.environ.get("REHYDRATE_PUBLIC_URL") or os.environ.get("SMALL_FLING_PUBLIC_URL") or "").strip().rstrip("/")
     if explicit:
         return explicit
     now_t = time.monotonic()
     if not force_refresh and _BACKEND_URL_CACHE["url"] and (now_t - float(_BACKEND_URL_CACHE["ts"])) < 60.0:
         return str(_BACKEND_URL_CACHE["url"])
-    port = str(os.environ.get("SMALL_FLING_PORT") or os.environ.get("PORT") or "8000").strip()
+    port = str(os.environ.get("REHYDRATE_PORT") or os.environ.get("SMALL_FLING_PORT") or os.environ.get("PORT") or "8000").strip()
     lan_ip = "127.0.0.1"
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -730,7 +731,7 @@ def _extract_root_cause_details(
     dag_nodes: Dict[str, Any],
     active_group_stage: str,
 ) -> str:
-    """Extracts the most informative live root-cause description shown in the Small-Fling Web UI."""
+    """Extracts the most informative live root-cause description shown in the Rehydrate Web UI."""
     # 1. Active troubleshoot_recovery node reason
     tr_node = dag_nodes.get("troubleshoot_recovery") or {}
     if tr_node.get("is_active") or tr_node.get("status") == "active":
@@ -875,7 +876,7 @@ def _build_activity_snapshot(
         pms_node.get("map_file_name")
         or mp.get("map_file_name")
         or bms.get("map_file_name")
-        or (f"{project_name}_map.md" if project_name and project_name != "Small-Fling" else "_map.md")
+        or (f"{project_name}_map.md" if project_name and project_name not in ("Rehydrate", "Small-Fling") else "_map.md")
     ).strip()
     map_top = int(pms_node.get("map_current_top_line") or pos_node.get("current_top_line") or 0)
     map_bot = int(pms_node.get("map_current_bottom_line") or pos_node.get("current_bottom_line") or 0)
@@ -1543,14 +1544,11 @@ def _detect_unexpected_pipeline_halt(
     Detects when the DAG pipeline has unexpectedly HALTED / FAILED (not intentionally stopped by the
     user and not completed), returning `(is_halted, halted_node_id, halted_node_label, halt_error, halt_context)`.
     """
-    if is_running or is_complete or bundle_completed:
-        return False, "", "", "", ""
     if bool(orch.get("user_stopped_pipeline")) or bool(orch.get("scan_aborted")):
         return False, "", "", "", ""
 
-    pid = str(proj.get("id") or "")
-    has_active_project = bool(pid)
-    # 0. Explicit Teams PIN Incorrect / Lockout Guard halt (ALWAYS severe halt — stops automated input!)
+    # 0. Explicit Teams PIN Incorrect / Lockout Guard halt (ALWAYS severe halt — stops automated input,
+    # even if a previous project/part in the DB was already marked complete!)
     pin_guard = orch.get("teams_pin_lockout_guard") if isinstance(orch.get("teams_pin_lockout_guard"), dict) else {}
     pin_lockout_halted = bool(pin_guard.get("locked") or orch.get("teams_pin_incorrect_halted"))
     if pin_lockout_halted:
@@ -1565,6 +1563,12 @@ def _detect_unexpected_pipeline_halt(
             else f"Recovery / Teams PIN: {pin_err}"
         )
         return True, "troubleshoot_recovery", "Recovery / Teams PIN", pin_err, ctx_pin[:220]
+
+    if is_running or is_complete or bundle_completed:
+        return False, "", "", "", ""
+
+    pid = str(proj.get("id") or "")
+    has_active_project = bool(pid)
 
     # 1. Explicit unexpected halt state recorded by worker / orchestration
     explicit_halted = bool(
@@ -1711,7 +1715,7 @@ def evaluate_data_driven_progress(
         or mp.get("folder_name")
         or proj.get("name")
         or raw_map_stem
-        or "Small-Fling"
+        or "Rehydrate"
     ).strip()
     part_number = int(proj.get("part_number") or part_hdr.get("part_number") or mp.get("current_part") or 1)
     total_parts = int(proj.get("total_parts") or part_hdr.get("total_parts") or mp.get("total_parts") or 1)
@@ -2003,7 +2007,7 @@ def evaluate_data_driven_progress(
 
     severity = "critical" if pipeline_halted else ("error" if stall_detected else "normal")
     halt_action_required = (
-        "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Small-Fling"
+        "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Rehydrate"
         if pipeline_halted
         else ""
     )
@@ -2389,7 +2393,7 @@ def build_broadcast_command(action: str, extras: Dict[str, Any]) -> str:
         "am",
         "broadcast",
         "-n",
-        MATRIX_CAPTURE_RECEIVER,
+        REHYDRATE_RECEIVER,
         "-a",
         action,
         "-f",
@@ -2415,7 +2419,7 @@ async def push_overlay_status_to_primary(
 ) -> Dict[str, Any]:
     """
     Pushes current project, part, file, scanning line, active DAG node, and stall/flash-red state
-    to the Matrix Capture overlay on the primary phone (Pixel 8 Display #0).
+    to the Rehydrate overlay on the primary phone (Pixel 8 Display #0).
     """
     if not monitor_config.get("primary_overlay_enabled", True):
         return {"status": "skipped", "reason": "primary_overlay_disabled"}
@@ -2456,7 +2460,7 @@ async def push_overlay_status_to_primary(
         "backend_url": detect_local_backend_url(),
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
         "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
-        "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
+        "project_name": str(evaluation.get("project_name") or "Rehydrate")[:80],
         "part_label": str(evaluation.get("part_label") or "Part 1")[:32],
         "part_file_name": str(evaluation.get("part_file_name") or "")[:96],
         "file_name": str(evaluation.get("active_file_name") or "")[:96],
@@ -2508,7 +2512,7 @@ async def send_stall_alert_to_secondary(
     title_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Sends a high-priority Matrix Capture stall alert broadcast to the secondary Android device
+    Sends a high-priority Rehydrate stall alert broadcast to the secondary Android device
     (Pixel 10). Strictly gated on data-driven stall detection unless `force=True` (manual test).
     """
     if not force:
@@ -2553,9 +2557,9 @@ async def send_stall_alert_to_secondary(
             f"⛔ SEVERE: Pipeline Halted ({evaluation.get('part_label') or 'Active'})"
             if (is_halted_alert and not force)
             else (
-                f"Small Fling Stall Alert ({evaluation.get('part_label') or 'Active'})"
+                f"Rehydrate Stall Alert ({evaluation.get('part_label') or 'Active'})"
                 if not force
-                else "Small Fling Test Alert"
+                else "Rehydrate Test Alert"
             )
         )
     )
@@ -2576,7 +2580,7 @@ async def send_stall_alert_to_secondary(
         "root_cause": str(evaluation.get("halt_error") or evaluation.get("root_cause") or "")[:180],
         "action_required": str(evaluation.get("halt_action_required") or "")[:160],
         "stage": str(evaluation.get("active_group_stage") or "")[:120],
-        "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
+        "project_name": str(evaluation.get("project_name") or "Rehydrate")[:80],
         "part_label": str(evaluation.get("part_label") or "Part 1")[:32],
         "file_name": str(evaluation.get("active_file_name") or "")[:96],
         "file_path": str(evaluation.get("active_file_path") or "")[:160],
@@ -2602,7 +2606,7 @@ async def send_stall_alert_to_secondary(
         "severity": sev_out,
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
         "session_name": str(evaluation.get("session_name") or "Primary Session"),
-        "project_name": str(evaluation.get("project_name") or "Small-Fling"),
+        "project_name": str(evaluation.get("project_name") or "Rehydrate"),
         "part_label": str(evaluation.get("part_label") or "Part 1"),
         "file_name": str(evaluation.get("active_file_name") or ""),
         "file_type": str(evaluation.get("active_file_type_label") or ""),
@@ -2728,7 +2732,7 @@ async def send_recovery_clear_to_secondary(
         "original_root_cause": resolved_cause[:180],
         "resolution_summary": res_summary[:180],
         "downtime_seconds": downtime_s,
-        "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
+        "project_name": str(evaluation.get("project_name") or "Rehydrate")[:80],
         "part_label": part_lbl[:32],
         "file_name": str(evaluation.get("active_file_name") or "")[:96],
         "file_path": str(evaluation.get("active_file_path") or "")[:160],
@@ -2752,7 +2756,7 @@ async def send_recovery_clear_to_secondary(
         "event_kind": "recovered",
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
         "session_name": str(evaluation.get("session_name") or "Primary Session"),
-        "project_name": str(evaluation.get("project_name") or "Small-Fling"),
+        "project_name": str(evaluation.get("project_name") or "Rehydrate"),
         "part_label": part_lbl,
         "file_name": str(evaluation.get("active_file_name") or ""),
         "file_type": str(evaluation.get("active_file_type_label") or ""),
@@ -2815,7 +2819,7 @@ async def send_status_update_to_secondary(
         return {"status": "skipped", "reason": "secondary_device_not_connected"}
 
     part_lbl = str(evaluation.get("part_label") or "Part 1")
-    proj_name = str(evaluation.get("project_name") or "Small-Fling")
+    proj_name = str(evaluation.get("project_name") or "Rehydrate")
     pct = int(round(float(evaluation.get("completion_percent") or 0.0)))
     dag_node = str(evaluation.get("active_node_label") or "Standby")
     active_file = str(evaluation.get("active_file_name") or "")
@@ -2930,7 +2934,7 @@ async def detect_and_dispatch_status_updates(
         return dispatched
 
     part_lbl = str(evaluation.get("part_label") or "Part 1")
-    proj_name = str(evaluation.get("project_name") or "Small-Fling")
+    proj_name = str(evaluation.get("project_name") or "Rehydrate")
     just_recovered = (t_mono - float(monitor_runtime.get("last_stall_recovered_mono") or 0.0)) < 6.0
     sent_any_alerting_update = False
 
@@ -3120,7 +3124,7 @@ async def notify_pipeline_halted_immediately(
     action_req = (
         str(action_required_override).strip()
         if action_required_override and str(action_required_override).strip()
-        else "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Small-Fling"
+        else "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Rehydrate"
     )
     eff_stall_source = str(stall_source or "pipeline_halted").strip() or "pipeline_halted"
     ev = {
@@ -3153,26 +3157,34 @@ async def notify_pipeline_halted_immediately(
 
 
 def _pick_monitored_session_id() -> str:
-    """Prefers any running or unexpectedly halted session over an idle default session for background monitoring."""
+    """
+    Prefers any running or unexpectedly halted session over an idle default session for background monitoring.
+    Purely in-memory O(N) inspection — NEVER invokes `list_sessions()` or SQLite queries on the asyncio event loop.
+    """
     try:
-        sess_list = session_manager.list_sessions(current_session_id=DEFAULT_SESSION_ID)
-        for s in sess_list:
-            if s.get("is_any_dag_running") or s.get("capture_loop_running") or s.get("p0_running"):
-                return str(s.get("session_id") or DEFAULT_SESSION_ID)
-        for s in sess_list:
-            sid = str(s.get("session_id") or "")
-            if not sid:
-                continue
-            sobj = session_manager.get_session(sid)
-            if sobj and (
-                (sobj.orchestration_state or {}).get("pipeline_halted_unexpectedly")
-                or str((sobj.orchestration_state or {}).get("status") or "").upper() in ("HALTED", "ERROR")
+        with session_manager._lock:
+            live_sessions = [
+                ctx for ctx in session_manager._sessions.values()
+                if not getattr(ctx, "terminated", False)
+            ]
+        for ctx in live_sessions:
+            if (
+                ctx.is_any_dag_running()
+                or bool(getattr(ctx, "capture_loop_running", False))
+            ):
+                return str(ctx.session_id or DEFAULT_SESSION_ID)
+        for ctx in live_sessions:
+            orch = getattr(ctx, "orchestration_state", None) or {}
+            dag_nodes = ((getattr(ctx, "dag_state", None) or {}).get("nodes") or {})
+            if (
+                orch.get("pipeline_halted_unexpectedly")
+                or str(orch.get("status") or "").upper() in ("HALTED", "ERROR")
                 or any(
                     isinstance(nd, dict) and (nd.get("status") in ("error", "failed", "aborted") or nd.get("error"))
-                    for nd in ((sobj.dag_state or {}).get("nodes") or {}).values()
+                    for nd in list(dag_nodes.values())
                 )
             ):
-                return sid
+                return str(ctx.session_id or DEFAULT_SESSION_ID)
     except Exception:
         pass
     return DEFAULT_SESSION_ID
@@ -3183,10 +3195,13 @@ async def run_monitor_tick() -> Dict[str, Any]:
     if not monitor_config.get("enabled", True):
         return {"status": "disabled"}
 
+    from services.session_manager import run_in_session_thread
+
     target_sid = _pick_monitored_session_id()
     tok = set_current_session_id(target_sid)
     try:
-        evaluation = evaluate_data_driven_progress()
+        # Offload SQLite/filesystem progress evaluation off the asyncio event loop
+        evaluation = await run_in_session_thread(evaluate_data_driven_progress)
         primary_serial, secondary_dev = await resolve_primary_and_secondary_devices()
         sec_serial = secondary_dev.get("serial") if secondary_dev else None
         if sec_serial:
@@ -3200,7 +3215,7 @@ async def run_monitor_tick() -> Dict[str, Any]:
             if monitor_runtime.get("alert_active"):
                 alert_res = await send_recovery_clear_to_secondary(evaluation, secondary_serial=sec_serial)
                 # Refresh evaluation so Pixel 8 overlay picks up the new resolution_banner right away
-                evaluation = evaluate_data_driven_progress()
+                evaluation = await run_in_session_thread(evaluate_data_driven_progress)
             status_updates = await detect_and_dispatch_status_updates(evaluation, secondary_serial=sec_serial)
 
         overlay_res = await push_overlay_status_to_primary(evaluation, primary_serial=primary_serial)
@@ -3251,7 +3266,7 @@ def get_monitor_status_snapshot() -> Dict[str, Any]:
 def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Returns a complete real-time multi-session dashboard payload for the Pixel 10
-    Small-Fling Companion Monitor app:
+    Rehydrate Companion Monitor app:
       - Active session count, running count, stalled count
       - Compact live summary cards for every active session (enabling instant switching)
       - Full live telemetry for the selected session:
@@ -4373,7 +4388,7 @@ def get_recent_captures_snapshot(
     anchor_line: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    On-demand, strictly READ-ONLY endpoint payload for the Pixel 10 Small Fling Monitor
+    On-demand, strictly READ-ONLY endpoint payload for the Pixel 10 Rehydrate
     CoverFlow viewer & Mini-Map selector.
 
     Supports:
@@ -4761,11 +4776,16 @@ async def pipeline_monitor_loop() -> None:
     """Background FastAPI lifespan task monitoring data-driven advancement & driving Pixel 8/10."""
     await asyncio.sleep(3.0)
     while True:
+        is_active = False
         try:
-            await run_monitor_tick()
+            res = await run_monitor_tick()
+            ev = (res or {}).get("evaluation") or {}
+            is_active = bool(ev.get("is_running") or ev.get("pipeline_halted") or ev.get("stall_detected") or monitor_runtime.get("alert_active"))
         except asyncio.CancelledError:
             break
         except Exception as exc:
             print(f"[DeviceMonitor] tick note: {exc}")
-        interval_s = float(monitor_config.get("poll_interval_s", 3.0) or 3.0)
-        await asyncio.sleep(max(1.5, interval_s))
+        base_interval_s = float(monitor_config.get("poll_interval_s", 3.0) or 3.0)
+        # Calm idle cadence (10s) when no pipeline/alert is active to prevent overnight DB/ADB churn
+        eff_interval_s = max(1.5, base_interval_s) if is_active else max(10.0, base_interval_s)
+        await asyncio.sleep(eff_interval_s)
