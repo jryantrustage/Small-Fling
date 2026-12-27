@@ -259,6 +259,7 @@ export interface DeviceStudioDrawerProps {
   } | null;
   onDismissInitProgress?: () => void;
   isIntegrated?: boolean;
+  embeddedInModal?: boolean;
   isMinimized?: boolean;
   onToggleMinimize?: () => void;
   isMaximized?: boolean;
@@ -316,6 +317,7 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
   projectInitProgress,
   onDismissInitProgress,
   isIntegrated = false,
+  embeddedInModal = false,
   isMinimized = false,
   onToggleMinimize,
   isMaximized: controlledMaximized,
@@ -732,8 +734,11 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
 
   return (
     <>
-      {!isIntegrated && <div className="device-studio-drawer-overlay" onClick={onClose} />}
-      <div className={`device-studio-drawer ${isIntegrated ? 'integrated' : ''} ${isMaximized ? 'maximized' : ''}`}>
+      {!isIntegrated && !embeddedInModal && <div className="device-studio-drawer-overlay" onClick={onClose} />}
+      <div
+        className={`device-studio-drawer ${isIntegrated ? 'integrated' : ''} ${embeddedInModal ? 'embedded-in-settings' : ''} ${isMaximized ? 'maximized' : ''}`}
+        data-testid="device-studio-panel"
+      >
         {/* Top Header */}
         <div className="device-studio-header">
           {/* Row 1: Title & Sticky Window Actions */}
@@ -744,10 +749,10 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
               </div>
               <div className="studio-title-text-wrap">
                 <div className="studio-title-row">
-                  <h3>DEVICE & KIOSK STUDIO</h3>
-                  <span className="studio-version-tag">HARDWARE & TELEMETRY</span>
+                  <h3>PIXEL VIEW &amp; ADB HARDWARE STUDIO</h3>
+                  <span className="studio-version-tag">HARDWARE &amp; TELEMETRY</span>
                 </div>
-                {!isIntegrated && <p>Desktop Isolation, Live Viewport, Gutter Alignment & Hardware Control</p>}
+                {!isIntegrated && !embeddedInModal && <p>Desktop Isolation, Live Viewport, Gutter Alignment &amp; Hardware Control</p>}
               </div>
             </div>
 
@@ -756,25 +761,38 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                 <span className="dot" />
                 <span>{streamSecondsAgo <= 1 ? 'LIVE' : `${streamSecondsAgo}s ago`}</span>
               </div>
-              <WindowControls
-                windowName="Device Studio"
-                onMinimize={onToggleMinimize}
-                isMinimized={isMinimized}
-                onMaximize={toggleMaximize}
-                isMaximized={isMaximized}
-                onClose={onClose}
-              >
+              {embeddedInModal ? (
                 <button
                   type="button"
                   className="win-btn"
                   onClick={() => { onRefreshStream(); fetchKioskStatus(); fetchLiveMeta(); }}
                   title="Refresh Stream & Telemetry"
                   disabled={kioskLoading || metaLoading}
-                  style={{ width: '22px', height: '22px' }}
+                  style={{ width: '24px', height: '24px' }}
                 >
-                  <RefreshCw size={11} className={kioskLoading || metaLoading ? 'spin' : ''} />
+                  <RefreshCw size={12} className={kioskLoading || metaLoading ? 'spin' : ''} />
                 </button>
-              </WindowControls>
+              ) : (
+                <WindowControls
+                  windowName="Device Studio"
+                  onMinimize={onToggleMinimize}
+                  isMinimized={isMinimized}
+                  onMaximize={toggleMaximize}
+                  isMaximized={isMaximized}
+                  onClose={onClose}
+                >
+                  <button
+                    type="button"
+                    className="win-btn"
+                    onClick={() => { onRefreshStream(); fetchKioskStatus(); fetchLiveMeta(); }}
+                    title="Refresh Stream & Telemetry"
+                    disabled={kioskLoading || metaLoading}
+                    style={{ width: '22px', height: '22px' }}
+                  >
+                    <RefreshCw size={11} className={kioskLoading || metaLoading ? 'spin' : ''} />
+                  </button>
+                </WindowControls>
+              )}
             </div>
           </div>
 

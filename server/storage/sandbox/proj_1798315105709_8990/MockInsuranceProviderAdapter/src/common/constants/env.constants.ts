@@ -1,6 +1,6 @@
 /* eslint-disable no-process-env */
 import logger from 'jet-logger';
-import { z} from 'zod';
+import { z } from 'zod';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //

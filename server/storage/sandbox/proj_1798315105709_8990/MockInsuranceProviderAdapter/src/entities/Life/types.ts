@@ -5,21 +5,21 @@ import type { ResultInfo } from '#src/entities/common/entity-base-types.ts';
 // ========================================================================= //
 
 export type LifeQuoteRequest = {
-serviceProvider?: string; // Service Provider to use (optional). Defaults to 'TruStage', theonly option at the moment.
-channel: string; // Channel applied thru (use 'Online' not 'WEB') (required, defaults to'Online').
+  serviceProvider?: string; // Service Provider to use (optional). Defaults to 'TruStage', the only option at the moment.
+  channel: string; // Channel applied thru (use 'Online' not 'WEB') (required, defaults to 'Online').
   primaryContractNumber: string; // Partner 8-digit contract number (field required).
-secondaryContractNumber?: string; // Credit Union 8-digit contract number to attributeapplication to if applicable. Example: 04502863 (Chartway)
-residenceStateAbbr?: string; // two letter state abbreviation (required if no zip codeprovided).provided).
+  secondaryContractNumber?: string; // Credit Union 8-digit contract number to attribute application to if applicable. Example: 04502863 (Chartway)
+  residenceStateAbbr?: string; // two letter state abbreviation (required if no zip code provided).
   residenceZipCode?: string; // 5 digit zip code (required if no state abbreviation provided).
-  dateOfBirth: string; // date of birth [YYYY-MM-DD] (required).
+  dateofBirth: string; // date of birth [YYYY-MM-DD] (required).
   sexAssignedatBirth: string; // sex at birth ['M' for male, 'F' for female] (required).
   tobaccoUse?: boolean; // does the applicant use tobacco products [Yes/No] (optional).
   billingFrequency?: string; // Examples: Monthly, Quarterly, Semiannual, Annual, None
-billingMethod?: string; // Examples: ACH, AutomaticWithdraw, CheckFree, CouponBilling,CreditCard, DirectBill, FamilyGroup, GovernmentAllotment, ListBill, NotBilled, PAC. StatementByMail
+  billingMethod?: string; // Examples: ACH, AutomaticWithdraw, CheckFree, CouponBilling, CreditCard, DirectBill, FamilyGroup, GovernmentAllotment, ListBill, NotBilled, PAC.StatementByMail
   minPremium?: number; // Optional
   maxPremium?: number; // Optional
   requestingSystemName?: string; // Example: 'Digital Storefront'
-productCode: string; //Optional for mocking responses, but not needed for Consumer EligibleQuote request.
+  productCode: string; //Optional for mocking responses, but not needed for Consumer Eligible Quote request.
 }
 
 export type LifeQuoteCoverageOption = {
@@ -164,7 +164,7 @@ export type Replacement = {
 export type LifeAppCreateRequest = {
   serviceProvider?: string;
 
-productCode: string; // Product Code of application (required). Examples: 2016 SITERM80, 2021SIWLALB, 2021 SIWLANB, 2017 SITERM80 B2, 2016 GA Whole Life, 2024 MSIWLALB, 2017 SIWLALB, 2018ADD Basic, 2018 ADD Single Contrib, 2018 ADD Family Contrib, 2018 ADD Basic
+  productCode: string; // Product Code of application (required). Examples: 2016 SITERM80, 2021 SIWLALB, 2021 SIWLANB, 2017 SITERM80 B2, 2016 GA Whole Life, 2024 MSIWLALB, 2017 SIWLALB, 2018 ADD Basic, 2018 ADD Single Contrib, 2018 ADD Family Contrib, 2018 ADD Basic
   coverageAmount: number;
   channel?: string; // Channel applied thru (optional, defaults to 'Web').
 
@@ -179,7 +179,7 @@ productCode: string; // Product Code of application (required). Examples: 2016 S
   };
 
   insured: PersonInsured;
-  SecondaryAddressee?: SecondaryAddressee;
+  secondaryAddressee?: SecondaryAddressee;
   beneficiaries?: Beneficiary[];
   replacement?: Replacement;
 

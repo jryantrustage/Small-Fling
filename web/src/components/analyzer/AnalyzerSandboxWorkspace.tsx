@@ -1168,10 +1168,10 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                 data-testid="analyzer-open-file-audit-drawer-btn"
                 onClick={() => onOpenFileAudit(activeFile)}
                 style={{ color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.35)', background: 'rgba(16, 185, 129, 0.1)' }}
-                title="Open File Audit & Source PNG Proof in Contextual Slide-Out Drawer"
+                title="Open File Audit & Source PNG Proof in Left Sidebar Fly-Out Drawer"
               >
                 <CheckCircle2 size={11} />
-                <span>Audit Drawer</span>
+                <span>File Audit</span>
               </button>
             )}
             <button

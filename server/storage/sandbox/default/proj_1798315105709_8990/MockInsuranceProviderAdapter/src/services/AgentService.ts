@@ -1,4 +1,4 @@
-import { type LicenseInfoResponse, type LicenseStatesResponse } from'#src/entities/Agent/index.ts';
+import { type LicenseInfoResponse, type LicenseStatesResponse } from '#src/entities/Agent/index.ts';
 import * as MockRepo from '#src/repos/MockRepo.ts';
 import path from 'node:path';
 

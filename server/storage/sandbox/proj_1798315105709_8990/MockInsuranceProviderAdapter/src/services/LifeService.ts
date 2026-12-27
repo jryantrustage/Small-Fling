@@ -35,8 +35,8 @@ function generateQuote(_quoteRequest: LifeQuoteRequest): Promise<GeneralResponse
 }
 
 function createApp(_appRequest: LifeAppCreateRequest): Promise<GeneralResponse<LifeAppCreatePayload>> {
-return MockRepo.readResponse<GeneralResponse<LifeAppCreatePayload>(RESPONSE_DIR, 'lifeAppcreate.json').then((jsonResponse) => {
-const paymentDateOptions = generatePaymentDateOptions(3) as [{ date: string; billDay: number }];
+  return MockRepo.readResponse<GeneralResponse<LifeAppCreatePayload>>(RESPONSE_DIR, 'lifeAppcreate.json').then((jsonResponse) => {
+    const paymentDateOptions = generatePaymentDateOptions(3) as [{ date: string; billDay: number }];
     const billing = jsonResponse.payload.billing;
     if (billing) {
       billing.firstPaymentDateOptions = paymentDateOptions;
@@ -47,13 +47,13 @@ const paymentDateOptions = generatePaymentDateOptions(3) as [{ date: string; bil
 }
 
 function getApp(appId: string): Promise<LifeAppGetResponse> {
-return MockRepo.readResponse<LifeAppGetResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
+  return MockRepo.readResponse<LifeAppGetResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
     return MockRepo.replaceTokens(jsonResponse, ['{{appId}}'], [appId]);
   });
 }
 
 function updateApp(appId: string): Promise<LifeAppUpdateResponse> {
-return MockRepo.readResponse<LifeAppUpdateResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
+  return MockRepo.readResponse<LifeAppUpdateResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
     return MockRepo.replaceTokens(jsonResponse, ['{{appId}}'], [appId]);
   });
 }
@@ -62,7 +62,7 @@ function startEApp(_startRequest: LifeStartEAppRequest): Promise<GeneralResponse
   return MockRepo.readResponse(RESPONSE_DIR, 'lifesStartEApp.json');
 }
 
-function getHealthQuestionsRaw(_productCode: string, _state: string, _additionalCoverage?:boolean): Promise<GeneralResponse<LifeHealthQuestionsRawPayload>> {
+function getHealthQuestionsRaw(_productCode: string, _state: string, _additionalCoverage?: boolean): Promise<GeneralResponse<LifeHealthQuestionsRawPayload>> {
   return MockRepo.readResponse(RESPONSE_DIR, 'lifeHealthQuestionsRaw.json');
 }
 

@@ -247,6 +247,35 @@ export interface ActiveFileMarkerDetails {
   detected_at?: string;
 }
 
+export interface DagDataStoreStats {
+  session_id?: string;
+  active_project_id?: string;
+  projects_count: number;
+  sessions_count: number;
+  bundle_maps_count: number;
+  map_parts_count: number;
+  map_files_count: number;
+  frames_count: number;
+  frames_processed_count: number;
+  frames_error_count: number;
+  frames_bytes_total: number;
+  document_lines_count: number;
+  verified_lines_count: number;
+  document_max_line: number;
+  vfs_files_count: number;
+  vfs_compilable_count: number;
+  vfs_syntax_errors: number;
+  verification_runs_count: number;
+  files_matched_count: number;
+  files_total_count: number;
+  dag_config_overrides_count: number;
+  dag_edges_enabled_count: number;
+  dag_edges_total_count: number;
+  device_profiles_count: number;
+  reproduced_md_count: number;
+  telemetry_records_count: number;
+}
+
 export interface DagStatusData {
   dag?: {
     current_active_node?: string;
@@ -262,6 +291,7 @@ export interface DagStatusData {
     bypass_live_ocr?: boolean;
     headless_mode?: boolean;
   };
+  datastore_stats?: DagDataStoreStats;
   active_node: string;
   session_id?: string;
   running_groups?: string[];

@@ -15,52 +15,52 @@ export default defineConfig([
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
-      js.configs.recommended,
-      ...tseslint.configs.recommendedTypeChecked,
+  	js.configs.recommended,
+  	...tseslint.configs.recommendedTypeChecked,
     ],
     languageOptions: {
-      parser: tseslint.parser,
-      parserOptions: {
+  	parser: tseslint.parser,
+  	parserOptions: {
         project: './tsconfig.json',
-      },
+  	},
     },
     plugins: {
-      n,
+  	n,
     },
     rules: {
-      '@typescript-eslint/no-explicit-any': 0,
-      // code quality / correctness
-      '@typescript-eslint/no-unused-vars': [
+  	'@typescript-eslint/no-explicit-any': 0,
+  	// code quality / correctness
+  	'@typescript-eslint/no-unused-vars': [
         'warn',
         {
-          argsIgnorePattern: '^_',
-          caughtErrorsIgnorePattern: '^_',
-          destructuredArrayIgnorePattern: '^_',
-          ignoreRestSiblings: true,
+  		argsIgnorePattern: '^_',
+  		caughtErrorsIgnorePattern: '^_',
+  		destructuredArrayIgnorePattern: '^_',
+  		ignoreRestSiblings: true,
         },
-      ],
-      '@typescript-eslint/no-use-before-define': 'warn',
-      // node:test's 'describe'/'it' return promises the runner already tracks
-      '@typescript-eslint/no-floating-promises': [
+  	],
+  	'@typescript-eslint/no-use-before-define': 'warn',
+  	// node:test's 'describe'/'it' return promises the runner already tracks
+  	'@typescript-eslint/no-floating-promises': [
         'error',
         {
-          allowForKnownSafeCalls: [
+  		allowForKnownSafeCalls: [
             { from: 'package', name: ['describe', 'it'], package: 'node:test' },
-          ],
+  		],
         },
-      ],
-      'no-console': 'error',
-      'no-extra-boolean-cast': 'off',
+  	],
+  	'no-console': 'error',
+  	'no-extra-boolean-cast': 'off',
       'no-process-env': 'warn',
       // node correctness
       'n/no-extraneous-import': 'error',
       "arrow-parens": 0,
-      "comma-dangle": ["error", "only-multiline"].
+      "comma-dangle": ["error","only-multiline"],
       "dot-notation": 0,
       "function-paren-newline": 0,
       "implicit-arrow-linebreak": 0,
       "import/no-extraneous-dependencies": 0,
-      "indent": O.
+      "indent": 0,
       "no-plusplus": 0,
       "no-shadow": 0,
       "no-undef": 0,
@@ -80,6 +80,6 @@ export default defineConfig([
       "quote-props": ["error", "consistent"]
     },
   },
-  // MUST be last - disables ALL formatting rules
+  // MUST be last — disables ALL formatting rules
   eslintConfigPrettier,
 ]);

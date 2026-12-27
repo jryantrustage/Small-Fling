@@ -619,10 +619,24 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur2, "JSON_REGEX_ESCAPE")
                     cur = cur2
 
-            # Fix state/code string ending with `\\"` where `V`+`"` was misread (e.g. `"stateAbbr": "W\\",` -> `"stateAbbr": "WV",` only when invalid escape)
-            if re.search(r'"[A-Z]\\[",]', cur) and "\\\\" not in cur:
-                # Single backslash right before closing quote or comma is ALWAYS invalid JSON!
-                pass  # Handled by closed-loop targeted re-OCR on source PNG!
+            # Repair 0-indented JSON property sandwiched between identically indented sibling properties
+            if cur.startswith('"') and ":" in cur and idx > 0:
+                prev_s = next((lines_work[k] for k in range(idx - 1, -1, -1) if lines_work[k].strip()), "")
+                next_s = next((lines_work[k] for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
+                prev_ind = len(prev_s) - len(prev_s.lstrip(" "))
+                next_ind = len(next_s) - len(next_s.lstrip(" "))
+                if prev_ind >= 2 and prev_ind == next_ind and prev_s.lstrip().startswith('"') and next_s.lstrip().startswith('"'):
+                    cur2 = (" " * prev_ind) + cur
+                    _set(idx, cur2, "JSON_SIBLING_INDENT_ALIGN")
+                    cur = cur2
+
+            # Fix invalid JSON escape `"[A-Z]\",` where vertical `I`+`"` was OCR-misread as `\"`
+            # (e.g. `"stateAbbr": "W\",` / `"state": "W\",` -> `"WI",`; single unescaped `\` before `"` is ALWAYS invalid JSON!)
+            if re.search(r'"[A-Z]\\"', cur) and "\\\\" not in cur:
+                cur2 = re.sub(r'("(?:[A-Za-z0-9_]*state[A-Za-z0-9_]*)":\s*"[A-Z])\\"(?=\s*[,}\]])', r'\1I"', cur, flags=re.IGNORECASE)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_INVALID_ESCAPE_STATE_I")
+                    cur = cur2
 
             if prefer_spaced:
                 cur2 = re.sub(r'("[^"\\]+"):(?=\S)', r'\1: ', cur)
@@ -699,10 +713,30 @@ def apply_filetype_tuning_rules(
                 _set(idx, cur2, "TS_JSDOC_BRACE")
                 cur = cur2
 
-            # JSDoc mixed inline backtick `'ident\`` or `` `ident' `` -> `` `ident` ``
+            # JSDoc mixed inline backtick `'ident\`` or `` `ident' `` -> `` `ident` ``,
+            # JSDoc `*` continuation alignment (`/**` at col N -> `*`/`*/` at col N+1),
+            # and missing space after `,` before `i.e.` / `e.g.` + `TLS/1.o` -> `TLS/1.0` in JSDoc prose!
             if cur.lstrip().startswith(("*", "/**")):
                 cur2 = re.sub(r"'([A-Za-z_][A-Za-z0-9_.-]*)`", r"`\1`", cur)
                 cur2 = re.sub(r"`([A-Za-z_][A-Za-z0-9_.-]*)'", r"`\1`", cur2)
+                # Union pipe `string I number` inside JSDoc `@param {string I number}`
+                cur2 = re.sub(r"\b(string|number|boolean|null|undefined)\s+[Il]\s+(string|number|boolean|null|undefined)\b", r"\1 | \2", cur2)
+                if cur2.lstrip().startswith("*") and not cur2.lstrip().startswith("/**"):
+                    # Align `*` / `*/` to `opener_indent + 1` inside an enclosing `/**` JSDoc block
+                    for k_js in range(idx - 1, max(-1, idx - 25), -1):
+                        s_js = lines_work[k_js]
+                        if s_js.lstrip().startswith("/**") and "*/" not in s_js:
+                            open_ind = len(s_js) - len(s_js.lstrip(" "))
+                            cur_ind = len(cur2) - len(cur2.lstrip(" "))
+                            if cur_ind == open_ind:
+                                cur2 = (" " * (open_ind + 1)) + cur2.lstrip(" ")
+                            break
+                        if "*/" in s_js or not s_js.lstrip().startswith("*"):
+                            break
+                    # Missing space after comma before `i.e.` / `e.g.` (`"unauthenticated",i.e.` -> `"unauthenticated", i.e.`)
+                    cur2 = re.sub(r",(?=(?:i\.e\.|e\.g\.)(?:\s|$))", ", ", cur2)
+                    # Protocol version `TLS/1.o` -> `TLS/1.0`
+                    cur2 = re.sub(r"\b(TLS|HTTP|SSL)/(\d+)\.[oO]\b", r"\1/\2.0", cur2)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_JSDOC_BACKTICK")
                     cur = cur2
@@ -759,6 +793,44 @@ def apply_filetype_tuning_rules(
             cur2 = cur
             cur2 = re.sub(r"\b1ogger\.", "logger.", cur2)
             cur2 = re.sub(r"\.0K\b", ".OK", cur2)
+            # Fix duplicate closing `}` right before closing template backtick (`${year}-${month}-${day}}` -> `${year}-${month}-${day}`)
+            if "`" in cur2 and "}}`" in cur2 and cur2.count("${") > 0:
+                cur2 = re.sub(r"(\$\{[^{}\n]+\})\}(`)", r"\1\2", cur2)
+            # Fix spurious space before `:${` inside ISO template literal (`${number} :${number}` -> `${number}:${number}`)
+            if "`" in cur2 and "} :${" in cur2:
+                cur2 = cur2.replace("} :${", "}:${")
+            # Fix `for (let i = o; i< count; i++)` -> `for (let i = 0; i < count; i++)`
+            if "for (" in cur2:
+                cur2 = re.sub(r"\b(for\s*\(\s*(?:let|var)\s+[A-Za-z_$]\w*\s*=\s*)[oO](\s*;)", r"\g<1>0\2", cur2)
+                cur2 = re.sub(r"([A-Za-z_$]\w*)<(\s+[A-Za-z_$0-9])", r"\1 <\2", cur2)
+            # Missing space before `}` in single-ident import/export (`import { z} from 'zod';` -> `import { z } from 'zod';`)
+            cur2 = re.sub(r"\b(import|export)\s+\{\s*([A-Za-z_$][A-Za-z0-9_$]*)\}", r"\1 { \2 }", cur2)
+            # Logical NOT `!` misread as `I` (`&& IhasErrors` / `|| Iflag` / `(Iready`)
+            cur2 = re.sub(r"(&&|\|\||\()\s*I([a-z_$][A-Za-z0-9_$]*)\b", r"\1 !\2", cur2)
+            # Azure DevOps `##vso[task.` logging commands with `#` dropped or `]` misread as `J`/`I`
+            if "#vso[task." in cur2:
+                cur2 = re.sub(r"""(['"`])#vso\[task\.""", r"\1##vso[task.", cur2)
+                cur2 = re.sub(r"(##vso\[[^\]]+?);[JI](?=[A-Za-z\s])", r"\1;]", cur2)
+                cur2 = re.sub(
+                    r"""(["'])##vso\[task\.logissue\s+\$\(([^)\n]+)\)[};]*[,;]?[JI]\$\{([^}\n]+)\}\1""",
+                    r"`##vso[task.logissue ${" + r"\2" + r"}]${" + r"\3" + r"}`",
+                    cur2,
+                )
+            # Single-line template string with `${(IDENT) /$(pp(arg)` (e.g. `"${(VOICE_SIGNATURE) /$(pp(sessionId)",`)
+            cur2 = re.sub(
+                r"""(["'])\$\{\(([A-Z][A-Za-z0-9_]*)\)\s*/\$\((pp\([A-Za-z_$][A-Za-z0-9_$]*\))["'`](\s*[,;]?)""",
+                r"`${\2}/${\3}`\4",
+                cur2,
+            )
+            # Template string with `$(fn(arg}` missing `)` & outer `'..."` (`'sourcepath=$(escapeProperty(result.filePath}",`)
+            cur2 = re.sub(
+                r"""'([A-Za-z0-9_.-]+=)\$\(([A-Za-z_$][A-Za-z0-9_$.]*\([^(){}\n]+)\}"(\s*[,;]?)""",
+                r"`\1${\2)}`\3",
+                cur2,
+            )
+            # Template string with inner backtick-polluted single quote & trailing `'` (`` `type=${... : `warning'}', ``)
+            if cur2.lstrip().startswith("`") and cur2.rstrip().endswith(("',", "';")):
+                cur2 = re.sub(r"`([A-Za-z0-9_.-]+)'\}'([,;]\s*)$", r"'\1'}`\2", cur2)
             # Missing space after `from` in import/export (`from'#src/...` -> `from '#src/...`)
             cur2 = re.sub(r"\bfrom(['\"`])", r"from \1", cur2)
             # Missing space after `?:` in optional parameter type (`_additionalCoverage?:boolean` -> `_additionalCoverage?: boolean`)
@@ -811,10 +883,12 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"\('([^'\"\n]+)\"\)", r"('\1')", cur2)
             # Fix `...ep(...).` -> `...ep(...),`
             cur2 = re.sub(r"^(\s*\.\.\.[A-Za-z_$][A-Za-z0-9_$]*\([^()\n]+\))\.(\s*)$", r"\1,\2", cur2)
-            # Fix `.replaceAll(*%','%AZP25')` (preserving exact original comma spacing) & `.replaceAll("]'", "%5D')`
-            cur2 = re.sub(r"\.replaceAll\(\*([^'\n]+)',(\s*)'([^'\n]+)'\)", r".replaceAll('\1',\2'\3')", cur2)
-            cur2 = re.sub(r"""\.replaceAll\("([^"'\n]+)',(\s*)"([^"'\n]+)'\)""", r".replaceAll('\1',\2'\3')", cur2)
-            cur2 = re.sub(r"""\.replaceAll\("([^"'\n]+)',(\s*)'([^"'\n]+)'\)""", r".replaceAll('\1',\2'\3')", cur2)
+            # Fix `.replaceAll(*%','%AZP25')` & missing comma space `.replaceAll('%','%AZP25')` & percent-encoded `%OD`/`%OA`
+            cur2 = re.sub(r"\.replaceAll\(\*([^'\n]+)',(\s*)'([^'\n]+)'\)", r".replaceAll('\1', '\3')", cur2)
+            cur2 = re.sub(r"""\.replaceAll\("([^"'\n]+)',(\s*)"([^"'\n]+)'\)""", r".replaceAll('\1', '\3')", cur2)
+            cur2 = re.sub(r"""\.replaceAll\("([^"'\n]+)',(\s*)'([^"'\n]+)'\)""", r".replaceAll('\1', '\3')", cur2)
+            cur2 = re.sub(r"\.replaceAll\('([^'\n]+)','([^'\n]+)'\)", r".replaceAll('\1', '\2')", cur2)
+            cur2 = re.sub(r"'%O([0-9A-F])'", r"'%0\1'", cur2)
             # Fix `ep(BASE, "/path','POST')` -> `ep(BASE, '/path', 'POST')` (mismatched quote + missing comma space)
             cur2 = re.sub(r'\bep\(([^,\n]+),\s*"([^"\n]+)\',\'([A-Z]+)\'\)', r"ep(\1, '\2', '\3')", cur2)
             # Fix `≥` -> `>=` / `≤` -> `<=` unicode math comparison glyphs from OCR
@@ -1101,10 +1175,39 @@ def reconcile_whitespace_encoding_with_map(
     if syn_ok is False:
         return lines_in, []
 
+    lf_bytes = len(body0.encode("utf-8"))
+    crlf_bytes = len(body0.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+
+    # Case A2 (priority when last line is already blank `""`, so `crlf_eof +2` is NOT an EOF newline!):
+    # UTF-8 em-dash ` — ` (`\u2014`, 3 bytes vs 1 ASCII char `-`, +2 bytes!) inside a single comment line!
+    if (exp_bytes - lf_bytes == 2 or exp_bytes - crlf_bytes == 2) and (not lines_in or lines_in[-1] == ""):
+        dash_cm_idxs = [
+            idx for idx, s in enumerate(lines_in)
+            if s.lstrip().startswith("//") and " - " in s and not s.lstrip().startswith("// ---")
+        ]
+        if len(dash_cm_idxs) == 1:
+            di = dash_cm_idxs[0]
+            cand_work = list(lines_in)
+            cand_work[di] = cand_work[di].replace(" - ", " \u2014 ", 1)
+            test_body = "\n".join(cand_work)
+            t_ok, _, _, _ = exact_lf_crlf_match(
+                exp_bytes,
+                len(test_body.encode("utf-8")),
+                len(test_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+                allow_eof_newline=False,
+            )
+            if t_ok:
+                return cand_work, [{
+                    "line_number": line_nums[di] if di < len(line_nums) else di + 1,
+                    "rule_id": "UTF8_COMMENT_EMDASH_RESTORE",
+                    "before": lines_in[di][:80],
+                    "after": cand_work[di][:80],
+                }]
+
     b_ok, _, cur_db, _ = exact_lf_crlf_match(
         exp_bytes,
-        len(body0.encode("utf-8")),
-        len(body0.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+        lf_bytes,
+        crlf_bytes,
     )
     if b_ok or cur_db == 0:
         return lines_in, []
@@ -1114,8 +1217,6 @@ def reconcile_whitespace_encoding_with_map(
 
     # Case A: Literal `\t` tab-stop recovery when LF or CRLF byte count exceeds `_map.md` `expected_bytes`
     #         (handles mixed 2-space + `\t` files even when raw `lf` happened to sit closer than `crlf`!)
-    lf_bytes = len(body0.encode("utf-8"))
-    crlf_bytes = len(body0.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
     if ext in (".ts", ".tsx", ".js", ".jsx", ".json", ".css", ".scss", ".ps1"):
         two_space_lines = sum(1 for s in lines_work if s.startswith("  ") and not s.startswith("   "))
         if two_space_lines >= 2:

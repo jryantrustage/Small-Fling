@@ -5,20 +5,32 @@ import {
   Layers,
   Maximize2,
   Minimize2,
-  Smartphone,
+  Monitor,
+  SlidersHorizontal,
+  Terminal,
   X,
 } from 'lucide-react';
 
-export type SideSheetKind = 'device_studio' | 'file_audit' | 'frame_trace' | 'bundle_map';
+export type SideSheetKind =
+  | 'file_audit'
+  | 'frame_trace'
+  | 'bundle_map'
+  | 'lower_views'
+  | 'live_viewport'
+  | 'verified_lines';
 
 export interface ContextualSideSheetProps {
   isOpen: boolean;
   kind: SideSheetKind | null;
+  side?: 'left' | 'right';
+  /** Offset in px from the viewport edge (e.g. Left Sidebar width or Right Rail width) so the fly-out extends seamlessly from the sidebar edge. */
+  anchorOffsetPx?: number;
   title: string;
   subtitle?: string;
   accentColor?: string;
   badgeText?: string;
   defaultWidth?: number;
+  testId?: string;
   onClose: () => void;
   onSelectKind?: (kind: SideSheetKind) => void;
   availableKinds?: Array<{ kind: SideSheetKind; label: string; available?: boolean }>;
@@ -27,20 +39,25 @@ export interface ContextualSideSheetProps {
 }
 
 const KIND_ICON: Record<SideSheetKind, React.ReactNode> = {
-  device_studio: <Smartphone size={14} />,
   file_audit: <FileCheck2 size={14} />,
   frame_trace: <Keyboard size={14} />,
   bundle_map: <Layers size={14} />,
+  lower_views: <SlidersHorizontal size={14} />,
+  live_viewport: <Monitor size={14} />,
+  verified_lines: <Terminal size={14} />,
 };
 
 export const ContextualSideSheet: React.FC<ContextualSideSheetProps> = ({
   isOpen,
   kind,
+  side = 'right',
+  anchorOffsetPx = 0,
   title,
   subtitle,
   accentColor = '#38bdf8',
   badgeText,
-  defaultWidth = 520,
+  defaultWidth = 500,
+  testId,
   onClose,
   onSelectKind,
   availableKinds,
@@ -60,26 +77,38 @@ export const ContextualSideSheet: React.FC<ContextualSideSheetProps> = ({
 
   if (!isOpen || !kind) return null;
 
-  const sheetWidth = isWide ? Math.min(920, Math.round(window.innerWidth * 0.72)) : defaultWidth;
+  const maxAvail = Math.max(320, window.innerWidth - anchorOffsetPx - 24);
+  const sheetWidth = Math.min(maxAvail, isWide ? Math.min(860, Math.round(window.innerWidth * 0.65)) : defaultWidth);
+  const isLeft = side === 'left';
+  const scrimStyle: React.CSSProperties = isLeft
+    ? { left: `${anchorOffsetPx}px`, right: 0 }
+    : { left: 0, right: `${anchorOffsetPx}px` };
+  const panelStyle: React.CSSProperties = {
+    width: `${sheetWidth}px`,
+    ['--sheet-accent' as any]: accentColor,
+    ...(isLeft ? { marginLeft: `${anchorOffsetPx}px` } : { marginRight: `${anchorOffsetPx}px` }),
+  };
 
   return (
     <div
-      className="contextual-side-sheet-layer"
-      data-testid="contextual-side-sheet-layer"
+      className={`contextual-side-sheet-layer side-${side}`}
+      data-testid={testId ? `${testId}-layer` : `contextual-side-sheet-layer-${side}`}
       role="dialog"
       aria-modal="false"
       aria-label={title}
     >
       <div
         className="contextual-side-sheet-scrim"
-        data-testid="contextual-side-sheet-scrim"
+        data-testid={testId ? `${testId}-scrim` : `contextual-side-sheet-scrim-${side}`}
+        style={scrimStyle}
         onClick={onClose}
       />
       <aside
-        className={`contextual-side-sheet ${isWide ? 'wide' : ''}`}
-        data-testid="contextual-side-sheet"
+        className={`contextual-side-sheet side-${side} ${isWide ? 'wide' : ''}`}
+        data-testid={testId || 'contextual-side-sheet'}
         data-sheet-kind={kind}
-        style={{ width: `${sheetWidth}px`, ['--sheet-accent' as any]: accentColor }}
+        data-sheet-side={side}
+        style={panelStyle}
       >
         <div className="contextual-side-sheet-header">
           <div className="contextual-side-sheet-title-group">
@@ -111,8 +140,8 @@ export const ContextualSideSheet: React.FC<ContextualSideSheetProps> = ({
               type="button"
               className="ui-icon-btn"
               onClick={() => setIsWide((w) => !w)}
-              title={isWide ? 'Compact side sheet width' : 'Expand side sheet width'}
-              aria-label={isWide ? 'Compact side sheet width' : 'Expand side sheet width'}
+              title={isWide ? 'Compact drawer width' : 'Expand drawer width'}
+              aria-label={isWide ? 'Compact drawer width' : 'Expand drawer width'}
               style={{ height: '24px', width: '24px', padding: 0, justifyContent: 'center' }}
             >
               {isWide ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
@@ -120,10 +149,10 @@ export const ContextualSideSheet: React.FC<ContextualSideSheetProps> = ({
             <button
               type="button"
               className="ui-icon-btn"
-              data-testid="contextual-side-sheet-close"
+              data-testid={testId ? `${testId}-close` : 'contextual-side-sheet-close'}
               onClick={onClose}
-              title="Close contextual drawer (Esc)"
-              aria-label="Close contextual drawer"
+              title="Close fly-out drawer (Esc)"
+              aria-label="Close fly-out drawer"
               style={{ height: '24px', width: '24px', padding: 0, justifyContent: 'center' }}
             >
               <X size={13} />
@@ -132,7 +161,7 @@ export const ContextualSideSheet: React.FC<ContextualSideSheetProps> = ({
         </div>
 
         {availableKinds && availableKinds.length > 1 && onSelectKind && (
-          <div className="contextual-side-sheet-tabs" role="tablist" aria-label="Side Sheet Views">
+          <div className="contextual-side-sheet-tabs" role="tablist" aria-label="Fly-out Drawer Views">
             {availableKinds.map((item) => {
               const active = item.kind === kind;
               const disabled = item.available === false;

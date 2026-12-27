@@ -1,15 +1,15 @@
 /** @param {string} value */
 function escapeData(value) {
   return value
-    .replaceAll('%','%AZP25')
-    .replaceAll('\r', '%OD')
-    .replaceAll('\n', '%OA');
+    .replaceAll('%', '%AZP25')
+    .replaceAll('\r', '%0D')
+    .replaceAll('\n', '%0A');
 }
 
-/** @param {string I number} value */
+/** @param {string | number} value */
 function escapeProperty(value) {
   return escapeData(String(value))
-    .replaceAll(';','%3B')
+    .replaceAll(';', '%3B')
     .replaceAll(']', '%SD');
 }
 
@@ -42,14 +42,14 @@ export default function format(results) {
       }
 
       lines.push(
-        `##vso[task.logissue $(properties.join(';'));I${escapeData(message.message)}`,
+        `##vso[task.logissue ${properties.join(';')}]${escapeData(message.message)}`,
       );
     }
   }
 
-  if (hasWarnings && IhasErrors) {
+  if (hasWarnings && !hasErrors) {
     lines.push(
-      '#vso[task.complete result=SucceededwithIssues;JLint completed with warnings.',
+      '##vso[task.complete result=SucceededwithIssues;]Lint completed with warnings.',
     );
   }
 

@@ -2,17 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Braces,
+  Camera,
   ChevronDown,
   ChevronRight,
   Database,
   File,
   FileCode2,
   FileText,
+  Keyboard,
+  Layers,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Search,
   Settings,
   SkipForward,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -21,9 +26,11 @@ import type {
   CodescanIndexSummary,
   DirectoryStructureData,
   FileValueTriageInfo,
+  FrameData,
   P0PartVerificationData,
   P0VerificationStatus,
 } from '../../types';
+import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { formatBytesCompact, normalizeRelPath } from '../../utils/formatters';
 
 export interface PartHeaderStats {
@@ -78,6 +85,27 @@ interface PartCodescanFilesListProps {
   onSelectedFileKeyChange?: (nextKey: string | null) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
+  // Consolidated nested Frames support (frames under each file + part-only frames under the part)
+  apiBase?: string;
+  partFrames?: FrameData[];
+  selectedFrameId?: string | null;
+  reprocessingFrameId?: string | null;
+  deletingFrameId?: string | null;
+  sequentialRescanStatus?: {
+    is_running: boolean;
+    current_index: number;
+    total_frames: number;
+    status_message?: string;
+  };
+  onSelectFrame?: (frame: FrameData) => void;
+  onDoubleClickFrame?: (frame: FrameData, e: React.MouseEvent) => void;
+  onOpenFrameTrace?: (fid: string, e: React.MouseEvent) => void;
+  onReprocessFrame?: (fid: string, e: React.MouseEvent) => void;
+  onDeleteFrame?: (fid: string, e: React.MouseEvent) => void;
+  onStartSequentialRescan?: () => void;
+  onCancelSequentialRescan?: () => void;
+  onOpenFramesReport?: () => void;
+  onReprocessAllFailed?: () => void;
 }
 
 export function formatBytesUltraCompact(bytes: number): string {
@@ -719,12 +747,39 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
   onSelectedFileKeyChange,
   onSelectFile,
   onOpenFileInAnalyzer,
+  apiBase = '',
+  partFrames = [],
+  selectedFrameId = null,
+  reprocessingFrameId = null,
+  deletingFrameId = null,
+  sequentialRescanStatus,
+  onSelectFrame,
+  onDoubleClickFrame,
+  onOpenFrameTrace,
+  onReprocessFrame,
+  onDeleteFrame,
+  onStartSequentialRescan,
+  onCancelSequentialRescan,
+  onOpenFramesReport,
+  onReprocessAllFailed,
 }) => {
   const [filterQuery, setFilterQuery] = useState('');
   const [localSelectedKey, setLocalSelectedKey] = useState<string | null>(null);
   const [triageExpanded, setTriageExpanded] = useState(false);
+  const [partFramesExpanded, setPartFramesExpanded] = useState(false);
+  const [expandedFileFrameKeys, setExpandedFileFrameKeys] = useState<Set<string>>(() => new Set());
   const capturingRowRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledCaptureKeyRef = useRef<string>('');
+
+  const toggleFileFramesExpanded = (key: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setExpandedFileFrameKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const activeSelection = selectedFileKey !== undefined ? selectedFileKey : localSelectedKey;
   const updateSelection = (nextKey: string | null) => {
@@ -811,6 +866,132 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
     };
   }, [effectiveEntries]);
 
+  // Partition part frames into:
+  //   1) frames covering each file's [start_line .. end_line] tags (nested under that file), and
+  //   2) part-level frames NOT within any file begin..end tags (nested under the part like Low-Value Files).
+  const { framesByFileKey, partOnlyFrames } = useMemo(() => {
+    const byKey = new Map<string, FrameData[]>();
+    const claimedIds = new Set<string>();
+    const safeFrames = Array.isArray(partFrames) ? partFrames : [];
+    if (safeFrames.length === 0) {
+      return { framesByFileKey: byKey, partOnlyFrames: [] as FrameData[] };
+    }
+
+    for (let i = 0; i < effectiveEntries.length; i += 1) {
+      const e = effectiveEntries[i];
+      const key = `${projectId || 'part'}_${partNumber}_${(
+        e.normalized_path ||
+        e.path ||
+        e.short_name ||
+        `f_${i}`
+      ).toLowerCase()}`;
+      const explicitIds = new Set(Array.isArray(e.source_frame_ids) ? e.source_frame_ids : []);
+      const sLn = Number(e.start_line || 0);
+      const eLn = Number(e.end_line || 0);
+      const matched: FrameData[] = [];
+      for (const f of safeFrames) {
+        const fTop = Number(f.top_line || 0);
+        const fBot = Number(f.bottom_line || f.safe_bottom_line || 0);
+        const overlapsFileTags =
+          sLn > 0 && eLn >= sLn && fTop > 0 && fBot >= fTop && !(fBot < sLn || fTop > eLn);
+        if (explicitIds.has(f.frame_id) || overlapsFileTags) {
+          matched.push(f);
+          claimedIds.add(f.frame_id);
+        }
+      }
+      if (matched.length > 0) byKey.set(key, matched);
+    }
+
+    const partOnly = safeFrames.filter((f) => !claimedIds.has(f.frame_id));
+    return { framesByFileKey: byKey, partOnlyFrames: partOnly };
+  }, [effectiveEntries, partFrames, projectId, partNumber]);
+
+  const renderNestedFrameItem = (f: FrameData, idx: number, scopePrefix: string) => {
+    const isFrameSelected = selectedFrameId === f.frame_id;
+    const isFailed = Boolean(f.status && f.status.startsWith('error'));
+    const isReprocessing = reprocessingFrameId === f.frame_id;
+    const isDeleting = deletingFrameId === f.frame_id;
+    const pageNum = f.page_index || idx + 1;
+    return (
+      <div
+        key={`${scopePrefix}_${f.frame_id}`}
+        className={`sidebar-nested-frame-item ${isFrameSelected ? 'active' : ''} ${isFailed ? 'is-error' : ''}`}
+        data-testid="sidebar-nested-frame-item"
+        data-frame-id={f.frame_id}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectFrame?.(f);
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onDoubleClickFrame?.(f, e);
+        }}
+        title={`Pg ${pageNum} • Ln ${f.top_line || 0} → ${f.bottom_line || 0} (${f.frame_id}) — Click to view, Double-click for OCR Inspect`}
+      >
+        {apiBase ? (
+          <img
+            src={buildFrameThumbnailUrl(apiBase, f.frame_id)}
+            alt={`Pg ${pageNum}`}
+            className="sidebar-nested-frame-thumb"
+            loading="lazy"
+          />
+        ) : (
+          <Camera size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
+        )}
+        <div className="sidebar-nested-frame-info">
+          <div className="sidebar-nested-frame-top">
+            <span className="sidebar-nested-frame-pg">Pg {pageNum}</span>
+            <span className="sidebar-nested-frame-lines">
+              L{f.top_line || 0}→{f.bottom_line || 0}
+            </span>
+          </div>
+          <div className="sidebar-nested-frame-sub">
+            <span className={`sidebar-nested-frame-status ${isFailed ? 'err' : 'ok'}`}>
+              {f.status || 'captured'}
+            </span>
+            {typeof f.extracted_line_count === 'number' && f.extracted_line_count > 0 && (
+              <span>· {f.extracted_line_count}L</span>
+            )}
+          </div>
+        </div>
+        <div className="sidebar-nested-frame-actions" onClick={(e) => e.stopPropagation()}>
+          {onOpenFrameTrace && (
+            <button
+              type="button"
+              className="sidebar-nested-frame-btn"
+              onClick={(e) => onOpenFrameTrace(f.frame_id, e)}
+              title="Open Frame Capture Trace in Right Fly-Out Drawer"
+            >
+              <Keyboard size={10} />
+            </button>
+          )}
+          {onReprocessFrame && (
+            <button
+              type="button"
+              className="sidebar-nested-frame-btn"
+              disabled={isReprocessing}
+              onClick={(e) => onReprocessFrame(f.frame_id, e)}
+              title="Re-run OCR on this frame"
+            >
+              <RotateCw size={10} className={isReprocessing ? 'spin' : ''} />
+            </button>
+          )}
+          {onDeleteFrame && (
+            <button
+              type="button"
+              className="sidebar-nested-frame-btn danger"
+              disabled={isDeleting}
+              onClick={(e) => onDeleteFrame(f.frame_id, e)}
+              title="Delete frame"
+            >
+              <Trash2 size={10} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const activeCaptureMatchKey = useMemo(() => {
     if (!isActivePart || effectiveEntries.length === 0) return '';
     const normTarget = normalizeRelPath(activeCaptureFilePath || '').toLowerCase();
@@ -863,7 +1044,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
     } catch {}
   }, [isCapturingPart, activeCaptureMatchKey]);
 
-  if (effectiveEntries.length === 0) {
+  if (effectiveEntries.length === 0 && partOnlyFrames.length === 0) {
     return (
       <div
         className="part-codescan-files-empty"
@@ -887,13 +1068,90 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
     );
   }
 
+  const rescanPct = sequentialRescanStatus
+    ? Math.round((sequentialRescanStatus.current_index / Math.max(1, sequentialRescanStatus.total_frames)) * 100)
+    : 0;
+  const hasFailedFrames = partFrames.some((f) => f.status && f.status.startsWith('error'));
+
   return (
     <div
       className="part-files-tree-branch"
       data-testid={`part-codescan-files-list-${partNumber}`}
       onClick={e => e.stopPropagation()}
     >
+      {/* Compact Part-Level Frames Actions Bar when active part has captured frames */}
+      {isActivePart && partFrames.length > 0 && (
+        <div className="part-frames-mini-toolbar" data-testid={`part-frames-mini-toolbar-${partNumber}`}>
+          <span className="part-frames-mini-count">
+            <Camera size={10} color="#00ff9d" />
+            <span>{partFrames.length} frames</span>
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            {onStartSequentialRescan && (
+              <button
+                type="button"
+                className="part-frames-mini-btn emerald"
+                disabled={Boolean(sequentialRescanStatus?.is_running)}
+                onClick={onStartSequentialRescan}
+                title="Sequentially rescan all captured frames with RapidOCR"
+              >
+                <Layers size={9} className={sequentialRescanStatus?.is_running ? 'spin' : ''} />
+                <span>
+                  {sequentialRescanStatus?.is_running
+                    ? `${sequentialRescanStatus.current_index}/${sequentialRescanStatus.total_frames}`
+                    : 'Rescan'}
+                </span>
+              </button>
+            )}
+            {sequentialRescanStatus?.is_running && onCancelSequentialRescan && (
+              <button
+                type="button"
+                className="part-frames-mini-btn danger"
+                onClick={onCancelSequentialRescan}
+                title="Cancel sequential rescan"
+              >
+                <X size={9} />
+              </button>
+            )}
+            {onOpenFramesReport && (
+              <button
+                type="button"
+                className="part-frames-mini-btn"
+                onClick={onOpenFramesReport}
+                title="Open Captured Frames & Viewport Coverage Report"
+              >
+                <span>Report</span>
+              </button>
+            )}
+            {hasFailedFrames && onReprocessAllFailed && (
+              <button
+                type="button"
+                className="part-frames-mini-btn warn"
+                onClick={onReprocessAllFailed}
+                title="Retry failed OCR frames"
+              >
+                <RotateCw size={9} />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isActivePart && sequentialRescanStatus?.is_running && (
+        <div className="part-rescan-progress-bar">
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9.5px', color: '#00ff9d', fontWeight: 700 }}>
+            <span>OCR {sequentialRescanStatus.current_index}/{sequentialRescanStatus.total_frames}</span>
+            <span>{rescanPct}%</span>
+          </div>
+          <div style={{ width: '100%', height: '3px', background: '#21262d', borderRadius: '2px', overflow: 'hidden', marginTop: '3px' }}>
+            <div style={{ width: `${rescanPct}%`, height: '100%', background: '#00ff9d', transition: 'width 0.25s ease' }} />
+          </div>
+        </div>
+      )}
+
       {/* Sleek Filter Input matching reference UI */}
+      {effectiveEntries.length > 0 && (
       <div className="part-files-filter-row">
         <div className="part-files-filter-input-wrap">
           <Search size={12} className="part-files-filter-icon" />
@@ -930,6 +1188,40 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
           </button>
         )}
       </div>
+      )}
+
+      {/* Part-Level Frames (outside any file's begin/end tags) — nested under the part just like Low-Value Files */}
+      {partOnlyFrames.length > 0 && (
+        <div
+          className="part-only-frames-banner"
+          data-testid={`part-only-frames-banner-${partNumber}`}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <button
+              type="button"
+              className="part-only-frames-toggle-btn"
+              data-testid={`part-only-frames-toggle-${partNumber}`}
+              onClick={() => setPartFramesExpanded((v) => !v)}
+              title="Captured frames belonging to this part outside file begin/end markers (preamble, header, TOC, or unmapped ranges)"
+            >
+              {partFramesExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              <Camera size={12} style={{ flexShrink: 0, color: '#38bdf8' }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {partOnlyFrames.length} part frame{partOnlyFrames.length === 1 ? '' : 's'}
+                {effectiveEntries.length > 0 ? ' (outside file tags)' : ''}
+              </span>
+            </button>
+            <span className="part-only-frames-range-badge">
+              L{partOnlyFrames[0].top_line || 0}–L{partOnlyFrames[partOnlyFrames.length - 1].bottom_line || 0}
+            </span>
+          </div>
+          {partFramesExpanded && (
+            <div className="sidebar-nested-frames-list part-level" data-testid={`part-only-frames-list-${partNumber}`}>
+              {partOnlyFrames.map((pf, pIdx) => renderNestedFrameItem(pf, pIdx, `part_${partNumber}`))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Low-Value / Non-Reproducible Files Alert Banner (driven by `_map.md` Value Triage Agent) */}
       {valueTriageAlerts.unskipped.length > 0 && (
@@ -1112,6 +1404,9 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
             const hasSwarmStats = Boolean(swarmStats && Number(swarmStats.compared || 0) > 0);
             const swarmAllMatched = Boolean(hasSwarmStats && Number(swarmStats?.mismatched || 0) === 0 && swarmStats?.map_accurate);
 
+            const fileFrames = framesByFileKey.get(stableNodeKey) || [];
+            const isFileFramesOpen = expandedFileFrameKeys.has(stableNodeKey);
+
             const canToggleSkip = Boolean(onToggleSkipFile && (projectId || (bundleId && partNumber > 0)));
             const triggerSkipToggle = (e: React.MouseEvent) => {
               e.stopPropagation();
@@ -1212,6 +1507,24 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                     </span>
                   )}
                   <span className="sidebar-map-file-metrics" data-testid="codescan-file-metrics">
+                    {fileFrames.length > 0 && (
+                      <button
+                        type="button"
+                        className={`file-frames-nest-pill ${isFileFramesOpen ? 'open' : ''}`}
+                        data-testid="file-frames-toggle-btn"
+                        data-file-number={entry.file_number}
+                        onClick={(e) => toggleFileFramesExpanded(stableNodeKey, e)}
+                        title={
+                          isFileFramesOpen
+                            ? `Hide ${fileFrames.length} nested frame(s) for ${shortName}`
+                            : `Show ${fileFrames.length} nested source frame(s) covering ${shortName}`
+                        }
+                      >
+                        {isFileFramesOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
+                        <Camera size={9} />
+                        <span>{fileFrames.length}</span>
+                      </button>
+                    )}
                     <span data-testid="codescan-attr-lines">
                       {Number(entry.lines || 0).toLocaleString()}L
                     </span>
@@ -1296,6 +1609,18 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                         </span>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* Nested Source Frames directly under this file */}
+                {isFileFramesOpen && fileFrames.length > 0 && (
+                  <div
+                    className="sidebar-nested-frames-list file-level"
+                    data-testid="file-nested-frames-list"
+                    data-file-number={entry.file_number}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {fileFrames.map((ff, fIdx) => renderNestedFrameItem(ff, fIdx, `file_${entry.file_number}`))}
                   </div>
                 )}
               </div>

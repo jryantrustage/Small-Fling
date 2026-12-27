@@ -2,22 +2,19 @@ import React, { useState } from 'react';
 import {
   Activity,
   Camera,
-  Cpu,
   Download,
   Eye,
   EyeOff,
   FileText,
+  FolderKanban,
   Info,
-  Layers,
   Maximize2,
   Monitor,
   RefreshCw,
-  RotateCw,
   Scan,
   Search,
   Smartphone,
   Trash2,
-  X,
 } from 'lucide-react';
 import type {
   AlignmentData,
@@ -29,9 +26,7 @@ import type {
   ProjectData,
 } from '../../types';
 import type { TelemetryData } from '../../TelemetryToaster';
-import type { HeadlessTelemetryData } from '../HeadlessTelemetryModal';
 import { WindowControls } from '../common/WindowControls';
-import { VirtualizedFrameStrip } from '../VirtualizedFrameStrip';
 import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { LiveResponsiveViewport } from '../LiveResponsiveViewport';
 import { ZeroGutterTelemetryOverlay, formatWrapCharShort } from '../frames/ZeroGutterTelemetryOverlay';
@@ -54,39 +49,28 @@ export interface SequentialRescanStatus {
 export interface CaptureWorkspacePanesProps {
   apiBase: string;
   activeProject: ProjectData;
-  isWorkspaceActive: boolean;
   backendConnected: boolean;
   streamKey: number;
   onRefreshStream: () => void;
   onStreamActivity?: () => void;
   inspectorAgoSec: number;
-  devDisplayName: string;
   deviceInfo: DeviceInfoData | null;
   devicePinInput: string;
   alignmentData: AlignmentData;
   telemetry: TelemetryData;
   multipartState: MultipartBundleState;
   headlessMode: boolean;
-  headlessTelemetry: HeadlessTelemetryData | null;
   onToggleHeadlessMode: () => void;
-  onOpenHeadlessTelemetry: () => void;
   // Frames & lines data
   frames: FrameData[];
   sortedFrames: FrameData[];
   liveMapFrames?: FrameData[];
   liveMapMeta?: { bundleId: string; bundleName: string; mapFileName: string; eofLines: number } | null;
   isDagP0Active?: boolean;
-  onOpenActiveBundleMap?: () => void;
   activeFrame: FrameData | null;
   activeFramePageNum: number;
   effectiveSelectedFrameId: string | null;
-  selectedFrameIds: Set<string>;
   selectedLineNumbers: Set<number>;
-  sequentialRescanStatus: SequentialRescanStatus;
-  onOpenFramesReport: () => void;
-  onSelectFrame: (frame: { frame_id: string }) => void;
-  onDoubleClickFrame: (frame: { frame_id: string }, e: React.MouseEvent) => void;
-  onOpenTrace: (fid: string, e: React.MouseEvent) => void;
   // Inspector panel
   inspectorMode: 'live' | 'single' | 'ocr_inspect';
   onChangeInspectorMode: (mode: 'live' | 'single' | 'ocr_inspect') => void;
@@ -114,44 +98,35 @@ export interface CaptureWorkspacePanesProps {
   layout: WorkspaceLayoutController;
   frameActions: FrameAndLineActionsController;
   projectsPaneContent?: React.ReactNode;
-  projectsCount?: number;
+  centerDagContent?: React.ReactNode;
+  renderMode?: 'center_dag' | 'live_viewport_drawer' | 'verified_lines_drawer';
+  onOpenAdbStudioSettings?: () => void;
 }
 
 export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   apiBase,
   activeProject,
-  isWorkspaceActive,
   backendConnected,
   streamKey,
   onRefreshStream,
   onStreamActivity,
   inspectorAgoSec,
-  devDisplayName,
   deviceInfo,
   devicePinInput,
   alignmentData,
   telemetry,
   multipartState,
   headlessMode,
-  headlessTelemetry,
   onToggleHeadlessMode,
-  onOpenHeadlessTelemetry,
   frames,
   sortedFrames,
   liveMapFrames = [],
   liveMapMeta = null,
   isDagP0Active = false,
-  onOpenActiveBundleMap,
   activeFrame,
   activeFramePageNum,
   effectiveSelectedFrameId,
-  selectedFrameIds,
   selectedLineNumbers,
-  sequentialRescanStatus,
-  onOpenFramesReport,
-  onSelectFrame,
-  onDoubleClickFrame,
-  onOpenTrace,
   inspectorMode,
   onChangeInspectorMode,
   ocrInspectImageId,
@@ -178,36 +153,26 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   layout,
   frameActions,
   projectsPaneContent,
-  projectsCount = 0,
+  centerDagContent,
+  renderMode = 'center_dag',
+  onOpenAdbStudioSettings,
 }) => {
   const {
-    framesPanelWidth, setFramesPanelWidth, inspectorPercent, setInspectorPercent,
-    captureLeftTab, setCaptureLeftTab,
-    isDraggingFrames, isDraggingSplit, armedSplitter,
+    framesPanelWidth, setFramesPanelWidth,
+    isDraggingFrames, armedSplitter,
     handleSplitterMouseEnter: onSplitterMouseEnter, handleSplitterMouseLeave: onSplitterMouseLeave,
-    handleFramesResizer: onFramesResizer, handleSplitResizer: onSplitResizer,
+    handleFramesResizer: onFramesResizer,
     framesMinimized, framesMaximized, inspectorMinimized, inspectorMaximized,
-    linesMinimized, linesMaximized, showStudioDrawer, studioMinimized,
-    restoreFrames: onRestoreFrames, minimizeFrames: onMinimizeFrames, toggleMaximizeFrames: onToggleMaximizeFrames,
-    restoreInspector: onRestoreInspector, minimizeInspector: onMinimizeInspector, toggleMaximizeInspector: onToggleMaximizeInspector,
+    linesMinimized, linesMaximized,
+    restoreFrames: onRestoreFrames,
+    minimizeInspector: onMinimizeInspector, toggleMaximizeInspector: onToggleMaximizeInspector,
     focusOcrInspector: onFocusOcrInspector, handleTogglePhone: onTogglePhone,
     handleToggleFrames: onToggleFrames, handleToggleLines: onToggleLines,
-    restoreLines: onRestoreLines, minimizeLines: onMinimizeLines, toggleMaximizeLines: onToggleMaximizeLines,
+    minimizeLines: onMinimizeLines, toggleMaximizeLines: onToggleMaximizeLines,
   } = layout;
-  const onResetFramesPanelWidth = () => setFramesPanelWidth(280);
-  const onResetInspectorPercent = () => setInspectorPercent(48);
-  const onToggleStudio = () => layout.handleToggleStudio();
+  const onResetFramesPanelWidth = () => setFramesPanelWidth(300);
+  const onToggleStudio = () => onOpenAdbStudioSettings?.();
   const {
-    isBatchDeletingFrames, reprocessingFrameId, deletingFrameId,
-    handleToggleSelectAllFrames: onToggleSelectAllFrames,
-    handleDeleteSelectedFrames: onDeleteSelectedFrames,
-    handleStartSequentialRescanAllFrames: onStartSequentialRescan,
-    handleCancelSequentialRescan: onCancelSequentialRescan,
-    handleReprocessAllFailed: onReprocessAllFailed,
-    handleToggleSelectFrame: onToggleSelectFrame,
-    handleReprocessFrame: onReprocessFrame,
-    handleUpdateFramePosition: onUpdateFramePosition,
-    handleDeleteFrame: onDeleteFrame,
     isScanningOcr, scanStatusMsg, handleScanFrameOcr: onScanFrameOcr,
     selectedLine, isBatchDeletingLines,
     handleToggleSelectAllLines: onToggleSelectAllLines,
@@ -383,268 +348,69 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
     }
   };
 
-  const rescanPct = Math.round((sequentialRescanStatus.current_index / Math.max(1, sequentialRescanStatus.total_frames)) * 100);
-
-  return (
-    <>
-      {framesMinimized || inspectorMaximized || linesMaximized ? (
-        <aside
-          className="window-minimized-rail"
-          onClick={onRestoreFrames}
-          title={`Click to restore Captured Frames panel${activeFrame ? ` (Selected: Pg ${activeFramePageNum} • Ln ${activeFrame.top_line}→${activeFrame.bottom_line})` : ` (${frames.length} frames)`}`}
-        >
-          <Camera size={15} color="#00ff9d" />
-          {frames.length > 0 && (
-            <span style={{ fontSize: '9px', fontWeight: 800, color: '#00ff9d', background: 'rgba(0, 255, 157, 0.15)', border: '1px solid rgba(0, 255, 157, 0.3)', borderRadius: '10px', padding: '2px 4px', lineHeight: 1 }}>
-              {activeFrame ? `Pg ${activeFramePageNum}` : frames.length}
-            </span>
-          )}
-          <span className="window-minimized-label">
-            {activeFrame ? `CAPTURED FRAMES (Pg ${activeFramePageNum}/${frames.length} • Ln ${activeFrame.top_line})` : 'CAPTURED FRAMES'}
-          </span>
-          <Maximize2 size={12} style={{ marginTop: 'auto' }} />
-        </aside>
-      ) : (
-        <>
-          <aside className="frames-feed-panel capture-pane-1" data-testid="capture-pane-1-explorer" style={{ width: framesMaximized ? '100%' : `${framesPanelWidth}px`, flex: framesMaximized ? '1 1 100%' : 'none', flexShrink: framesMaximized ? 1 : 0 }}>
-            {projectsPaneContent && (
-              <div className="capture-left-pane-switcher" role="tablist" aria-label="Left Explorer Pane">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={captureLeftTab === 'projects'}
-                  className={`capture-left-tab-btn ${captureLeftTab === 'projects' ? 'active' : ''}`}
-                  data-testid="pane1-tab-projects"
-                  onClick={() => setCaptureLeftTab('projects')}
-                >
-                  <span>Projects</span>
-                  <span className="capture-left-tab-count">{projectsCount}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={captureLeftTab === 'frames'}
-                  className={`capture-left-tab-btn ${captureLeftTab === 'frames' ? 'active' : ''}`}
-                  data-testid="pane1-tab-frames"
-                  onClick={() => setCaptureLeftTab('frames')}
-                >
-                  <span>{isShowingMapFrames ? 'Map Frames' : 'Frames'}</span>
-                  <span className="capture-left-tab-count">{stripFrames.length}</span>
-                </button>
-              </div>
+  // Mode 1 (Default): Consolidated Left Projects & Frames Sidebar + Full Center Comprehensive DAG Area!
+  if (renderMode === 'center_dag') {
+    return (
+      <>
+        {framesMinimized ? (
+          <aside
+            className="window-minimized-rail"
+            data-testid="pane1-collapsed-rail"
+            onClick={onRestoreFrames}
+            title={`Click to restore consolidated Projects & Frames sidebar${activeFrame ? ` (Selected: Pg ${activeFramePageNum} • Ln ${activeFrame.top_line}→${activeFrame.bottom_line})` : ` (${frames.length} frames)`}`}
+          >
+            <FolderKanban size={15} color="#a78bfa" />
+            {frames.length > 0 && (
+              <span style={{ fontSize: '9px', fontWeight: 800, color: '#00ff9d', background: 'rgba(0, 255, 157, 0.15)', border: '1px solid rgba(0, 255, 157, 0.3)', borderRadius: '10px', padding: '2px 4px', lineHeight: 1 }}>
+                {activeFrame ? `Pg ${activeFramePageNum}` : `${frames.length}F`}
+              </span>
             )}
-
-            {projectsPaneContent && captureLeftTab === 'projects' ? (
+            <span className="window-minimized-label">
+              {activeFrame ? `PROJECTS & FRAMES (Pg ${activeFramePageNum}/${frames.length})` : `PROJECTS & FRAMES (${frames.length}F)`}
+            </span>
+            <Maximize2 size={12} style={{ marginTop: 'auto' }} />
+          </aside>
+        ) : (
+          <>
+            <aside
+              className="frames-feed-panel capture-pane-1"
+              data-testid="capture-pane-1-explorer"
+              style={{ width: framesMaximized ? '100%' : `${framesPanelWidth}px`, flex: framesMaximized ? '1 1 100%' : 'none', flexShrink: framesMaximized ? 1 : 0 }}
+            >
               <div className="capture-pane1-projects-host" data-testid="capture-pane1-projects-host">
                 {projectsPaneContent}
               </div>
-            ) : (
-            <>
-            <div className="panel-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                {!isShowingMapFrames && (
-                  <input
-                    type="checkbox"
-                    checked={sortedFrames.length > 0 && selectedFrameIds.size === sortedFrames.length}
-                    onChange={onToggleSelectAllFrames}
-                    title="Select or deselect all frames"
-                    style={{ cursor: 'pointer' }}
-                  />
-                )}
-                {isShowingMapFrames ? (
-                  <>
-                    <Layers size={13} color="#f59e0b" style={{ flexShrink: 0 }} />
-                    <span
-                      data-testid="live-map-frames-header"
-                      style={{ color: '#fcd34d', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                      title={liveMapMeta?.mapFileName || 'Bundle Map Captures'}
-                    >
-                      Map Captures ({liveMapFrames.length})
-                    </span>
-                  </>
-                ) : (
-                  <span>Captured Frames ({frames.length})</span>
-                )}
-                {!isShowingMapFrames && selectedFrameIds.size > 0 && (
-                  <button type="button" className="btn btn-danger-group" onClick={onDeleteSelectedFrames} disabled={isBatchDeletingFrames} title="Delete selected frames">
-                    <Trash2 size={10} /><span>Delete ({selectedFrameIds.size})</span>
-                  </button>
-                )}
-              </div>
-              <WindowControls
-                windowName="Captured Frames Feed"
-                onMinimize={onMinimizeFrames}
-                onMaximize={onToggleMaximizeFrames}
-                isMaximized={framesMaximized}
-                onClose={onMinimizeFrames}
-              />
-            </div>
+            </aside>
 
-            <div className="panel-sub-bar">
-              {isShowingMapFrames ? (
-                <>
-                  <span
-                    style={{
-                      fontSize: '10px',
-                      fontFamily: 'var(--font-mono)',
-                      color: '#fcd34d',
-                      background: 'rgba(245, 158, 11, 0.14)',
-                      border: '1px solid rgba(245, 158, 11, 0.4)',
-                      borderRadius: '4px',
-                      padding: '2px 6px',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      maxWidth: '150px',
-                    }}
-                    title={liveMapMeta?.mapFileName || `${bundleName}_map.md`}
-                  >
-                    {liveMapMeta?.mapFileName || `${bundleName}_map.md`}
-                  </span>
-                  {onOpenActiveBundleMap && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline"
-                      data-testid="open-live-map-inspector-btn"
-                      onClick={onOpenActiveBundleMap}
-                      style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#fcd34d', borderColor: 'rgba(245, 158, 11, 0.45)' }}
-                      title="Open 3-pane Bundle Map Inspector (Image Captures + Stitched OCR + map.json)"
-                    >
-                      <Layers size={11} color="#f59e0b" /><span>Map Inspector</span>
-                    </button>
-                  )}
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    onClick={onStartSequentialRescan}
-                    disabled={sequentialRescanStatus.is_running}
-                    title="Sequentially rescan every captured frame from top to bottom with RapidOCR to align line numbers and reconstruct the master document"
-                    style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#00ff9d', borderColor: '#00ff9d55', background: sequentialRescanStatus.is_running ? 'rgba(0, 255, 157, 0.15)' : undefined }}
-                  >
-                    <Layers size={11} color="#00ff9d" className={sequentialRescanStatus.is_running ? 'spin' : ''} />
-                    <span>
-                      {sequentialRescanStatus.is_running
-                        ? `Rescanning ${sequentialRescanStatus.current_index}/${sequentialRescanStatus.total_frames}...`
-                        : (selectedFrameIds.size > 0 ? `Rescan (${selectedFrameIds.size})` : 'Rescan All Frames')}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    onClick={onToggleHeadlessMode}
-                    title={headlessMode
-                      ? 'Headless Mode ACTIVE: Live image loading is bypassed & Node 4 uses RapidOCR Inspector Rescan engine. Click to switch to visual mode.'
-                      : 'Visual Mode ACTIVE: Click to enable ultra-fast Headless Loop Mode (RapidOCR Inspector engine without image loading).'}
-                    style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: headlessMode ? '#c084fc' : '#94a3b8', borderColor: headlessMode ? 'rgba(167, 139, 250, 0.6)' : 'rgba(255, 255, 255, 0.15)', background: headlessMode ? 'rgba(167, 139, 250, 0.15)' : undefined }}
-                  >
-                    <Cpu size={11} color={headlessMode ? '#c084fc' : '#94a3b8'} />
-                    <span>{headlessMode ? 'Headless: ON' : 'Headless: OFF'}</span>
-                  </button>
-                  {(headlessMode || headlessTelemetry?.status === 'RUNNING' || headlessTelemetry?.total_lines_reached) && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline"
-                      onClick={onOpenHeadlessTelemetry}
-                      title="Open Headless Telemetry & Document Coverage Summary Modal"
-                      style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: headlessTelemetry?.total_lines_reached ? '#00ff9d' : '#c084fc', borderColor: headlessTelemetry?.total_lines_reached ? 'rgba(0, 255, 157, 0.4)' : 'rgba(192, 132, 252, 0.4)', background: headlessTelemetry?.total_lines_reached ? 'rgba(0, 255, 157, 0.12)' : 'rgba(192, 132, 252, 0.12)' }}
-                    >
-                      <Activity size={11} color={headlessTelemetry?.total_lines_reached ? '#00ff9d' : '#c084fc'} />
-                      <span>
-                        {headlessTelemetry?.total_lines_reached
-                          ? 'Summary (100% ✔)'
-                          : `Telemetry ${headlessTelemetry?.completion_percent ? `(${headlessTelemetry.completion_percent}%)` : ''}`}
-                      </span>
-                    </button>
-                  )}
-                  {sequentialRescanStatus.is_running && (
-                    <button type="button" className="btn btn-sm btn-outline" onClick={onCancelSequentialRescan} title="Cancel sequential rescan" style={{ padding: '3px 6px', fontSize: '10px', color: '#f85149', borderColor: '#f8514955' }}>
-                      <X size={10} />
-                    </button>
-                  )}
-                  <button type="button" className="btn btn-sm btn-outline" onClick={onOpenFramesReport} title="Open Captured Frames & Viewport Coverage Report Modal" style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#00ff9d', borderColor: '#00ff9d55' }}>
-                    <Camera size={11} color="#00ff9d" /><span>Report</span>
-                  </button>
-                  {frames.some((f) => f.status.startsWith('error')) && (
-                    <button type="button" className="btn btn-sm btn-outline btn-warning-outline" onClick={onReprocessAllFailed}>
-                      <RotateCw size={11} /> Retry Failed
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-
-            {sequentialRescanStatus.is_running && (
-              <div style={{ padding: '6px 10px', background: 'rgba(0, 255, 157, 0.08)', borderBottom: '1px solid rgba(0, 255, 157, 0.2)', fontSize: '10.5px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#00ff9d', fontWeight: 600, marginBottom: '4px' }}>
-                  <span>Frame {sequentialRescanStatus.current_index} of {sequentialRescanStatus.total_frames}</span>
-                  <span>{rescanPct}%</span>
-                </div>
-                <div style={{ width: '100%', height: '4px', background: '#21262d', borderRadius: '2px', overflow: 'hidden' }}>
-                  <div style={{ width: `${rescanPct}%`, height: '100%', background: '#00ff9d', transition: 'width 0.3s ease' }} />
-                </div>
-                <div style={{ color: '#8b949e', fontSize: '9.5px', marginTop: '3px', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                  {sequentialRescanStatus.status_message}
-                </div>
+            {!framesMaximized && (
+              <div
+                className={`panel-resizer ${isDraggingFrames ? 'dragging' : ''} ${armedSplitter === 'frames' ? 'hover-armed' : ''}`}
+                onMouseEnter={() => onSplitterMouseEnter('frames')}
+                onMouseLeave={onSplitterMouseLeave}
+                onMouseDown={onFramesResizer}
+                onDoubleClick={onResetFramesPanelWidth}
+                role="separator"
+              >
+                <div className="panel-resizer-line" />
+                <div className="panel-resizer-pill" onMouseDown={onFramesResizer} />
               </div>
             )}
+          </>
+        )}
 
-            <VirtualizedFrameStrip
-              frames={stripFrames}
-              totalLines={isShowingMapFrames ? (liveMapMeta?.eofLines || 0) : (documentData.total_lines || documentData.max_line || 0)}
-              selectedFrameId={effectiveSelectedFrameId || activeFrame?.frame_id || null}
-              selectedFrameIds={selectedFrameIds}
-              apiBase={apiBase}
-              devDisplayName={devDisplayName}
-              persistenceKey={`capture_dag_${activeProject.id || 'default'}${isShowingMapFrames ? '_map' : ''}`}
-              isActive={isWorkspaceActive}
-              reprocessingFrameId={reprocessingFrameId}
-              deletingFrameId={deletingFrameId}
-              onSelectFrame={onSelectFrame}
-              onDoubleClickFrame={(f, e) => {
-                if (isShowingMapFrames && onOpenActiveBundleMap) {
-                  e.stopPropagation();
-                  onOpenActiveBundleMap();
-                } else {
-                  onDoubleClickFrame(f, e);
-                }
-              }}
-              onToggleSelectFrame={onToggleSelectFrame}
-              onReprocessFrame={onReprocessFrame}
-              onUpdateFramePosition={onUpdateFramePosition}
-              onOpenTrace={onOpenTrace}
-              onDeleteFrame={onDeleteFrame}
-            />
-            </>
-            )}
-          </aside>
+        {!framesMaximized && (
+          <main className="center-dag-main-stage" data-testid="center-dag-main-stage">
+            {centerDagContent}
+          </main>
+        )}
+      </>
+    );
+  }
 
-          {!framesMaximized && !linesMaximized && !inspectorMinimized && (
-            <div
-              className={`panel-resizer ${isDraggingFrames ? 'dragging' : ''} ${armedSplitter === 'frames' ? 'hover-armed' : ''}`}
-              onMouseEnter={() => onSplitterMouseEnter('frames')}
-              onMouseLeave={onSplitterMouseLeave}
-              onMouseDown={onFramesResizer}
-              onDoubleClick={onResetFramesPanelWidth}
-              role="separator"
-            >
-              <div className="panel-resizer-line" />
-              <div className="panel-resizer-pill" onMouseDown={onFramesResizer} />
-            </div>
-          )}
-        </>
-      )}
-
-      {inspectorMinimized || framesMaximized || linesMaximized ? (
-        <aside className="window-minimized-rail" onClick={onRestoreInspector} title="Click to restore Live Viewport / Inspector">
-          <Monitor size={15} color="#00ff9d" />
-          <span className="window-minimized-label">LIVE VIEWPORT</span>
-          <Maximize2 size={12} style={{ marginTop: 'auto' }} />
-        </aside>
-      ) : (
-        <main className="frame-inspector-panel" style={{ flex: inspectorMaximized ? '1 1 100%' : `${inspectorPercent} 1 0`, minWidth: '220px' }}>
+  // Mode 2: Live Viewport / Single Frame / Inline OCR Inspector inside Right Fly-Out Drawer
+  if (renderMode === 'live_viewport_drawer') {
+    return (
+      <main className="frame-inspector-panel flyout-embedded-panel" style={{ flex: '1 1 100%', minWidth: 0, height: '100%' }}>
           <div className="panel-header">
             <div className="ui-segmented">
               <button type="button" className={`ui-segmented-btn ${inspectorMode === 'live' ? 'active' : ''}`} onClick={() => { onChangeInspectorMode('live'); onSwitchLiveMode('desktop'); onRefreshStream(); }} style={{ fontSize: '11px', padding: '3px 8px' }}>
@@ -915,8 +681,8 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                   hasLinesPanel={true}
                   isLinesPanelMinimized={linesMinimized || inspectorMaximized || framesMaximized}
                   onToggleLinesPanel={onToggleLines}
-                  hasStudioPanel={true}
-                  isStudioPanelOpen={showStudioDrawer && !studioMinimized}
+                  hasStudioPanel={Boolean(onOpenAdbStudioSettings)}
+                  isStudioPanelOpen={false}
                   onToggleStudioPanel={onToggleStudio}
                   selectedPageNum={activeFramePageNum}
                   totalPagesCount={stripFrames.length}
@@ -1116,30 +882,12 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
             )}
           </div>
         </main>
-      )}
+    );
+  }
 
-      {!inspectorMaximized && !framesMaximized && !linesMaximized && !inspectorMinimized && !linesMinimized && (
-        <div
-          className={`panel-resizer ${isDraggingSplit ? 'dragging' : ''} ${armedSplitter === 'split' ? 'hover-armed' : ''}`}
-          onMouseEnter={() => onSplitterMouseEnter('split')}
-          onMouseLeave={onSplitterMouseLeave}
-          onMouseDown={onSplitResizer}
-          onDoubleClick={onResetInspectorPercent}
-          role="separator"
-        >
-          <div className="panel-resizer-line" />
-          <div className="panel-resizer-pill" onMouseDown={onSplitResizer} />
-        </div>
-      )}
-
-      {linesMinimized || inspectorMaximized || framesMaximized ? (
-        <aside className="window-minimized-rail" onClick={onRestoreLines} title="Click to restore Verified Lines panel">
-          <Search size={14} color="#00ff9d" />
-          <span className="minimized-rail-label">VERIFIED LINES ({filteredLines.length})</span>
-          <Maximize2 size={12} style={{ marginTop: 'auto' }} />
-        </aside>
-      ) : (
-        <section className="line-inspector-panel" style={{ flex: linesMaximized ? '1 1 100%' : `${100 - inspectorPercent} 1 0`, minWidth: '240px' }}>
+  // Mode 3: Verified Lines Database Inspector inside Right Fly-Out Drawer
+  return (
+    <section className="line-inspector-panel flyout-embedded-panel" style={{ flex: '1 1 100%', minWidth: 0, height: '100%' }}>
           <div className="panel-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <input type="checkbox" checked={filteredLines.length > 0 && selectedLineNumbers.size === filteredLines.length} onChange={onToggleSelectAllLines} title="Select or deselect all lines in current window" style={{ cursor: 'pointer' }} />
@@ -1296,7 +1044,5 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
             onVisibleRangeChange={onVisibleRangeChange}
           />
         </section>
-      )}
-    </>
   );
 };

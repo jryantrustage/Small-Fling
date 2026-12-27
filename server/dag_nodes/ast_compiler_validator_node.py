@@ -392,9 +392,15 @@ class AstCompilerValidatorNode(BaseDagNode):
                                 cleaned_reocr, _ = auto_resolve_ocr_line(
                                     re_ocr_txt, ext=file_ext, col0_risk=True, declared_symbols=declared_symbols
                                 )
+                                orig_lead_sp = orig_line_txt[: len(orig_line_txt) - len(orig_line_txt.lstrip(" "))]
                                 for img_cand in (cleaned_reocr, re_ocr_txt):
-                                    if img_cand and img_cand != orig_line_txt and not any(x[0] == img_cand for x in candidate_entries):
-                                        candidate_entries.insert(0, (img_cand, "source_image_reocr"))
+                                    if not img_cand:
+                                        continue
+                                    cand_norm = img_cand
+                                    if len(orig_lead_sp) >= 2 and not cand_norm.startswith(" ") and cand_norm.strip():
+                                        cand_norm = orig_lead_sp + cand_norm.lstrip(" ")
+                                    if cand_norm != orig_line_txt and not any(x[0] == cand_norm for x in candidate_entries):
+                                        candidate_entries.insert(0, (cand_norm, "source_image_reocr"))
                         except Exception:
                             pass
 
@@ -516,6 +522,10 @@ class AstCompilerValidatorNode(BaseDagNode):
             if project_id:
                 try:
                     await asyncio.to_thread(_db_ast.save_vfs_files, project_id, vfs_files)
+                except Exception:
+                    pass
+                try:
+                    await asyncio.to_thread(state.save_persisted_state)
                 except Exception:
                     pass
 

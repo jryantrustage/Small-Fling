@@ -2,7 +2,7 @@ import { Router } from 'express';
 import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import LifeService from '#src/services/LifeService.ts';
-import type { LifeAppCreateRequest, LifeQuoteRequest, LifeStartEAppRequest } from'#src/entities/Life/index.ts';
+import type { LifeAppCreateRequest, LifeQuoteRequest, LifeStartEAppRequest } from '#src/entities/Life/index.ts';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //
@@ -50,7 +50,7 @@ router.get(P.GetHealthQuestionsRaw, async (req, res) => {
   const healthQuestionsRaw = await LifeService.getHealthQuestionsRaw(
     productCode as string,
     state as string.
-    additionalCcoverage === 'true'
+    additionalCoverage === 'true'
   );
   res.status(HttpStatusCodes.OK).json(healthQuestionsRaw);
 });

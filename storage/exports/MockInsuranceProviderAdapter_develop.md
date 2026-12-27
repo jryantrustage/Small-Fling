@@ -91,7 +91,7 @@ stages:
           inputs:
             workingFile: '$(Agent.TempDirectory)/authenticated.npmrc'
         - script: |
-            echo "##vso[task.setvariable Variable=NPM_CONFIG_USERCONFIGJ$(Agent.TempDirectory)/authenticated.npmrc"
+            echo "##vso[task.setvariable variable=NPM_CONFIG_USERCONFIG]$(Agent.TempDirectory)/authenticated.npmrc"
 
             echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG"
 
@@ -103,7 +103,7 @@ stages:
             version: ${{ parameters.nodeVersion }}
         - task: Npm@1
           displayName: 'npm install'
-          inputs:.
+          inputs:
             command: custom
             verbose: false
             customCommand: 'install --ignore-scripts'
@@ -167,7 +167,7 @@ stages:
 /** @param {string} value */
 function escapeData(value) {
   return value
-    .replaceAll('%','%AZP25')
+    .replaceAll('%', '%AZP25')
     .replaceAll('\r', '%OD')
     .replaceAll('\n', '%OA');
 }
@@ -175,26 +175,26 @@ function escapeData(value) {
 /** @param {string I number} value */
 function escapeProperty(value) {
   return escapeData(String(value))
-    .replaceAll(';','%3B')
+    .replaceAll(';', '%3B')
     .replaceAll(']', '%SD');
 }
 
 /**
  * @param {import('eslint').ESLint.LintResult[]} results
- * @returns {string}
- */
+* @returns {string}
+*/
 export default function format(results) {
   const lines = [];
   let hasWarnings = false;
-  let hasErrors = false;
+  let hasErrors = false..
 
   for (const result of results) {
     for (const message of result.messages) {
       hasWarnings ||= message.severity === 1;
       hasErrors ||= message.severity === 2;
       const properties = [
-        `type=${message.severity === 2 ? 'error' : 'warning'}`,
-        `sourcepath=${escapeProperty(result.filePath)}`,
+         'type=$(message.severity === 2 ? 'error' : 'warning'}',
+         'sourcepath=$(escapeProperty(result.filePath)",
       ];
 
       if (message.line > 0) {
@@ -353,7 +353,7 @@ const Paths = {
       PATH: ORGANIZATION_BASE,
       Get: {
         ...ep(ORGANIZATION_BASE, '/:contractNumber', 'GET'),
-format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(contractNumber)}`
+      format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(contractNumber)}`
       },
   },
   Life: {
@@ -371,7 +371,7 @@ format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(cont
     PostStartEApp: ep(LIFE, '/start-eapp', 'POST'),
     GetHealthQuestionsRaw: {
       ...ep(LIFE, "/health-questions-raw", 'GET'),
-format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}$(additionalCoverage ?&additionalCoverage=${pp(additionalCoverage)}" : '"}`,
+      format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}$(additionalCoverage ?&additionalCoverage=${pp(additionalCoverage)}" : '"}`,
     },
     PostSubmitApplication: {
       ...ep(LIFE, '/submit-application/:appId', 'POST'),
@@ -507,11 +507,11 @@ import type { ValueOf } from '../utils/validators.ts';
  */
 const HttpStatusCodes = {
   /**
-* The server has received the request headers and the client should proceed to send therequest body
+   * The server has received the request headers and the client should proceed to send the request body
    * (in the case of a request for which a body needs to be sent; for example, a POST request).
-* Sending a large request body to a server after a request has been rejected for inappropriate headers would be inefficient.
-* To have a server check the request's headers, a client must send Expect: 100-continue as aheader in its initial request
-* and receive a 100 Continue status code in response before sending the body. The response417 Expectation Failed indicates the request should not be continued.
+   * Sending a large request body to a server after a request has been rejected for inappropriate headers would be inefficient.
+   * To have a server check the request's headers, a client must send Expect: 100-continue as a header in its initial request
+   * and receive a 100 Continue status code in response before sending the body. The response 417 Expectation Failed indicates the request should not be continued.
    */
   CONTINUE: 100,
 
@@ -521,8 +521,8 @@ const HttpStatusCodes = {
   SWITCHING_PROTOCOLS: 101,
 
   /**
-* A WebDAV request may contain many sub-requests involving file operations, requiring a longtime to complete the request.
-respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
+   * A WebDAV request may contain many sub-requests involving file operations, requiring a long time to complete the request.
+   * This code indicates that the server has received and is processing the request, but no response is available yet.
    * This prevents the client from timing out and assuming the request was lost.
    */
   PROCESSING: 102,
@@ -530,8 +530,8 @@ respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
   /**
    * Standard response for successful HTTP requests.
    * The actual response will depend on the request method used.
-* In a GET request, the response will contain an entity corresponding to the requestedresource.
-* In a POST request, the response will contain an entity describing or containing the resultof the action.
+   * In a GET request, the response will contain an entity corresponding to the requested resource.
+   * In a POST request, the response will contain an entity describing or containing the result of the action.
    */
   OK: 200,
 
@@ -542,7 +542,7 @@ respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
 
   /**
    * The request has been accepted for processing, but the processing has not been completed.
-* The request might or might not be eventually acted upon, and may be disallowed when processing occurs.
+   * The request might or might not be eventually acted upon, and may be disallowed when processing occurs.
    */
   ACCEPTED: 202,
 
@@ -565,32 +565,32 @@ respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
   RESET_CONTENT: 205,
 
   /**
-* The server is delivering only part of the resource (byte serving) due to a range headersent by the client.
+   * The server is delivering only part of the resource (byte serving) due to a range header sent by the client.
    * The range header is used by HTTP clients to enable resuming of interrupted downloads,
    * or split a download into multiple simultaneous streams.
    */
   PARTIAL_CONTENT: 206,
 
   /**
-* The message body that follows is an XML message and can contain a number of separateresponse codes,
+   * The message body that follows is an XML message and can contain a number of separate response codes,
    * depending on how many sub-requests were made.
    */
   MULTI_STATUS: 207,
 
   /**
-(muitihtammberepnsAvbinding havealready beenenumerated inapreceding partofthe
+   * The members of a DAV binding have already been enumerated in a preceding part of the (multistatus) response,
    * and are not being included again.
    */
   ALREADY_REPORTED: 208,
 
   /**
    * The server has fulfilled a request for the resource,
-* and the response is a representation of the result of one or more instance-manipulationsapplied to the current instance.
+   * and the response is a representation of the result of one or more instance-manipulations applied to the current instance.
    */
   IM_USED: 226,
 
   /**
-* Indicates multiple options for the resource from which the client may choose (via agent-driven content negotiation).
+   * Indicates multiple options for the resource from which the client may choose (via agent-driven content negotiation).
    * For example, this code could be used to present multiple video format options,
    * to list files with different filename extensions, or to suggest word-sense disambiguation.
    */
@@ -604,8 +604,8 @@ respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
   /**
    * This is an example of industry practice contradicting the standard.
    * The HTTP/1.0 specification (RFC 1945) required the client to perform a temporary redirect
-* (the original describing phrase was "Moved Temporarily"), but popular browsers implemented302
-* with the functionality of a 303 See Other. Therefore, HTTP/1.1 added status codes 303 and307
+   * (the original describing phrase was "Moved Temporarily"), but popular browsers implemented 302
+   * with the functionality of a 303 See Other. Therefore, HTTP/1.1 added status codes 303 and 307
    * to distinguish between the two behaviours. However, some Web applications and frameworks
    * use the 302 status code as if it were the 303,
    */
@@ -620,15 +620,15 @@ respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
   SEE_OTHER: 303,
 
   /**
-* Indicates that the resource has not been modified since the version specified by therequest headers If-Modified-Since or If-None-Match.
-previusyowneadeherepysnoned toretranmit theresourcesince the client stihasa
+   * Indicates that the resource has not been modified since the version specified by the request headers If-Modified-Since or If-None-Match.
+   * In such case, there is no need to retransmit the resource since the client still has a previously-downloaded copy.
    */
   NOT_MODIFIED: 304,
 
   /**
    * SINCE HTTP/1.1
-* The requested resource is available only through a proxy, the address for which is providedin the response.
-* Many HTTP clients (such as Mozilla and Internet Explorer) do not correctly handle responseswith this status code, primarily for security reasons.
+   * The requested resource is available only through a proxy, the address for which is provided in the response.
+   * Many HTTP clients (such as Mozilla and Internet Explorer) do not correctly handle responses with this status code, primarily for security reasons.
    */
   USE_PROXY: 305,
 
@@ -639,37 +639,37 @@ previusyowneadeherepysnoned toretranmit theresourcesince the client stihasa
 
   /**
    * SINCE HTTP/1.1
-shuthiithhginahould be reeated with anotherURI;howeverfuture request
-* In contrast to how 302 was historically implemented, the request method is not allowed tobe changed when reissuing the original request.
+   * In this case, the request should be repeated with another URI; however, future requests should still use the original URI.
+   * In contrast to how 302 was historically implemented, the request method is not allowed to be changed when reissuing the original request.
    * For example, a POST request should be repeated using another POST request.
    */
   TEMPORARY_REDIRECT: 307,
 
   /**
    * The request and all future requests should be repeated using another URI.
-* 307 and 308 parallel the behaviors of 302 and 301, but do not allow the HTTP method tochange.khange.
-* So, for example, submitting a form to a permanently redirected resource may continuesmoothly.
+   * 307 and 308 parallel the behaviors of 302 and 301, but do not allow the HTTP method to change.
+   * So, for example, submitting a form to a permanently redirected resource may continue smoothly.
    */
   PERMANENT_REDIRECT: 308,
 
   /**
    * The server cannot or will not process the request due to an apparent client error
-* (e.g., malformed request syntax, too large size, invalid request message framing, ordeceptive request routing).
+   * (e.g., malformed request syntax, too large size, invalid request message framing, or deceptive request routing).
    */
   BAD_REQUEST: 400,
 
   /**
-* Similar to 403 Forbidden, but specifically for use when authentication is required and hasfailed or has not yet
-* been provided. The response must include a WWW-Authenticate header field containing achallenge applicable to the
-* requested resource. See Basic access authentication and Digest access authentication. 401semantically means
+   * Similar to 403 Forbidden, but specifically for use when authentication is required and has failed or has not yet
+   * been provided. The response must include a WWW-Authenticate header field containing a challenge applicable to the
+   * requested resource. See Basic access authentication and Digest access authentication. 401 semantically means
    * "unauthenticated",i.e. the user does not have the necessary credentials.
    */
   UNAUTHORIZED: 401,
 
   /**
-* Reserved for future use. The original intention was that this code might be used as part ofsome form of digital
+   * Reserved for future use. The original intention was that this code might be used as part of some form of digital
    * cash or micro payment scheme, but that has not happened, and this code is not usually used.
-* Google Developers API uses this status if a particular developer has exceeded the dailylimit on requests.
+   * Google Developers API uses this status if a particular developer has exceeded the daily limit on requests.
    */
   PAYMENT_REQUIRED: 402,
 
@@ -687,12 +687,12 @@ shuthiithhginahould be reeated with anotherURI;howeverfuture request
 
   /**
    * A request method is not supported for the requested resource:
-* for example, a GET request on a form that requires data to be presented via POST, or a PUTrequest on a read-only resource.
+   * for example, a GET request on a form that requires data to be presented via POST, or a PUT request on a read-only resource.
    */
   METHOD_NOT_ALLOWED: 405,
 
   /**
-* The requested resource is capable of generating only content not acceptable according tothe Accept headers sent in the request.
+   * The requested resource is capable of generating only content not acceptable according to the Accept headers sent in the request.
    */
   NOT_ACCEPTABLE: 406,
 
@@ -704,7 +704,7 @@ shuthiithhginahould be reeated with anotherURI;howeverfuture request
   /**
    * The server timed out waiting for the request.
    * According to HTTP specifications:
-* "The client did not produce a request within the time that the server was prepared to wait.The client MAY repeat the request without modifications at any later time."
+   * "The client did not produce a request within the time that the server was prepared to wait.The client MAY repeat the request without modifications at any later time."
    */
   REQUEST_TIMEOUT: 408,
 
@@ -715,16 +715,16 @@ shuthiithhginahould be reeated with anotherURI;howeverfuture request
   CONFLICT: 409,
 
   /**
-* Indicates that the resource requested is no longer available and will not be availableagain.
-* This should be used when a resource has been intentionally removed and the resource shouldbe purged.
+   * Indicates that the resource requested is no longer available and will not be available again.
+   * This should be used when a resource has been intentionally removed and the resource should be purged.
    * Upon receiving a 410 status code, the client should not request the resource in the future.
    * Clients such as search engines should remove the resource from their indices.
-* Most use cases do not require clients and search engines to purge the resource, and a "404Not Found" may be used instead.
+   * Most use cases do not require clients and search engines to purge the resource, and a "404 Not Found" may be used instead.
    */
   GONE: 410,
 
   /**
-* The request did not specify the length of its content, which is required by the requestedresource.
+   * The request did not specify the length of its content, which is required by the requested resource.
    */
   LENGTH_REQUIRED: 411,
 
@@ -734,12 +734,12 @@ shuthiithhginahould be reeated with anotherURI;howeverfuture request
   PRECONDITION_FAILED: 412,
 
   /**
-* The request is larger than the server is willing or able to process. Previously called"Request Entity Too Large",
+   * The request is larger than the server is willing or able to process. Previously called "Request Entity Too Large",
    */
   PAYLOAD_T0O_LARGE: 413,
 
   /**
-* The URI provided was too long for the server to process. Often the result of too much databeing encoded as a query-string of a GET request,
+   * The URI provided was too long for the server to process. Often the result of too much data being encoded as a query-string of a GET request,
    * in which case it should be converted to a POST request.
    * Called "Request-URI Too Long" previously.
    */
@@ -747,13 +747,13 @@ shuthiithhginahould be reeated with anotherURI;howeverfuture request
 
   /**
    * The request entity has a media type which the server or resource does not support.
-* For example, the client uploads an image as image/svg+xml, but the server requires thatimages use a different format.
+   * For example, the client uploads an image as image/svg+xml, but the server requires that images use a different format.
    */
   UNSUPPORTED_MEDIA_TYPE: 415,
 
   /**
-that Pbetient hasasked for aportionof the file(byte serving),but the server cannot supy
-* For example, if the client asked for a part of the file that lies beyond the end of thefile.
+   * The client has asked for a portion of the file (byte serving), but the server cannot supply that portion.
+   * For example, if the client asked for a part of the file that lies beyond the end of the file.
    * Called "Requested Range Not Satisfiable" previously.
    */
   RANGE_NOT_SATISFIABLE: 416,
@@ -764,14 +764,14 @@ that Pbetient hasasked for aportionof the file(byte serving),but the server cann
   EXPECTATION_FAILED: 417,
 
   /**
-* This code was defined in 1998 as one of the traditional IETF April Fools' jokes, in RFC2324, Hyper Text Coffee Pot Control Protocol.
-* and is not expected to be implemented by actual HTTP servers. The RFC specifies this codeshould be returned by
-* teapots requested to brew coffee. This HTTP status is used as an Easter egg in some websites, including Google.com.
+   * This code was defined in 1998 as one of the traditional IETF April Fools' jokes, in RFC 2324, Hyper Text Coffee Pot Control Protocol.
+   * and is not expected to be implemented by actual HTTP servers. The RFC specifies this code should be returned by
+   * teapots requested to brew coffee. This HTTP status is used as an Easter egg in some websites, including Google.com.
    */
   I_AM_A_TEAPOT: 418,
 
   /**
-* The request was directed at a server that is not able to produce a response (for examplebecause a connection reuse).
+   * The request was directed at a server that is not able to produce a response (for example because a connection reuse).
    */
   MISDIRECTED_REQUEST: 421,
 
@@ -791,7 +791,7 @@ that Pbetient hasasked for aportionof the file(byte serving),but the server cann
   FAILED_DEPENDENCY: 424,
 
   /**
-* The client should switch to a different protocol such as TLS/1.o, given in the Upgradeheader field.
+   * The client should switch to a different protocol such as TLS/1.o, given in the Upgrade header field.
    */
   UPGRADE_REQUIRED: 426,
 
@@ -804,7 +804,7 @@ that Pbetient hasasked for aportionof the file(byte serving),but the server cann
   PRECONDITION_REQUIRED: 428,
 
   /**
-* The user has sent too many requests in a given amount of time. Intended for use with rate-limiting schemes.
+   * The user has sent too many requests in a given amount of time. Intended for use with rate-limiting schemes.
    */
   T00_MANY_REQUESTS: 429,
 
@@ -815,24 +815,24 @@ that Pbetient hasasked for aportionof the file(byte serving),but the server cann
   REQUEST_HEADER_FIELDS_T00_LARGE: 431,
 
   /**
-* A server operator has received a legal demand to deny access to a resource or to a set ofresourcesresources
-* that includes the requested resource. The code 451 was chosen as a reference to the novelFahrenheit 451,
+   * A server operator has received a legal demand to deny access to a resource or to a set of resources
+   * that includes the requested resource. The code 451 was chosen as a reference to the novel Fahrenheit 451,
    */
   UNAVAILABLE_FOR_LEGAL_REASONS: 451,
 
   /**
-* A generic error message, given when an unexpected condition was encountered and no morespecific message is suitable.
+   * A generic error message, given when an unexpected condition was encountered and no more specific message is suitable.
    */
   INTERNAL_SERVER_ERROR: 500,
 
   /**
-* The server either does not recognize the request method, or it lacks the ability to fulfillthe request.
+   * The server either does not recognize the request method, or it lacks the ability to fulfill the request.
    * Usually this implies future availability (e.g., a new feature of a web-service API).
    */
   NOT_IMPLEMENTED: 501,
 
   /**
-* The server was acting as a gateway or proxy and received an invalid response from theupstream server.
+   * The server was acting as a gateway or proxy and received an invalid response from the upstream server.
    */
   BAD_GATEWAY: 502,
 
@@ -843,7 +843,7 @@ that Pbetient hasasked for aportionof the file(byte serving),but the server cann
   SERVICE_UNAVAILABLE: 503,
 
   /**
-* The server was acting as a gateway or proxy and did not receive a timely response from theupstream server.
+   * The server was acting as a gateway or proxy and did not receive a timely response from the upstream server.
    */
   GATEWAY_TIMEOUT: 504,
 
@@ -874,8 +874,8 @@ that Pbetient hasasked for aportionof the file(byte serving),but the server cann
 
   /**
    * The client needs to authenticate to gain network access.
-* Intended for use by intercepting proxies used to control access to the network (e.g.,"captive portals" used
-* to require agreement to Terms of Service before granting full Internet access via a Wi-Fihotspot).
+   * Intended for use by intercepting proxies used to control access to the network (e.g., "captive portals" used
+   * to require agreement to Terms of Service before granting full Internet access via a Wi-Fi hotspot).
    */
   NETWORK_AUTHENTICATION_REQUIRED: 511,
 } as const;
@@ -1175,7 +1175,7 @@ export type InfoResponse = {
 
 <!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Life/index.ts" type=".ts" size="274" lines="2" chars="274" startLine="1176" endLine="1181" -->
 ```ts
-export type { LifeQuoteRequest, LifeQuotePayload, LifeAppCreateRequest, LifeAppCreatePayload,LifeStartEAppRequest, LifeStartEAppResponse, LifeHealthQuestionsRawPayload, LifeHealthQuestionRaw, LifeAppGetResponse, LifeAppupdateResponse, LifeAppResponse } from'./types.ts';
+export type { LifeQuoteRequest, LifeQuotePayload, LifeAppCreateRequest, LifeAppCreatePayload, LifeStartEAppRequest, LifeStartEAppResponse, LifeHealthQuestionsRawPayload, LifeHealthQuestionRaw, LifeAppGetResponse, LifeAppupdateResponse, LifeAppResponse } from './types.ts';
 
 ```
 <!-- CODESCAN_FILE_END -->
@@ -1193,21 +1193,21 @@ import type { ResultInfo } from '#src/entities/common/entity-base-types.ts';
 // ========================================================================= //
 
 export type LifeQuoteRequest = {
-serviceProvider?: string; // Service Provider to use (optional). Defaults to 'TruStage', theonly option at the moment.
-channel: string; // Channel applied thru (use 'Online' not 'WEB') (required, defaults to'Online').
+  serviceProvider?: string; // Service Provider to use (optional). Defaults to 'TruStage', the only option at the moment.
+  channel: string; // Channel applied thru (use 'Online' not 'WEB') (required, defaults to 'Online').
   primaryContractNumber: string; // Partner 8-digit contract number (field required).
-secondaryContractNumber?: string; // Credit Union 8-digit contract number to attributeapplication to if applicable. Example: 04502863 (Chartway)
-residenceStateAbbr?: string; // two letter state abbreviation (required if no zip codeprovided).provided).
+  secondaryContractNumber?: string; // Credit Union 8-digit contract number to attribute application to if applicable. Example: 04502863 (Chartway)
+  residenceStateAbbr?: string; // two letter state abbreviation (required if no zip code provided).
   residenceZipCode?: string; // 5 digit zip code (required if no state abbreviation provided).
-  dateOfBirth: string; // date of birth [YYYY-MM-DD] (required).
+  dateofBirth: string; // date of birth [YYYY-MM-DD] (required).
   sexAssignedatBirth: string; // sex at birth ['M' for male, 'F' for female] (required).
   tobaccoUse?: boolean; // does the applicant use tobacco products [Yes/No] (optional).
   billingFrequency?: string; // Examples: Monthly, Quarterly, Semiannual, Annual, None
-billingMethod?: string; // Examples: ACH, AutomaticWithdraw, CheckFree, CouponBilling,CreditCard, DirectBill, FamilyGroup, GovernmentAllotment, ListBill, NotBilled, PAC. StatementByMail
+  billingMethod?: string; // Examples: ACH, AutomaticWithdraw, CheckFree, CouponBilling, CreditCard, DirectBill, FamilyGroup, GovernmentAllotment, ListBill, NotBilled, PAC.StatementByMail
   minPremium?: number; // Optional
   maxPremium?: number; // Optional
   requestingSystemName?: string; // Example: 'Digital Storefront'
-productCode: string; //Optional for mocking responses, but not needed for Consumer EligibleQuote request.
+  productCode: string; //Optional for mocking responses, but not needed for Consumer Eligible Quote request.
 }
 
 export type LifeQuoteCoverageOption = {
@@ -1352,7 +1352,7 @@ export type Replacement = {
 export type LifeAppCreateRequest = {
   serviceProvider?: string;
 
-productCode: string; // Product Code of application (required). Examples: 2016 SITERM80, 2021SIWLALB, 2021 SIWLANB, 2017 SITERM80 B2, 2016 GA Whole Life, 2024 MSIWLALB, 2017 SIWLALB, 2018ADD Basic, 2018 ADD Single Contrib, 2018 ADD Family Contrib, 2018 ADD Basic
+  productCode: string; // Product Code of application (required). Examples: 2016 SITERM80, 2021 SIWLALB, 2021 SIWLANB, 2017 SITERM80 B2, 2016 GA Whole Life, 2024 MSIWLALB, 2017 SIWLALB, 2018 ADD Basic, 2018 ADD Single Contrib, 2018 ADD Family Contrib, 2018 ADD Basic
   coverageAmount: number;
   channel?: string; // Channel applied thru (optional, defaults to 'Web').
 
@@ -1792,7 +1792,7 @@ export const replaceTokens = <T>(
 
 ### 32. `MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json`
 
-<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json" type=".json" size="293" lines="18" chars="293" startLine="1795" endLine="1816" -->path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json" type=".json" size="293" lines="18" chars="293" startLine="1795" endLine="1816" -->
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json" type=".json" size="293" lines="18" chars="293" startLine="1795" endLine="1816" -->path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json" type=".json" size="293" lines="18" chars="293" startLine="1795" endLine="1816" --> path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json" type=".json"size="293" lines="18" chars="293" startLine="1795" endLine="1816" -->
 ```json
 {
   "result": {
@@ -1980,42 +1980,42 @@ export const replaceTokens = <T>(
     "questions": [
         {
             "questionId": "Q_Med_Tobacco",
-"description": "Have you used tobacco or nicotine products within the past 12 months?",
+            "description": "Have you used tobacco or nicotine products within the past 12 months?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Reckless_Driving",
-"description": "Within the past 5 years have you had 2 or more convictions of reckless driving or driving under the influence?",
+            "description": "Within the past 5 years have you had 2 or more convictions of reckless driving or driving under the influence?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_NormalActivities",
-"description": " Do you require assistance or supervision with activities of daily living such as dressing, bathing, cooking, cleaning, or shopping?",
+            "description": " Do you require assistance or supervision with activities of daily living such as dressing, bathing, cooking, cleaning, or shopping?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Requiredoxygen",
-"description": "Have you been advised by a medical professional to use, or do you require the use of, oxygen?",
+            "description": "Have you been advised by a medical professional to use, or do you require the use of, oxygen?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_wheelchair",
-"description": "Have you been advised by a medical professional to use, or do you require permanent use of, a wheelchair or mobility scooter?",
+            "description": "Have you been advised by a medical professional to use, or do you require permanent use of, a wheelchair or mobility scooter?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Hospitalized",
-"description": "Are you currently, or within the past 3 months have you been advised by a medical professional to be confined in a hospital, nursing facility, or receive hospicecare?",care?",
+            "description": "Are you currently, or within the past 3 months have you been advised by a medical professional to be confined in a hospital, nursing facility, or receive hospice care?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -2029,14 +2029,14 @@ export const replaceTokens = <T>(
         },
         {
             "questionId": "Q_Med_Incomplete_Test",
-"description": "Within the past 6 months, have you been advised by a medical professional to have surgery, diagnostic testing (other than for HIV), or any procedure whichyou have not completed, or the results are unknown?",
+            "description": "Within the past 6 months, have you been advised by a medical professional to have surgery, diagnostic testing (other than for HIV), or any procedure which you have not completed, or the results are unknown?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Past5Years_A",
-"description": "Within the past 5 years, has a medical professional diagnosed you
+            "description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized for any of the following:",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -2071,7 +2071,7 @@ export const replaceTokens = <T>(
         },
         {
             "questionId": "Q_SubMed_Alcohol_Drug",
-"description": "Drug or Alcohol Abuse, including having been advised by a medical professional to seek treatment or counseling which may or may not have been completed",
+            "description": "Drug or Alcohol Abuse, including having been advised by a medical professional to seek treatment or counseling which may or may not have been completed",
             "isRequired": false,
             "condition": "",
             "answerType": "CHECKBOX_LIST"
@@ -2099,14 +2099,14 @@ export const replaceTokens = <T>(
         },
         {
             "questionId": "Label_Med_Past5Years_B",
-"description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized forany of the following:",
+            "description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized for any of the following:",
             "isRequired": false,
             "condition": "",
             "answerType": "FREE_TEXT"
         },
         {
             "questionId": "Q_SubMed_Heart",
-"description": "Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)",
+            "description": "Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)",
             "isRequired": false,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -2141,7 +2141,7 @@ export const replaceTokens = <T>(
         },
         {
             "questionId": "Q_SubMed_Heart_Rhythm_Disorder",
-"description": "Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia, Bradycardia)",
+            "description": "Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia, Bradycardia)",
             "isRequired": true,
             "condition": "",
             "answerType": "CHECKBOX_LIST"
@@ -2190,7 +2190,7 @@ export const replaceTokens = <T>(
         },
         {
             "questionId": "Q_SubMed_chronicBrain_Spinal",
-"description": "Disorder of the Brain or Spinal Nerves (if yes, check all that apply)",
+            "description": "Disorder of the Brain or Spinal Nerves (if yes, check all that apply)",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -2615,7 +2615,7 @@ export const replaceTokens = <T>(
   "payload": {
     "status": 200,
     "applicationId": "CUNA17127598",
-"url": "https://apply.trustagedemo.com/eapp/trustageRequest?cunaid=ToOFGVYiehDbVUP6dxK3ND9P%2B2xGpvZ1z4mZ7cD4ohM%3D",
+    "url": "https://apply.trustagedemo.com/eapp/trustageRequest?cunaid=ToOFGVYiehDbVUP6dxK3ND9P%2B2xGpvZ1z4mZ7cD4ohM%3D",
     "errors": []
   }
 }
@@ -3057,7 +3057,7 @@ import { Router } from 'express';
 import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import LifeService from '#src/services/LifeService.ts';
-import type { LifeAppCreateRequest, LifeQuoteRequest, LifeStartEAppRequest } from'#src/entities/Life/index.ts';
+import type { LifeAppCreateRequest, LifeQuoteRequest, LifeStartEAppRequest } from '#src/entities/Life/index.ts';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //
@@ -3105,7 +3105,7 @@ router.get(P.GetHealthQuestionsRaw, async (req, res) => {
   const healthQuestionsRaw = await LifeService.getHealthQuestionsRaw(
     productCode as string,
     state as string.
-    additionalCcoverage === 'true'
+    additionalCoverage === 'true'
   );
   res.status(HttpStatusCodes.OK).json(healthQuestionsRaw);
 });
@@ -3241,14 +3241,14 @@ export default router;
 
 ### 55. `MockInsuranceProviderAdapter/src/routers/voice-signature.router.ts`
 
-<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/routers/voice-signature.router.ts" type=".ts" size="1968" lines="45" chars="1968" startLine="3244" endLine="3292" -->endLine="3292" -->
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/routers/voice-signature.router.ts" type=".ts" size="1968" lines="45" chars="1968" startLine="3244" endLine="3292" -->
 ```ts
 import { Router } from 'express';
 
 import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import VoiceSignatureService from '#src/services/VoiceSignatureService.ts';
-import type { SessionResponse, StartResponse, VoiceStatusResponse } from*#src/entities/VoiceSignature/types.ts';
+import type { SessionResponse, StartResponse, VoiceStatusResponse } from '#src/entities/VoiceSignature/types.ts';
 import type { GeneralResponse } from '#src/entities/common/index.ts';
 
 // ========================================================================= //
@@ -3297,7 +3297,7 @@ export default router;
 
 <!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/services/AgentService.ts" type=".ts" size="1392" lines="34" chars="1392" startLine="3298" endLine="3335" -->
 ```ts
-import { type LicenseInfoResponse, type LicenseStatesResponse } from'#src/entities/Agent/index.ts';
+import { type LicenseInfoResponse, type LicenseStatesResponse } from '#src/entities/Agent/index.ts';
 import * as MockRepo from '#src/repos/MockRepo.ts';
 import path from 'node:path';
 
@@ -3456,8 +3456,8 @@ function generateQuote(_quoteRequest: LifeQuoteRequest): Promise<GeneralResponse
 }
 
 function createApp(_appRequest: LifeAppCreateRequest): Promise<GeneralResponse<LifeAppCreatePayload>> {
-return MockRepo.readResponse<GeneralResponse<LifeAppCreatePayload>(RESPONSE_DIR, 'lifeAppcreate.json').then((jsonResponse) => {
-const paymentDateOptions = generatePaymentDateOptions(3) as [{ date: string; billDay: number }];
+  return MockRepo.readResponse<GeneralResponse<LifeAppCreatePayload>>(RESPONSE_DIR, 'lifeAppcreate.json').then((jsonResponse) => {
+    const paymentDateOptions = generatePaymentDateOptions(3) as [{ date: string; billDay: number }];
     const billing = jsonResponse.payload.billing;
     if (billing) {
       billing.firstPaymentDateOptions = paymentDateOptions;
@@ -3468,13 +3468,13 @@ const paymentDateOptions = generatePaymentDateOptions(3) as [{ date: string; bil
 }
 
 function getApp(appId: string): Promise<LifeAppGetResponse> {
-return MockRepo.readResponse<LifeAppGetResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
+  return MockRepo.readResponse<LifeAppGetResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
     return MockRepo.replaceTokens(jsonResponse, ['{{appId}}'], [appId]);
   });
 }
 
 function updateApp(appId: string): Promise<LifeAppUpdateResponse> {
-return MockRepo.readResponse<LifeAppUpdateResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
+  return MockRepo.readResponse<LifeAppUpdateResponse>(RESPONSE_DIR, 'lifeApplication.json').then((jsonResponse) => {
     return MockRepo.replaceTokens(jsonResponse, ['{{appId}}'], [appId]);
   });
 }
@@ -3483,7 +3483,7 @@ function startEApp(_startRequest: LifeStartEAppRequest): Promise<GeneralResponse
   return MockRepo.readResponse(RESPONSE_DIR, 'lifesStartEApp.json');
 }
 
-function getHealthQuestionsRaw(_productCode: string, _state: string, _additionalCoverage?:boolean): Promise<GeneralResponse<LifeHealthQuestionsRawPayload>> {
+function getHealthQuestionsRaw(_productCode: string, _state: string, _additionalCoverage?: boolean): Promise<GeneralResponse<LifeHealthQuestionsRawPayload>> {
   return MockRepo.readResponse(RESPONSE_DIR, 'lifeHealthQuestionsRaw.json');
 }
 
@@ -3650,14 +3650,14 @@ function startSession(): Promise<GeneralResponse<StartResponse>> {
 }
 
 function getSession(): Promise<GeneralResponse<SessionResponse>> {
-  return MockRepo.readResponse<GeneralResponse<SessionResponse>(
+  return MockRepo.readResponse<GeneralResponse<SessionResponse>>(
     RESPONSE_DIR,
     'session_successful.json',
   );
 }
 
 function getStatus(): Promise<GeneralResponse<VoiceStatusResponse>> {
-  return MockRepo.readResponse<GeneralResponse<VoicestatusResponse>(
+  return MockRepo.readResponse<GeneralResponse<VoicestatusResponse>>(
     RESPONSE_DIR,
     'status_successful.json',
   );
@@ -3754,7 +3754,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 	// Listen for the response to finish sending to the client
 	res.on('finish', () => {
 		const duration = Date.now() - startTime;
-const logMessage = `${req.method} request to ${req.originalUrl} ${res.statusCode} - ${duration}ms`;
+		const logMessage = `${req.method} request to ${req.originalUrl} ${res.statusCode} - ${duration}ms`;
 
 		// Log based on HTTP status code severity
 		if (res.statusCode >= HttpStatusCodes.INTERNAL_SERVER_ERROR) {
@@ -3882,52 +3882,52 @@ export default defineConfig([
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
-      js.configs.recommended,
-      ...tseslint.configs.recommendedTypeChecked,
+  	js.configs.recommended,
+  	...tseslint.configs.recommendedTypeChecked,
     ],
     languageOptions: {
-      parser: tseslint.parser,
-      parserOptions: {
+  	parser: tseslint.parser,
+  	parserOptions: {
         project: './tsconfig.json',
-      },
+  	},
     },
     plugins: {
-      n,
+  	n,
     },
     rules: {
-      '@typescript-eslint/no-explicit-any': 0,
-      // code quality / correctness
-      '@typescript-eslint/no-unused-vars': [
+  	'@typescript-eslint/no-explicit-any': 0,
+  	// code quality / correctness
+  	'@typescript-eslint/no-unused-vars': [
         'warn',
         {
-          argsIgnorePattern: '^_',
-          caughtErrorsIgnorePattern: '^_',
-          destructuredArrayIgnorePattern: '^_',
-          ignoreRestSiblings: true,
+  		argsIgnorePattern: '^_',
+  		caughtErrorsIgnorePattern: '^_',
+  		destructuredArrayIgnorePattern: '^_',
+  		ignoreRestSiblings: true,
         },
-      ],
-      '@typescript-eslint/no-use-before-define': 'warn',
-      // node:test's 'describe'/'it' return promises the runner already tracks
-      '@typescript-eslint/no-floating-promises': [
+  	],
+  	'@typescript-eslint/no-use-before-define': 'warn',
+  	// node:test's 'describe'/'it' return promises the runner already tracks
+  	'@typescript-eslint/no-floating-promises': [
         'error',
         {
-          allowForKnownSafeCalls: [
+  		allowForKnownSafeCalls: [
             { from: 'package', name: ['describe', 'it'], package: 'node:test' },
-          ],
+  		],
         },
-      ],
-      'no-console': 'error',
-      'no-extra-boolean-cast': 'off',
+  	],
+  	'no-console': 'error',
+  	'no-extra-boolean-cast': 'off',
       'no-process-env': 'warn',
       // node correctness
       'n/no-extraneous-import': 'error',
       "arrow-parens": 0,
-      "comma-dangle": ["error", "only-multiline"].
+      "comma-dangle": ["error","only-multiline"],
       "dot-notation": 0,
       "function-paren-newline": 0,
       "implicit-arrow-linebreak": 0,
       "import/no-extraneous-dependencies": 0,
-      "indent": O.
+      "indent": 0,
       "no-plusplus": 0,
       "no-shadow": 0,
       "no-undef": 0,
@@ -3965,7 +3965,7 @@ export default defineConfig([
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-"install:clean": "node -e \"fs.rmSync('node_modules', { recursive: true, force: true });fs.rmSync('package-lock.json', { force: true })\" && npm i",
+    "install:clean": "node -e \"fs.rmSync('node_modules', { recursive: true, force: true }); fs.rmSync('package-lock.json', { force: true })\" && npm i",
     "dev": "node --env-file=config/.env.development --watch src/main.ts",
     "lint": "eslint .",
     "lint:vso": "eslint . --format ./scripts/eslint-vso-formatter.js",
@@ -3979,7 +3979,7 @@ export default defineConfig([
     "#src/*": "./src/*"
   },
   "engines": {
-    "node": "^22.18.0 |↓ ^24.0.0 || >=26.0.0"
+    "node": "^22.18.0 || ^24.0.0 || >=26.0.0"
   },
   "dependencies": {
     "express": "^5.3.0",
@@ -4007,7 +4007,7 @@ export default defineConfig([
     "prettier": "^3.9.10",
     "supertest": "^7.3.1",
     "typescript": "^6.0.3",
-    "typescript-eslint": "A8.71.1"
+    "typescript-eslint": "^8.71.1"
   }
 }
 

@@ -8,7 +8,7 @@ import { Modal } from '../../ConfirmModal';
 import type { DeviceInfoData, ProjectData, TokenStats } from '../../types';
 import type { DeviceHidSettingsController } from '../../hooks/useDeviceHidSettings';
 
-export type StudioSettingsTab = 'pipeline' | 'secrets' | 'security' | 'device';
+export type StudioSettingsTab = 'pipeline' | 'secrets' | 'security' | 'device' | 'adb_studio';
 
 export interface StudioSettingsModalProps {
   isOpen: boolean;
@@ -17,6 +17,9 @@ export interface StudioSettingsModalProps {
   onClose: () => void;
   activeProject: ProjectData | null;
   deviceInfo: DeviceInfoData | null;
+  deviceModel?: 'pixel_10' | 'pixel_8';
+  isCurrentDeviceConnected?: boolean;
+  adbStudioContent?: React.ReactNode;
   pipelineMode: 'cloud' | 'local';
   isSwitchingPipeline: boolean;
   onTogglePipelineMode: (mode: 'cloud' | 'local') => void;
@@ -80,6 +83,7 @@ const cardStyle: React.CSSProperties = {
 
 export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   isOpen, settingsTab, onChangeTab, onClose, activeProject, deviceInfo,
+  deviceModel = 'pixel_8', isCurrentDeviceConnected = false, adbStudioContent,
   pipelineMode, isSwitchingPipeline, onTogglePipelineMode, tokenStats,
   apiKeyInput, onApiKeyInputChange, apiKeyConfigured, onSaveApiKey,
   autoEnterPin, onToggleAutoEnterPin, savedDevicePin, devicePinInput, onDevicePinInputChange,
@@ -138,27 +142,46 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   return (
     <Modal
       title="Studio Settings"
-      width={settingsTab === 'device' ? '720px' : '560px'}
+      width={settingsTab === 'adb_studio' ? '960px' : settingsTab === 'device' ? '720px' : '560px'}
+      maxWidth="94vw"
+      bodyStyle={settingsTab === 'adb_studio' ? { padding: '12px 16px', maxHeight: '76vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' } : undefined}
       onClose={onClose}
       onConfirm={settingsTab === 'secrets' ? onSaveApiKey : undefined}
       confirmText={settingsTab === 'secrets' ? 'Save Key' : undefined}
     >
-      <div className="modal-tabs">
-        <button className={`modal-tab ${settingsTab === 'pipeline' ? 'active' : ''}`} onClick={() => onChangeTab('pipeline')} type="button">
+      <div className="modal-tabs" data-testid="settings-modal-tabs">
+        <button className={`modal-tab ${settingsTab === 'adb_studio' ? 'active' : ''}`} data-testid="settings-tab-adb-studio" onClick={() => onChangeTab('adb_studio')} type="button">
+          <span
+            style={{
+              width: '7px',
+              height: '7px',
+              borderRadius: '50%',
+              background: isCurrentDeviceConnected ? 'var(--color-primary)' : 'var(--color-danger)',
+              flexShrink: 0,
+            }}
+          />
+          <Monitor size={14} />
+          <span>{deviceModel === 'pixel_10' ? 'Pixel 10' : 'Pixel 8'} &amp; ADB Studio</span>
+        </button>
+        <button className={`modal-tab ${settingsTab === 'device' ? 'active' : ''}`} data-testid="settings-tab-device" onClick={() => { onChangeTab('device'); hid.handleExtractDeviceHardwareSpecs(); }} type="button">
+          <Smartphone size={14} /><span>Device &amp; HID</span>
+        </button>
+        <button className={`modal-tab ${settingsTab === 'pipeline' ? 'active' : ''}`} data-testid="settings-tab-pipeline" onClick={() => onChangeTab('pipeline')} type="button">
           <Cpu size={14} /><span>Pipeline Engine</span>
         </button>
-        <button className={`modal-tab ${settingsTab === 'secrets' ? 'active' : ''}`} onClick={() => onChangeTab('secrets')} type="button">
+        <button className={`modal-tab ${settingsTab === 'secrets' ? 'active' : ''}`} data-testid="settings-tab-secrets" onClick={() => onChangeTab('secrets')} type="button">
           <Key size={14} /><span>Secrets</span>
         </button>
-        <button className={`modal-tab ${settingsTab === 'security' ? 'active' : ''}`} onClick={() => { onChangeTab('security'); onCheckPinPromptStatus(); }} type="button">
+        <button className={`modal-tab ${settingsTab === 'security' ? 'active' : ''}`} data-testid="settings-tab-security" onClick={() => { onChangeTab('security'); onCheckPinPromptStatus(); }} type="button">
           <Lock size={14} /><span>PIN &amp; Security</span>
-        </button>
-        <button className={`modal-tab ${settingsTab === 'device' ? 'active' : ''}`} onClick={() => { onChangeTab('device'); hid.handleExtractDeviceHardwareSpecs(); }} type="button">
-          <Smartphone size={14} /><span>Device &amp; HID</span>
         </button>
       </div>
 
-      {settingsTab === 'device' ? (
+      {settingsTab === 'adb_studio' ? (
+        <div className="settings-adb-studio-host" data-testid="settings-adb-studio-content">
+          {adbStudioContent}
+        </div>
+      ) : settingsTab === 'device' ? (
         <div className="settings-tab-content" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div style={{ ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>

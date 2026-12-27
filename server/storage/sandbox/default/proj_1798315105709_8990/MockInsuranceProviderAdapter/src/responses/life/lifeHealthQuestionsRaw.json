@@ -8,46 +8,46 @@
   },
   "payload": {
     "productCode": "2024 MSIWLALB",
-    "stateAbbr": "W\",
+    "stateAbbr": "WI",
     "questions": [
         {
             "questionId": "Q_Med_Tobacco",
-"description": "Have you used tobacco or nicotine products within the past 12 months?",
+            "description": "Have you used tobacco or nicotine products within the past 12 months?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Reckless_Driving",
-"description": "Within the past 5 years have you had 2 or more convictions of reckless driving or driving under the influence?",
+            "description": "Within the past 5 years have you had 2 or more convictions of reckless driving or driving under the influence?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_NormalActivities",
-"description": " Do you require assistance or supervision with activities of daily living such as dressing, bathing, cooking, cleaning, or shopping?",
+            "description": " Do you require assistance or supervision with activities of daily living such as dressing, bathing, cooking, cleaning, or shopping?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Requiredoxygen",
-"description": "Have you been advised by a medical professional to use, or do you require the use of, oxygen?",
+            "description": "Have you been advised by a medical professional to use, or do you require the use of, oxygen?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_wheelchair",
-"description": "Have you been advised by a medical professional to use, or do you require permanent use of, a wheelchair or mobility scooter?",
+            "description": "Have you been advised by a medical professional to use, or do you require permanent use of, a wheelchair or mobility scooter?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Hospitalized",
-"description": "Are you currently, or within the past 3 months have you been advised by a medical professional to be confined in a hospital, nursing facility, or receive hospicecare?",care?",
+            "description": "Are you currently, or within the past 3 months have you been advised by a medical professional to be confined in a hospital, nursing facility, or receive hospice care?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -61,14 +61,14 @@
         },
         {
             "questionId": "Q_Med_Incomplete_Test",
-"description": "Within the past 6 months, have you been advised by a medical professional to have surgery, diagnostic testing (other than for HIV), or any procedure whichyou have not completed, or the results are unknown?",
+            "description": "Within the past 6 months, have you been advised by a medical professional to have surgery, diagnostic testing (other than for HIV), or any procedure which you have not completed, or the results are unknown?",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
         },
         {
             "questionId": "Q_Med_Past5Years_A",
-"description": "Within the past 5 years, has a medical professional diagnosed you
+            "description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized for any of the following:",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -103,7 +103,7 @@
         },
         {
             "questionId": "Q_SubMed_Alcohol_Drug",
-"description": "Drug or Alcohol Abuse, including having been advised by a medical professional to seek treatment or counseling which may or may not have been completed",
+            "description": "Drug or Alcohol Abuse, including having been advised by a medical professional to seek treatment or counseling which may or may not have been completed",
             "isRequired": false,
             "condition": "",
             "answerType": "CHECKBOX_LIST"
@@ -131,14 +131,14 @@
         },
         {
             "questionId": "Label_Med_Past5Years_B",
-"description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized forany of the following:",
+            "description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized for any of the following:",
             "isRequired": false,
             "condition": "",
             "answerType": "FREE_TEXT"
         },
         {
             "questionId": "Q_SubMed_Heart",
-"description": "Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)",
+            "description": "Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)",
             "isRequired": false,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -173,7 +173,7 @@
         },
         {
             "questionId": "Q_SubMed_Heart_Rhythm_Disorder",
-"description": "Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia, Bradycardia)",
+            "description": "Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia, Bradycardia)",
             "isRequired": true,
             "condition": "",
             "answerType": "CHECKBOX_LIST"
@@ -222,7 +222,7 @@
         },
         {
             "questionId": "Q_SubMed_chronicBrain_Spinal",
-"description": "Disorder of the Brain or Spinal Nerves (if yes, check all that apply)",
+            "description": "Disorder of the Brain or Spinal Nerves (if yes, check all that apply)",
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"

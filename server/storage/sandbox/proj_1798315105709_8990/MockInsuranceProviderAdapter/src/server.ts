@@ -37,7 +37,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 	// Listen for the response to finish sending to the client
 	res.on('finish', () => {
 		const duration = Date.now() - startTime;
-const logMessage = `${req.method} request to ${req.originalUrl} ${res.statusCode} - ${duration}ms`;
+		const logMessage = `${req.method} request to ${req.originalUrl} ${res.statusCode} - ${duration}ms`;
 
 		// Log based on HTTP status code severity
 		if (res.statusCode >= HttpStatusCodes.INTERNAL_SERVER_ERROR) {

@@ -89,6 +89,149 @@ async def get_orchestration_state():
 @router.post("/api/orchestrate")
 async def handle_orchestration_command(payload: OrchestrationRequest):
     return await handle_orchestrate_command(payload)
+def _collect_live_datastore_stats(proj: Optional[Dict[str, Any]], session_id: str) -> Dict[str, Any]:
+    """Fast indexed counts across workspace SQLite + per-session DB tables for the real-time Comprehensive DAG view."""
+    pid = str((proj or {}).get("id") or "")
+    out: Dict[str, Any] = {
+        "session_id": session_id,
+        "active_project_id": pid,
+        "projects_count": 0,
+        "sessions_count": 0,
+        "bundle_maps_count": 0,
+        "map_parts_count": 0,
+        "map_files_count": 0,
+        "frames_count": 0,
+        "frames_processed_count": 0,
+        "frames_error_count": 0,
+        "frames_bytes_total": 0,
+        "document_lines_count": 0,
+        "verified_lines_count": 0,
+        "document_max_line": 0,
+        "vfs_files_count": 0,
+        "vfs_compilable_count": 0,
+        "vfs_syntax_errors": 0,
+        "verification_runs_count": 0,
+        "files_matched_count": 0,
+        "files_total_count": 0,
+        "dag_config_overrides_count": 0,
+        "dag_edges_enabled_count": 0,
+        "dag_edges_total_count": 0,
+        "device_profiles_count": 0,
+        "reproduced_md_count": 0,
+        "telemetry_records_count": 0,
+    }
+    try:
+        with db.get_connection() as conn:
+            def _q1(sql: str, params: tuple = ()) -> Any:
+                try:
+                    row = conn.execute(sql, params).fetchone()
+                    return row[0] if row and row[0] is not None else 0
+                except Exception:
+                    return 0
+
+            out["projects_count"] = int(_q1("SELECT COUNT(*) FROM projects"))
+            out["sessions_count"] = int(_q1("SELECT COUNT(*) FROM sessions"))
+            out["device_profiles_count"] = int(_q1("SELECT COUNT(*) FROM device_profiles"))
+            out["telemetry_records_count"] = int(_q1("SELECT COUNT(*) FROM project_telemetry"))
+            out["dag_config_overrides_count"] = int(_q1("SELECT COUNT(*) FROM dag_config_values"))
+            out["dag_edges_total_count"] = int(_q1("SELECT COUNT(*) FROM dag_edges"))
+            out["dag_edges_enabled_count"] = int(_q1("SELECT COUNT(*) FROM dag_edges WHERE enabled = 1"))
+
+            if pid:
+                try:
+                    fr = conn.execute(
+                        "SELECT COUNT(*), SUM(CASE WHEN status NOT LIKE 'error%' THEN 1 ELSE 0 END), "
+                        "SUM(CASE WHEN status LIKE 'error%' THEN 1 ELSE 0 END), COALESCE(SUM(file_size), 0) "
+                        "FROM frames WHERE project_id = ?",
+                        (pid,),
+                    ).fetchone()
+                    if fr:
+                        out["frames_count"] = int(fr[0] or 0)
+                        out["frames_processed_count"] = int(fr[1] or 0)
+                        out["frames_error_count"] = int(fr[2] or 0)
+                        out["frames_bytes_total"] = int(fr[3] or 0)
+                except Exception:
+                    pass
+                try:
+                    dl = conn.execute(
+                        "SELECT COUNT(*), SUM(CASE WHEN is_verified = 1 THEN 1 ELSE 0 END), COALESCE(MAX(line_number), 0) "
+                        "FROM document_lines WHERE project_id = ?",
+                        (pid,),
+                    ).fetchone()
+                    if dl:
+                        out["document_lines_count"] = int(dl[0] or 0)
+                        out["verified_lines_count"] = int(dl[1] or 0)
+                        out["document_max_line"] = int(dl[2] or 0)
+                except Exception:
+                    pass
+                try:
+                    out["vfs_files_count"] = int(_q1("SELECT COUNT(*) FROM vfs_files WHERE project_id = ?", (pid,)))
+                except Exception:
+                    pass
+            else:
+                out["frames_count"] = int(_q1("SELECT COUNT(*) FROM frames"))
+                out["document_lines_count"] = int(_q1("SELECT COUNT(*) FROM document_lines"))
+                out["vfs_files_count"] = int(_q1("SELECT COUNT(*) FROM vfs_files"))
+    except Exception:
+        pass
+
+    # Enrich from active project codescan_index & analyzer/bundle map telemetry (in-memory, O(1))
+    try:
+        cs_list = (proj or {}).get("codescan_index") or []
+        if isinstance(cs_list, list) and cs_list:
+            out["files_total_count"] = len(cs_list)
+            out["files_matched_count"] = sum(
+                1 for e in cs_list if isinstance(e, dict) and str(e.get("verification_status") or "").lower() == "matched"
+            )
+        elif proj:
+            out["files_total_count"] = int(proj.get("files_in_part") or 0)
+    except Exception:
+        pass
+
+    try:
+        from services.session_db_manager import session_db_manager
+        with session_db_manager.session_connection(session_id) as sconn:
+            for key, tbl in (
+                ("bundle_maps_count", "bundle_maps"),
+                ("map_parts_count", "map_parts"),
+                ("map_files_count", "map_files"),
+                ("verification_runs_count", "file_verification_runs"),
+                ("reproduced_md_count", "session_reproduced_markdown"),
+            ):
+                try:
+                    row = sconn.execute(f"SELECT COUNT(*) AS c FROM {tbl}").fetchone()
+                    if row is not None:
+                        val = row["c"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+                        out[key] = int(val or 0)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    try:
+        ast_node = state.dag_state.get("nodes", {}).get("ast_compiler_validator", {}) or {}
+        if ast_node:
+            comp = ast_node.get("compilation_summary") or {}
+            if comp:
+                out["vfs_compilable_count"] = int(comp.get("compilable_files") or out["vfs_files_count"] or 0)
+                out["vfs_syntax_errors"] = int(comp.get("syntax_errors_count") or 0)
+            elif out["vfs_files_count"] > 0 and str(ast_node.get("status") or "").lower() == "done":
+                out["vfs_compilable_count"] = out["vfs_files_count"]
+    except Exception:
+        pass
+
+    return out
+
+
+@router.get("/api/dag/datastore-stats")
+async def get_dag_datastore_stats():
+    from services.session_manager import get_current_session_id, run_in_session_thread
+    def _sync():
+        proj = db.get_active_project()
+        return {"status": "success", "datastore_stats": _collect_live_datastore_stats(proj, get_current_session_id())}
+    return await run_in_session_thread(_sync)
+
+
 @router.get("/api/dag/status")
 async def get_dag_status():
     from services.session_manager import GROUP_ID_TO_CODE, get_current_session_id, run_in_session_thread, session_manager
@@ -108,10 +251,13 @@ async def get_dag_status():
         fresh_tel = state.get_fresh_telemetry()
         running_groups = sess.get_running_groups()
         running_codes = [GROUP_ID_TO_CODE[g] for g in running_groups if g in GROUP_ID_TO_CODE]
+        sid = get_current_session_id()
+        ds_stats = _collect_live_datastore_stats(proj, sid)
         return state.fast_json_dumps_safe({
             "status": "success",
-            "session_id": get_current_session_id(),
+            "session_id": sid,
             "dag": state.dag_state,
+            "datastore_stats": ds_stats,
             "target_total_lines": target_tot,
             "current_top_line": state.latest_telemetry.get("current_top_line", 0),
             "current_bottom_line": diag.get("frontier_line", state.latest_telemetry.get("current_bottom_line", 0)),

@@ -26,14 +26,14 @@ function startSession(): Promise<GeneralResponse<StartResponse>> {
 }
 
 function getSession(): Promise<GeneralResponse<SessionResponse>> {
-  return MockRepo.readResponse<GeneralResponse<SessionResponse>(
+  return MockRepo.readResponse<GeneralResponse<SessionResponse>>(
     RESPONSE_DIR,
     'session_successful.json',
   );
 }
 
 function getStatus(): Promise<GeneralResponse<VoiceStatusResponse>> {
-  return MockRepo.readResponse<GeneralResponse<VoicestatusResponse>(
+  return MockRepo.readResponse<GeneralResponse<VoicestatusResponse>>(
     RESPONSE_DIR,
     'status_successful.json',
   );

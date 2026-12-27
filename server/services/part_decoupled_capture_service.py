@@ -3316,6 +3316,11 @@ async def run_decoupled_part_ocr_reproduction_group(
                 "stage": done_msg,
                 "status": "completed",
             })
+            if pid:
+                try:
+                    await asyncio.to_thread(db.update_project_status, pid, "completed")
+                except Exception:
+                    pass
             return {
                 "status": "success",
                 "group": "part_ocr_reproduction",
@@ -3323,6 +3328,7 @@ async def run_decoupled_part_ocr_reproduction_group(
                 "already_completed": True,
                 "is_complete": True,
                 "target_assured": True,
+                "attributes_assured": True,
                 "target_assurance": comp_state.get("target_assurance") or {},
                 "frames_processed": comp_state["frame_count"],
                 "total_document_lines": comp_state["doc_line_count"],

@@ -2,17 +2,18 @@ import React from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Code2,
   FolderKanban,
   FolderOpen,
-  Lock,
   Maximize2,
   PanelLeft,
-  PanelRight,
+  ScanLine,
   Settings,
-  Smartphone,
+  SlidersHorizontal,
   Square,
 } from 'lucide-react';
-import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
 import { SessionManagerPopover } from '../session/SessionManagerPopover';
 import type { OcrAndCorrectionScores } from '../../types/dag';
@@ -20,20 +21,38 @@ import type { ProjectBundleGroup, ProjectData } from '../../types';
 
 export type WorkspaceMode = 'capture_dag' | 'ocr_inspector' | 'analyzer_sandbox';
 
+const WORKSPACE_META: Record<WorkspaceMode, { label: string; shortLabel: string; accent: string; icon: React.ReactNode }> = {
+  capture_dag: {
+    label: 'Capture & DAG Flow',
+    shortLabel: 'Capture',
+    accent: '#34d399',
+    icon: <Camera size={12} color="#34d399" />,
+  },
+  ocr_inspector: {
+    label: 'OCR Line Inspector',
+    shortLabel: 'OCR Inspector',
+    accent: '#38bdf8',
+    icon: <ScanLine size={12} color="#38bdf8" />,
+  },
+  analyzer_sandbox: {
+    label: 'Analyzer & Sandbox IDE',
+    shortLabel: 'Analyzer IDE',
+    accent: '#a78bfa',
+    icon: <Code2 size={12} color="#a78bfa" />,
+  },
+};
+
 export interface StudioNavbarProps {
   apiBase: string;
   projectImportInputRef: React.RefObject<HTMLInputElement | null>;
   onImportProjectFile: (file: File) => void;
-  deviceModel: 'pixel_10' | 'pixel_8';
-  devLines: number;
   isCurrentDeviceConnected: boolean;
-  disableDeviceFallback: boolean;
-  lockDeviceInput: boolean;
-  onToggleDeviceDrawer: () => void;
   workspaceMode: WorkspaceMode;
-  onSelectWorkspaceMode: (mode: WorkspaceMode) => void;
-  onClickOcrConnector: () => void;
-  onClickAnalyzerConnector: () => void;
+  activeProjectName?: string;
+  activePartLabel?: string;
+  verifiedFilesCount?: number;
+  totalFilesCount?: number;
+  onOpenLowerViewsFlyout?: () => void;
   isCaptureLoopRunning: boolean;
   isAnyPipelineRunning?: boolean;
   isScanHaltedOrPaused?: boolean;
@@ -56,25 +75,19 @@ export interface StudioNavbarProps {
   onOpenSettings: () => void;
   isProjectsOpen?: boolean;
   onToggleProjects?: () => void;
-  isSideSheetOpen?: boolean;
-  sideSheetLabel?: string;
-  onToggleSideSheet?: () => void;
 }
 
 export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   apiBase,
   projectImportInputRef,
   onImportProjectFile,
-  deviceModel,
-  devLines,
   isCurrentDeviceConnected,
-  disableDeviceFallback,
-  lockDeviceInput,
-  onToggleDeviceDrawer,
   workspaceMode,
-  onSelectWorkspaceMode,
-  onClickOcrConnector,
-  onClickAnalyzerConnector,
+  activeProjectName,
+  activePartLabel,
+  verifiedFilesCount = 0,
+  totalFilesCount = 0,
+  onOpenLowerViewsFlyout,
   isCaptureLoopRunning,
   isAnyPipelineRunning = false,
   isScanHaltedOrPaused = false,
@@ -97,10 +110,11 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onOpenSettings,
   isProjectsOpen = false,
   onToggleProjects,
-  isSideSheetOpen = false,
-  sideSheetLabel,
-  onToggleSideSheet,
-}) => (
+}) => {
+  const wsMeta = WORKSPACE_META[workspaceMode];
+  const allFilesVerified = totalFilesCount > 0 && verifiedFilesCount >= totalFilesCount;
+
+  return (
   <header className="unified-top-navbar">
     <div className="navbar-left">
       <div className="brand-group" style={{ display: 'flex', alignItems: 'center', gap: '7px', marginRight: '4px' }}>
@@ -110,8 +124,8 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
             className={`navbar-pane-toggle-btn ${isProjectsOpen ? 'active' : ''}`}
             data-testid="navbar-toggle-projects-btn"
             onClick={onToggleProjects}
-            title={isProjectsOpen ? 'Switch Left Pane / Close Projects Explorer' : 'Open Projects & Bundles Explorer'}
-            aria-label="Toggle Projects Explorer"
+            title={isProjectsOpen ? 'Collapse Projects & Frames Explorer' : 'Open Consolidated Projects & Frames Explorer'}
+            aria-label="Toggle Projects & Frames Explorer"
           >
             <PanelLeft size={14} />
           </button>
@@ -132,34 +146,6 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
       />
 
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-        <button
-          type="button"
-          className="device-target-pill"
-          onClick={onToggleDeviceDrawer}
-          title={`Toggle Device & ADB Hardware Drawer • ${disableDeviceFallback ? 'Dedicated Mode (Auto-Fallback Disabled)' : 'Auto-Fallback Enabled'}`}
-        >
-          <span
-            style={{
-              width: '7px',
-              height: '7px',
-              borderRadius: '50%',
-              background: isCurrentDeviceConnected ? 'var(--color-primary)' : 'var(--color-danger)',
-            }}
-          />
-          <Smartphone size={12} color={isCurrentDeviceConnected ? 'var(--color-primary)' : 'var(--color-danger)'} />
-          <span>{deviceModel === 'pixel_8' ? 'Pixel 8' : 'Pixel 10'}</span>
-          <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>({devLines}L)</span>
-          {disableDeviceFallback && (
-            <span
-              className="ui-pill ui-pill-primary"
-              style={{ fontSize: '8.5px', padding: '0 4px' }}
-              title="Dedicated Device Mode: Auto-fallback to other devices is disabled"
-            >
-              DEDICATED
-            </span>
-          )}
-          <Lock size={11} color={lockDeviceInput || disableDeviceFallback ? 'var(--color-warning)' : 'var(--text-muted)'} />
-        </button>
         <SessionManagerPopover
           apiBase={apiBase}
           onSessionSwitched={onSessionSwitched}
@@ -168,58 +154,59 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
       </div>
     </div>
 
-    <div className="navbar-center" role="tablist" aria-label="Workspace Modes">
+    {/* Redesigned Top Mid-Section: Clean Active Project & Live Workspace Status Strip
+        (Main navigation buttons moved to the permanent Right Workspace Sidebar) */}
+    <div className="navbar-center navbar-center-status-strip" data-testid="navbar-center-status-strip">
+      {activeProjectName ? (
+        <button
+          type="button"
+          className="navbar-active-proj-pill"
+          data-testid="navbar-active-project-pill"
+          onClick={onToggleProjects}
+          title={`Active project: ${activeProjectName}${activePartLabel ? ` (${activePartLabel})` : ''} — Click to toggle Projects & Frames sidebar`}
+        >
+          <FolderOpen size={12} color="#a78bfa" />
+          <span className="navbar-active-proj-name">{activeProjectName}</span>
+          {activePartLabel && <span className="navbar-active-part-tag">{activePartLabel}</span>}
+        </button>
+      ) : (
+        <span className="navbar-idle-hint">Ready · Click New or select a project</span>
+      )}
+
+      <span className="navbar-status-sep" />
+
       <button
         type="button"
-        role="tab"
-        aria-selected={workspaceMode === 'capture_dag'}
-        className={`workspace-mode-pill ${workspaceMode === 'capture_dag' ? 'active' : ''}`}
-        onClick={() => onSelectWorkspaceMode('capture_dag')}
+        className="navbar-mode-indicator"
+        data-testid="navbar-active-workspace-pill"
+        style={{ ['--ws-accent' as any]: wsMeta.accent }}
+        onClick={onOpenLowerViewsFlyout}
+        title={`Active workspace: ${wsMeta.label} — Switch workspaces on the Right Sidebar or click here for Sub-Views fly-out`}
       >
-        <span>1. Capture &amp; DAG Flow</span>
+        {wsMeta.icon}
+        <span>{wsMeta.label}</span>
+        <SlidersHorizontal size={10} style={{ opacity: 0.7 }} />
       </button>
-      <SurfaceFlowConnector
-        variant="navbar-surface"
-        fromLabel="Capture"
-        toLabel="OCR Inspector"
-        isConnected={true}
-        isActive={isCaptureLoopRunning || workspaceMode === 'ocr_inspector'}
-        accentColor="#34d399"
-        badgeText={framesCount > 0 ? `${framesCount}f` : undefined}
-        title="Correlated flow: Captured Source Frames -> OCR Line Inspector"
-        onClick={onClickOcrConnector}
-        testId="surface-connector-capture-to-ocr"
-      />
-      <button
-        type="button"
-        role="tab"
-        aria-selected={workspaceMode === 'ocr_inspector'}
-        className={`workspace-mode-pill ${workspaceMode === 'ocr_inspector' ? 'active' : ''}`}
-        onClick={() => onSelectWorkspaceMode('ocr_inspector')}
-      >
-        <span>2. OCR Line Inspector</span>
-      </button>
-      <SurfaceFlowConnector
-        variant="navbar-surface"
-        fromLabel="OCR Gutter"
-        toLabel="VFS & Diff"
-        isConnected={true}
-        isActive={workspaceMode === 'analyzer_sandbox' || Boolean(liveAnalyzerScores)}
-        accentColor="#60a5fa"
-        badgeText={liveAnalyzerScores ? `${Math.round(liveAnalyzerScores.correction_score_pct)}%` : undefined}
-        title="Correlated flow: OCR Line Inspector Gutter -> Pre-Compile VFS, Diff View & Dual Scores"
-        onClick={onClickAnalyzerConnector}
-        testId="surface-connector-ocr-to-analyzer"
-      />
-      <button
-        type="button"
-        role="tab"
-        aria-selected={workspaceMode === 'analyzer_sandbox'}
-        className={`workspace-mode-pill ${workspaceMode === 'analyzer_sandbox' ? 'active' : ''}`}
-        onClick={() => onSelectWorkspaceMode('analyzer_sandbox')}
-      >
-        <span>3. Analyzer &amp; Sandbox IDE</span>
-      </button>
+
+      {totalFilesCount > 0 && (
+        <span
+          className={`navbar-verify-badge ${allFilesVerified ? 'exact' : ''}`}
+          data-testid="navbar-verified-files-badge"
+          title={`${verifiedFilesCount} of ${totalFilesCount} file(s) verified against _map.md attributes${framesCount > 0 ? ` · ${framesCount} captured frame(s)` : ''}`}
+        >
+          {allFilesVerified && <CheckCircle2 size={11} />}
+          <span>{verifiedFilesCount}/{totalFilesCount} files</span>
+        </span>
+      )}
+
+      {liveAnalyzerScores && (
+        <span
+          className="navbar-score-chip"
+          title={`Analyzer correction accuracy: ${liveAnalyzerScores.correction_score_pct.toFixed(1)}%`}
+        >
+          {Math.round(liveAnalyzerScores.correction_score_pct)}% AST
+        </span>
+      )}
     </div>
 
     <div className="navbar-right">
@@ -318,33 +305,33 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
         )}
       </div>
 
-      {onToggleSideSheet && (
-        <button
-          type="button"
-          className={`navbar-sidesheet-btn ${isSideSheetOpen ? 'active' : ''}`}
-          data-testid="navbar-toggle-sidesheet-btn"
-          onClick={onToggleSideSheet}
-          title={isSideSheetOpen ? 'Close Contextual Side Sheet (Esc)' : 'Open Contextual Slide-Out Drawer (Device Studio, File Audit & Trace)'}
-        >
-          <PanelRight size={13} />
-          <span>{sideSheetLabel || 'Drawer'}</span>
-          {isSideSheetOpen && <span className="navbar-sidesheet-dot" />}
-        </button>
-      )}
-
       <button
         type="button"
         className="gear-btn"
+        data-testid="navbar-settings-btn"
         onClick={onOpenSettings}
-        title="Settings"
+        title="Studio Settings (Pixel View, ADB Hardware Studio, HID, Pipeline & PIN)"
         aria-label="Settings"
-        style={{ width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+        style={{ width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}
       >
         <Settings size={15} />
+        <span
+          style={{
+            position: 'absolute',
+            top: '4px',
+            right: '4px',
+            width: '6px',
+            height: '6px',
+            borderRadius: '50%',
+            background: isCurrentDeviceConnected ? 'var(--color-primary)' : 'var(--color-danger)',
+            border: '1px solid var(--bg-surface)',
+          }}
+        />
       </button>
     </div>
   </header>
-);
+  );
+};
 
 export interface BackendStatusBannersProps {
   backendConnected: boolean;
@@ -500,7 +487,7 @@ export const ProjectsCollapsedRail: React.FC<ProjectsCollapsedRailProps> = ({
       </div>
 
       <div className="rail-splayed-stats">
-        <span className="rail-vertical-label">PROJECTS ({projectsCount})</span>
+        <span className="rail-vertical-label">PROJECTS &amp; FRAMES ({projectsCount})</span>
         {activeGrp && (
           <span className="rail-vertical-stats">
             {expParts > 1 ? `${activeGrp.total_parts_count}/${expParts} PARTS` : `${activeGrp.total_parts_count} MD`}

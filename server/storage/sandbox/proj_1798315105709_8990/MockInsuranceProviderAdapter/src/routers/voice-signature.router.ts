@@ -3,7 +3,7 @@ import { Router } from 'express';
 import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import VoiceSignatureService from '#src/services/VoiceSignatureService.ts';
-import type { SessionResponse, StartResponse, VoicestatusResponse } from
+import type { SessionResponse, StartResponse, VoiceStatusResponse } from '#src/entities/VoiceSignature/types.ts';
 import type { GeneralResponse } from '#src/entities/common/index.ts';
 
 // ========================================================================= //

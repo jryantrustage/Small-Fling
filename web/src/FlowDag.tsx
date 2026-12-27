@@ -15,6 +15,7 @@ import { NODES_METADATA } from './types/dag';
 import { calculateNodeLiveStatus } from './utils/dagDiagnostics';
 import { UniversalNodeConfigModal } from './components/dag/UniversalNodeConfigModal';
 import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
+import { ComprehensiveDagCanvas } from './components/dag/ComprehensiveDagCanvas';
 
 export interface FlowDagProps {
   apiBase: string;
@@ -64,6 +65,9 @@ export interface FlowDagProps {
   onOpenAnalyzerSurface?: (viewMode?: 'bridge' | 'editor' | 'diff' | 'lineage') => void;
   onOpenOcrInspector?: () => void;
   onOpenBundleMap?: (bundleId: string, bundleName: string, mapFileName?: string) => void;
+  variant?: 'center_canvas' | 'ribbon';
+  onOpenLiveViewport?: () => void;
+  onOpenVerifiedLines?: () => void;
 }
 
 type PipelineGroupCode = 'G1' | 'G2' | 'G3' | 'G4' | 'G5' | 'R';
@@ -130,12 +134,17 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   onDagStatusChange,
   selectedNodeId,
   onSelectNodeId,
+  eventsLog = [],
   isMinimized = false,
   onToggleMinimize,
   desktopKeyboardProhibited = true,
   onToggleProhibitKeyboard,
   onOpenAnalyzerSurface,
+  onOpenOcrInspector,
   onOpenBundleMap,
+  variant = 'center_canvas',
+  onOpenLiveViewport,
+  onOpenVerifiedLines,
 }) => {
   const [dagStatus, setDagStatus] = useState<DagStatusData | null>(null);
   const [popoverNodeId, setPopoverNodeId] = useState<string | null>(null);
@@ -1238,10 +1247,54 @@ export const FlowDag: React.FC<FlowDagProps> = ({
 
   return (
     <div
-      className={`dag-pipeline-ribbon-wrapper ${isMinimized ? 'minimized' : ''}`}
+      className={
+        variant === 'center_canvas'
+          ? 'dag-center-canvas-shell'
+          : `dag-pipeline-ribbon-wrapper ${isMinimized ? 'minimized' : ''}`
+      }
       data-testid="interactive-dag-ribbon"
     >
-      {isMinimized ? (
+      {variant === 'center_canvas' ? (
+        <ComprehensiveDagCanvas
+          dagStatus={dagStatus}
+          activeProject={activeProject}
+          targetTotalLines={targetTotalLines}
+          frontierBottomLine={frontierBottomLine}
+          selectedNodeId={popoverNodeId || selectedNodeId}
+          runningNodeId={runningNodeId}
+          runningPhase={runningPhase}
+          stoppingPhase={stoppingPhase}
+          togglingEdgeKey={togglingEdgeKey}
+          groupFilter={groupFilter}
+          onChangeGroupFilter={setGroupFilter}
+          getStepStatus={getStepStatus}
+          isGroupRunning={isGroupRunning}
+          isEdgeConnected={isEdgeConnected}
+          onClickNode={(nid) => handleClickStep(nid)}
+          onRunGroup={(code) => { void handleRunPhase(code); }}
+          onStopGroup={(code) => { void handleStopPhase(code); }}
+          onOpenGroupConfig={(groupId, code, title) => setGroupConfigModal({ groupId, code, title })}
+          onToggleConnector={(from, to, nextEnabled) => { void handleToggleConnectorByPair(from, to, nextEnabled); }}
+          troubleshootSteps={troubleshootSteps}
+          teamsPinGuard={teamsPinGuard}
+          isTroubleshootLockout={isTroubleshootLockout}
+          phase3Scores={phase3Scores}
+          eventsLog={eventsLog}
+          onOpenLiveViewport={onOpenLiveViewport}
+          onOpenVerifiedLines={onOpenVerifiedLines}
+          onOpenOcrInspector={onOpenOcrInspector}
+          onOpenAnalyzerSurface={onOpenAnalyzerSurface}
+          onOpenBundleMap={
+            activeProject?.bundle_id && onOpenBundleMap
+              ? () =>
+                  onOpenBundleMap(
+                    activeProject.bundle_id!,
+                    activeProject.bundle_name || activeProject.name || activeProject.bundle_id!
+                  )
+              : undefined
+          }
+        />
+      ) : isMinimized ? (
         <div className="dag-ribbon-collapsed-bar">
           <div className="dag-ribbon-collapsed-left">
             <span
@@ -1443,7 +1496,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       )}
 
       {/* Phase 0 Completion Summary: Consolidated _map.md Capture, Stitched OCR & Hydrated Parts */}
-      {!isMinimized && isPhase0Completed && p0ChipsPanelOpen && (() => {
+      {variant !== 'center_canvas' && !isMinimized && isPhase0Completed && p0ChipsPanelOpen && (() => {
         const sumMapFileName = String(
           p0BundleMapSummary?.map_file_name ||
             partMetadataNodeState.map_file_name ||

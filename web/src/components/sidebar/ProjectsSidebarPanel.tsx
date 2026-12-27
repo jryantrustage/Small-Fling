@@ -20,6 +20,7 @@ import type {
   CodescanIndexEntry,
   CodescanIndexSummary,
   DirectoryStructureData,
+  FrameData,
   MultipartBundleState,
   P0PartVerificationData,
   ProjectBundleGroup,
@@ -27,6 +28,7 @@ import type {
 } from '../../types';
 import { PartCodescanFilesList } from './PartCodescanFilesList';
 import { ProjectHierarchyProgressPanel } from './ProjectHierarchyProgressPanel';
+import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { formatBytesCompact, formatSizeKb } from '../../utils/formatters';
 
 export interface SelectedBundleMapTarget {
@@ -89,6 +91,28 @@ interface ProjectsSidebarPanelProps {
   }) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
+  // Consolidated nested frames support (frames nested under each file + part-only frames under the part)
+  apiBase?: string;
+  activePartFrames?: FrameData[];
+  liveMapFrames?: FrameData[];
+  selectedFrameId?: string | null;
+  reprocessingFrameId?: string | null;
+  deletingFrameId?: string | null;
+  sequentialRescanStatus?: {
+    is_running: boolean;
+    current_index: number;
+    total_frames: number;
+    status_message?: string;
+  };
+  onSelectFrame?: (frame: FrameData) => void;
+  onDoubleClickFrame?: (frame: FrameData, e: React.MouseEvent) => void;
+  onOpenFrameTrace?: (fid: string, e: React.MouseEvent) => void;
+  onReprocessFrame?: (fid: string, e: React.MouseEvent) => void;
+  onDeleteFrame?: (fid: string, e: React.MouseEvent) => void;
+  onStartSequentialRescan?: () => void;
+  onCancelSequentialRescan?: () => void;
+  onOpenFramesReport?: () => void;
+  onReprocessAllFailed?: () => void;
   doesMultipartMatchBundleUI: (name?: string | null, bundleId?: string | null) => boolean;
   normalizeBundleStemUI: (raw?: string | null) => string;
   bundleStemsMatchUI: (a: string, b: string) => boolean;
@@ -151,36 +175,105 @@ interface SidebarMapFileCardProps {
   totalLines: number;
   mapSizeLabel: string;
   mapFramesCount?: number;
+  apiBase?: string;
+  mapFrames?: FrameData[];
+  selectedFrameId?: string | null;
+  onSelectFrame?: (frame: FrameData) => void;
   onSelect: (sel: SelectedBundleMapTarget) => void;
 }
 
 const SidebarMapFileCard: React.FC<SidebarMapFileCardProps> = ({
-  bundleId, bundleName, mapFileName, isSelected, totalFiles, totalLines, mapSizeLabel, mapFramesCount = 0, onSelect,
+  bundleId, bundleName, mapFileName, isSelected, totalFiles, totalLines, mapSizeLabel, mapFramesCount = 0,
+  apiBase, mapFrames = [], selectedFrameId, onSelectFrame, onSelect,
 }) => {
+  const [mapFramesOpen, setMapFramesOpen] = useState(false);
   const triggerSelect = () => onSelect({ bundleId, bundleName, mapFileName });
+  const effectiveMapFramesCount = Math.max(mapFramesCount, mapFrames.length);
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      className={`sidebar-map-file-card ${isSelected ? 'selected' : ''}`}
-      data-testid="bundle-map-card"
-      data-bundle-id={bundleId}
-      data-selected={isSelected ? 'true' : 'false'}
-      onClick={(e) => { e.stopPropagation(); triggerSelect(); }}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); triggerSelect(); } }}
-      title={`Inspect ${mapFileName}: View captured images, stitched OCR map, and recreated map.json`}
-    >
-      <div className="sidebar-map-card-top">
-        <Layers size={14} color="#eab308" style={{ flexShrink: 0 }} />
-        <span className="sidebar-map-badge">MAP</span>
-        <span className="sidebar-map-filename" title={mapFileName}>{mapFileName}</span>
-        {isSelected && <span className="sidebar-map-selected-dot" />}
+    <div className="sidebar-map-file-wrap">
+      <div
+        role="button"
+        tabIndex={0}
+        className={`sidebar-map-file-card ${isSelected ? 'selected' : ''}`}
+        data-testid="bundle-map-card"
+        data-bundle-id={bundleId}
+        data-selected={isSelected ? 'true' : 'false'}
+        onClick={(e) => { e.stopPropagation(); triggerSelect(); }}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); triggerSelect(); } }}
+        title={`Inspect ${mapFileName}: View captured images, stitched OCR map, and recreated map.json`}
+      >
+        <div className="sidebar-map-card-top">
+          <Layers size={14} color="#eab308" style={{ flexShrink: 0 }} />
+          <span className="sidebar-map-badge">MAP</span>
+          <span className="sidebar-map-filename" title={mapFileName}>{mapFileName}</span>
+          {mapFrames.length > 0 && (
+            <button
+              type="button"
+              className={`file-frames-nest-pill ${mapFramesOpen ? 'open' : ''}`}
+              data-testid="map-frames-toggle-btn"
+              onClick={(e) => { e.stopPropagation(); setMapFramesOpen((v) => !v); }}
+              title={`${mapFramesOpen ? 'Hide' : 'Show'} ${mapFrames.length} captured _map.md frame(s)`}
+            >
+              <Camera size={9} />
+              <span>{mapFrames.length}</span>
+            </button>
+          )}
+          {isSelected && <span className="sidebar-map-selected-dot" />}
+        </div>
+        <div className="sidebar-map-meta-pill" data-testid="bundle-map-meta-pill">
+          Files: {totalFiles.toLocaleString()}, Lines: {totalLines.toLocaleString()}
+          {mapSizeLabel ? `, Map: ${mapSizeLabel}` : ''}
+          {effectiveMapFramesCount > 0 ? ` • ${effectiveMapFramesCount}F` : ''}
+        </div>
       </div>
-      <div className="sidebar-map-meta-pill" data-testid="bundle-map-meta-pill">
-        Files: {totalFiles.toLocaleString()}, Lines: {totalLines.toLocaleString()}
-        {mapSizeLabel ? `, Map: ${mapSizeLabel}` : ''}
-        {mapFramesCount > 0 ? ` • ${mapFramesCount}F` : ''}
-      </div>
+      {mapFramesOpen && mapFrames.length > 0 && (
+        <div className="sidebar-nested-frames-list part-level" data-testid="map-nested-frames-list" onClick={(e) => e.stopPropagation()}>
+          {mapFrames.map((frame, idx) => {
+            const pageNum = frame.page_index || idx + 1;
+            const thumbSrc = frame.thumbnail_url
+              ? (frame.thumbnail_url.startsWith('http') ? frame.thumbnail_url : `${apiBase || ''}${frame.thumbnail_url}`)
+              : apiBase
+                ? buildFrameThumbnailUrl(apiBase, frame.frame_id)
+                : '';
+            const isFrameSelected = Boolean(selectedFrameId && selectedFrameId === frame.frame_id);
+            return (
+              <div
+                key={frame.frame_id}
+                role="button"
+                tabIndex={0}
+                className={`sidebar-nested-frame-item ${isFrameSelected ? 'active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onSelectFrame) onSelectFrame(frame);
+                  else triggerSelect();
+                }}
+                onDoubleClick={(e) => { e.stopPropagation(); triggerSelect(); }}
+                title={`Map Frame Pg ${pageNum} (Ln ${frame.top_line}→${frame.bottom_line}) • Double-click for Map Inspector`}
+              >
+                {thumbSrc && (
+                  <img
+                    src={thumbSrc}
+                    alt={`Map Pg ${pageNum}`}
+                    className="sidebar-nested-frame-thumb"
+                    loading="lazy"
+                  />
+                )}
+                <div className="sidebar-nested-frame-info">
+                  <div className="sidebar-nested-frame-top">
+                    <span className="sidebar-nested-frame-pg">Map Pg {pageNum}</span>
+                    <span className="sidebar-nested-frame-lines">
+                      {frame.top_line > 0 ? `L${frame.top_line}→${frame.bottom_line}` : 'Map'}
+                    </span>
+                  </div>
+                  <div className="sidebar-nested-frame-sub">
+                    <span className="sidebar-nested-frame-status ok">_map.md</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
@@ -259,6 +352,27 @@ interface BundlePartCardProps {
   onSelectedFileKeyChange: (k: string | null) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
+  // Nested Frames props
+  apiBase?: string;
+  partFrames?: FrameData[];
+  selectedFrameId?: string | null;
+  reprocessingFrameId?: string | null;
+  deletingFrameId?: string | null;
+  sequentialRescanStatus?: {
+    is_running: boolean;
+    current_index: number;
+    total_frames: number;
+    status_message?: string;
+  };
+  onSelectFrame?: (frame: FrameData) => void;
+  onDoubleClickFrame?: (frame: FrameData, e: React.MouseEvent) => void;
+  onOpenFrameTrace?: (fid: string, e: React.MouseEvent) => void;
+  onReprocessFrame?: (fid: string, e: React.MouseEvent) => void;
+  onDeleteFrame?: (fid: string, e: React.MouseEvent) => void;
+  onStartSequentialRescan?: () => void;
+  onCancelSequentialRescan?: () => void;
+  onOpenFramesReport?: () => void;
+  onReprocessAllFailed?: () => void;
 }
 
 const BundlePartCard: React.FC<BundlePartCardProps> = ({
@@ -269,6 +383,9 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
   entries, summary, isVerifying, isLoadingValidation, onVerifyNow, onToggleSkipFile,
   partHeader, directoryStructure, p0Verification, frameCount,
   selectedFileKey, onSelectedFileKeyChange, onSelectFile, onOpenFileInAnalyzer,
+  apiBase, partFrames, selectedFrameId, reprocessingFrameId, deletingFrameId, sequentialRescanStatus,
+  onSelectFrame, onDoubleClickFrame, onOpenFrameTrace, onReprocessFrame, onDeleteFrame,
+  onStartSequentialRescan, onCancelSequentialRescan, onOpenFramesReport, onReprocessAllFailed,
 }) => (
   <div
     className={`bundle-part-card ${isQueued ? 'queued-part' : ''} ${isActive ? 'active' : ''} ${isExpanded ? 'files-open' : ''}`}
@@ -354,6 +471,21 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
         onSelectedFileKeyChange={onSelectedFileKeyChange}
         onSelectFile={onSelectFile}
         onOpenFileInAnalyzer={onOpenFileInAnalyzer}
+        apiBase={apiBase}
+        partFrames={partFrames}
+        selectedFrameId={selectedFrameId}
+        reprocessingFrameId={reprocessingFrameId}
+        deletingFrameId={deletingFrameId}
+        sequentialRescanStatus={sequentialRescanStatus}
+        onSelectFrame={onSelectFrame}
+        onDoubleClickFrame={onDoubleClickFrame}
+        onOpenFrameTrace={onOpenFrameTrace}
+        onReprocessFrame={onReprocessFrame}
+        onDeleteFrame={onDeleteFrame}
+        onStartSequentialRescan={onStartSequentialRescan}
+        onCancelSequentialRescan={onCancelSequentialRescan}
+        onOpenFramesReport={onOpenFramesReport}
+        onReprocessAllFailed={onReprocessAllFailed}
       />
     )}
   </div>
@@ -369,6 +501,9 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   onToggleBundleExpanded, onTogglePartExpanded, onSelectBundleMap, onActivateBundlePart,
   onSwitchProject, onExportMarkdown, onExportBundleMarkdown, onExportProject, onExportBundle,
   onDeleteProject, onDeleteBundle, onDeleteAllSessionProjects, onVerifyPartCodescanIndex, onToggleSkipFile, onSelectFile, onOpenFileInAnalyzer,
+  apiBase, activePartFrames = [], liveMapFrames = [], selectedFrameId, reprocessingFrameId, deletingFrameId, sequentialRescanStatus,
+  onSelectFrame, onDoubleClickFrame, onOpenFrameTrace, onReprocessFrame, onDeleteFrame,
+  onStartSequentialRescan, onCancelSequentialRescan, onOpenFramesReport, onReprocessAllFailed,
   doesMultipartMatchBundleUI, normalizeBundleStemUI, bundleStemsMatchUI, stripTechStackSuffixUI,
 }) => {
   const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
@@ -417,47 +552,53 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
     <aside className="projects-slideout-sidebar" data-testid="projects-slideout-sidebar">
       <div className="projects-sidebar-header">
         <div className="sidebar-header-top-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-            <FolderKanban size={14} color="#a78bfa" />
-            <span className="sidebar-header-title">PROJECTS ({projectGroups.length})</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <button
-              type="button"
-              className="sidebar-pill-btn accent-emerald"
-              data-testid="sidebar-new-project-btn"
-              onClick={onOpenNewProject}
-              disabled={isAutoCreatingProject || isScanningFolderBundle}
-              title="Auto-detect bundle name, create project without prompting, and run full DAG pipeline (P0 → P1 → P2 → P3)"
-            >
-              <Plus size={11} /><span>{isAutoCreatingProject ? 'Starting...' : 'New'}</span>
-            </button>
-            <button
-              type="button"
-              className="sidebar-pill-btn accent-cyan"
-              data-testid="sidebar-import-project-btn"
-              onClick={onTriggerImport}
-              disabled={isImportingProject}
-              title="Import Project or Multi-Part Markdown Bundle (.zip)"
-            >
-              <Upload size={11} /><span>{isImportingProject ? '...' : 'Import'}</span>
-            </button>
-            {projectGroups.length > 0 && onDeleteAllSessionProjects && (
-              <button
-                type="button"
-                className="sidebar-pill-btn accent-danger"
-                data-testid="delete-all-session-projects-btn"
-                onClick={onDeleteAllSessionProjects}
-                disabled={isDeletingAllProjects}
-                title="Delete ALL projects and backend project database content for the active session"
-              >
-                <Trash2 size={11} /><span>{isDeletingAllProjects ? '...' : 'Clear All'}</span>
-              </button>
+          <div className="sidebar-header-title-wrap">
+            <FolderKanban size={13} color="#a78bfa" style={{ flexShrink: 0 }} />
+            <span className="sidebar-header-title">PROJECTS &amp; FRAMES ({projectGroups.length})</span>
+            {activePartFrames.length > 0 && (
+              <span className="sidebar-header-frames-badge" data-testid="sidebar-consolidated-frames-count" title={`${activePartFrames.length} captured frame(s) nested under files & part`}>
+                {activePartFrames.length}F
+              </span>
             )}
-            <button type="button" className="sidebar-icon-btn" data-testid="toggle-projects-sidebar-btn" onClick={onCollapseSidebar} title="Collapse Projects Left Sidebar">
-              <PanelLeftClose size={13} />
-            </button>
           </div>
+          <button type="button" className="sidebar-icon-btn" data-testid="toggle-projects-sidebar-btn" onClick={onCollapseSidebar} title="Collapse Projects & Frames Left Sidebar">
+            <PanelLeftClose size={13} />
+          </button>
+        </div>
+
+        <div className="sidebar-primary-actions-row">
+          <button
+            type="button"
+            className="sidebar-pill-btn accent-emerald flex-fill"
+            data-testid="sidebar-new-project-btn"
+            onClick={onOpenNewProject}
+            disabled={isAutoCreatingProject || isScanningFolderBundle}
+            title="Auto-detect bundle name, create project without prompting, and run full DAG pipeline (P0 → P1 → P2 → P3)"
+          >
+            <Plus size={11} /><span>{isAutoCreatingProject ? 'Starting...' : 'New'}</span>
+          </button>
+          <button
+            type="button"
+            className="sidebar-pill-btn accent-cyan flex-fill"
+            data-testid="sidebar-import-project-btn"
+            onClick={onTriggerImport}
+            disabled={isImportingProject}
+            title="Import Project or Multi-Part Markdown Bundle (.zip)"
+          >
+            <Upload size={11} /><span>{isImportingProject ? '...' : 'Import'}</span>
+          </button>
+          {projectGroups.length > 0 && onDeleteAllSessionProjects && (
+            <button
+              type="button"
+              className="sidebar-pill-btn accent-danger"
+              data-testid="delete-all-session-projects-btn"
+              onClick={onDeleteAllSessionProjects}
+              disabled={isDeletingAllProjects}
+              title="Delete ALL projects and backend project database content for the active session"
+            >
+              <Trash2 size={11} /><span>{isDeletingAllProjects ? '...' : 'Clear'}</span>
+            </button>
+          )}
         </div>
 
         <div className="sidebar-detect-toolbar">
@@ -469,7 +610,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             disabled={isScanningFolderBundle}
             title="Bundle & Map Detect (DAG 0): Capture and parse consolidated _map.md once to hydrate all parts and files"
           >
-            <Camera size={11} /><span>{isScanningFolderBundle ? 'Detecting _map.md...' : 'Bundle & Map Detect'}</span>
+            <Camera size={11} /><span>{isScanningFolderBundle ? 'Detecting...' : 'Detect Map'}</span>
           </button>
           <button
             type="button"
@@ -679,6 +820,10 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                         totalLines={totalProjLines}
                         mapSizeLabel={mapSizeLabel}
                         mapFramesCount={mapFramesCount}
+                        apiBase={apiBase}
+                        mapFrames={group.is_active ? liveMapFrames : []}
+                        selectedFrameId={selectedFrameId}
+                        onSelectFrame={onSelectFrame}
                         onSelect={onSelectBundleMap}
                       />
 
@@ -761,6 +906,21 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                 onSelectedFileKeyChange={setSelectedFileKey}
                                 onSelectFile={onSelectFile}
                                 onOpenFileInAnalyzer={onOpenFileInAnalyzer}
+                                apiBase={apiBase}
+                                partFrames={part.id === activeProject?.id ? activePartFrames : undefined}
+                                selectedFrameId={selectedFrameId}
+                                reprocessingFrameId={reprocessingFrameId}
+                                deletingFrameId={deletingFrameId}
+                                sequentialRescanStatus={part.id === activeProject?.id ? sequentialRescanStatus : undefined}
+                                onSelectFrame={onSelectFrame}
+                                onDoubleClickFrame={onDoubleClickFrame}
+                                onOpenFrameTrace={onOpenFrameTrace}
+                                onReprocessFrame={onReprocessFrame}
+                                onDeleteFrame={onDeleteFrame}
+                                onStartSequentialRescan={onStartSequentialRescan}
+                                onCancelSequentialRescan={onCancelSequentialRescan}
+                                onOpenFramesReport={onOpenFramesReport}
+                                onReprocessAllFailed={onReprocessAllFailed}
                               />
                             );
                           }
@@ -921,6 +1081,21 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                     onSelectedFileKeyChange={setSelectedFileKey}
                     onSelectFile={onSelectFile}
                     onOpenFileInAnalyzer={onOpenFileInAnalyzer}
+                    apiBase={apiBase}
+                    partFrames={p.id === activeProject?.id ? activePartFrames : undefined}
+                    selectedFrameId={selectedFrameId}
+                    reprocessingFrameId={reprocessingFrameId}
+                    deletingFrameId={deletingFrameId}
+                    sequentialRescanStatus={p.id === activeProject?.id ? sequentialRescanStatus : undefined}
+                    onSelectFrame={onSelectFrame}
+                    onDoubleClickFrame={onDoubleClickFrame}
+                    onOpenFrameTrace={onOpenFrameTrace}
+                    onReprocessFrame={onReprocessFrame}
+                    onDeleteFrame={onDeleteFrame}
+                    onStartSequentialRescan={onStartSequentialRescan}
+                    onCancelSequentialRescan={onCancelSequentialRescan}
+                    onOpenFramesReport={onOpenFramesReport}
+                    onReprocessAllFailed={onReprocessAllFailed}
                   />
                 )}
               </div>

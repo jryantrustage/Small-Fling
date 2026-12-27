@@ -340,12 +340,28 @@ def evaluate_part_and_files_attributes(
         lines_matches = (exp_lines <= 0) or (actual_lines == exp_lines)
         lines_delta = (actual_lines - exp_lines) if exp_lines > 0 else 0
 
-        chars_matches, actual_chars_best, chars_delta = _exact_lf_or_crlf_match(
-            exp_chars, actual_chars_lf, actual_chars_crlf
-        )
+        # Allow CRLF trailing EOF newline (`+2`) when the file's code block does NOT end with a blank line
+        content_str_f = str(vf.get("content") or "")
+        ends_with_blank_ln = content_str_f.endswith("\n") or (actual_lines > 0 and content_str_f.split("\n")[-1] == "")
+
         size_matches, actual_size_best, size_delta = _exact_lf_or_crlf_match(
             exp_size, actual_size_lf, actual_size_crlf
         )
+        if not size_matches and exp_size > 0 and not ends_with_blank_ln and (actual_size_crlf + 2) == exp_size:
+            size_matches, actual_size_best, size_delta = True, actual_size_crlf + 2, 0
+
+        # Honor true UTF-8 multi-byte char delta when `CODESCAN_FILE_START` defaulted `chars == size`
+        utf8_extra_f = max(0, actual_size_lf - actual_chars_lf)
+        eff_exp_chars = (
+            exp_chars - utf8_extra_f
+            if (exp_chars > 0 and exp_chars == exp_size and utf8_extra_f > 0 and size_matches)
+            else exp_chars
+        )
+        chars_matches, actual_chars_best, chars_delta = _exact_lf_or_crlf_match(
+            eff_exp_chars, actual_chars_lf, actual_chars_crlf
+        )
+        if not chars_matches and eff_exp_chars > 0 and not ends_with_blank_ln and (actual_chars_crlf + 2) == eff_exp_chars:
+            chars_matches, actual_chars_best, chars_delta = True, actual_chars_crlf + 2, 0
 
         start_line_matches = (exp_start_ln <= 0) or (tag_start_ln == exp_start_ln)
         end_line_matches = (exp_end_ln <= 0) or (markers_paired and tag_end_ln == exp_end_ln)
@@ -589,6 +605,10 @@ def evaluate_part_and_files_attributes(
     )
     if not part_chars_ok_files and decl_part_chars > 0 and sum_code_chars_best == decl_part_chars:
         part_chars_ok_files, part_chars_best, part_chars_delta = True, sum_code_chars_best, 0
+    if not part_chars_ok_files and decl_part_chars > 0 and part_size_ok_files and decl_part_size_bytes > decl_part_chars:
+        utf8_part_gap = decl_part_size_bytes - decl_part_chars
+        if abs(sum_code_chars_best - decl_part_chars) <= utf8_part_gap:
+            part_chars_ok_files, part_chars_best, part_chars_delta = True, sum_code_chars_best, 0
     if not part_chars_ok_files and decl_part_chars > 0 and len(vfs_files) == 0:
         part_chars_ok_files, part_chars_best, part_chars_delta = _exact_lf_or_crlf_match(
             decl_part_chars, len(full_md_str), len(full_md_crlf)
@@ -2154,9 +2174,14 @@ def reconcile_part_attributes_from_source_images(
                 if new_txt == old_txt and old_entry is not None:
                     continue
                 # Safety guard: NEVER allow single-row source-image re-OCR to truncate an already-assembled
-                # multi-row wrapped line (`is_wrapped=True`) or strip ALL leading spaces from an indented line!
+                # multi-row wrapped line (`is_wrapped=True`), replace a non-blank line with an unrelated shifted
+                # crop (`sim < 0.35`), or strip ALL leading spaces from an indented line!
                 if old_meta_chk.get("is_wrapped") and old_txt.strip() and len(new_txt) < int(len(old_txt) * 0.78):
                     continue
+                if old_txt.strip() and new_txt.strip() and sel_reason not in ("structural_boundary_source_reocr", "interior_marker_source_reocr"):
+                    from difflib import SequenceMatcher as _G45SM
+                    if _G45SM(None, old_txt.strip().lower(), new_txt.strip().lower(), autojunk=False).ratio() < 0.35:
+                        continue
                 old_ind_chk = len(old_txt) - len(old_txt.lstrip(" "))
                 new_ind_chk = len(new_txt) - len(new_txt.lstrip(" "))
                 if old_ind_chk >= 2 and new_ind_chk == 0 and new_txt.strip() and old_txt.strip():

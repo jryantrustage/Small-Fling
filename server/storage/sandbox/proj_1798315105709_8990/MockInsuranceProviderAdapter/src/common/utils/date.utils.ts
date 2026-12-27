@@ -1,11 +1,11 @@
-import { z} from 'zod';
+import { z } from 'zod';
 
 // ========================================================================= //
 //                                   TYPES                                   //
 // ========================================================================= //
 
 export type ISOString =
-  `${number}-${number}-${number}T${number}:${number} :${number}${string}`;
+  `${number}-${number}-${number}T${number}:${number}:${number}${string}`;
 
 export interface PaymentDateOption {
   date: string;
@@ -42,14 +42,14 @@ export const generatePaymentDateOptions = (
   const options: PaymentDateOption[] = [];
   const today = new Date();
 
-  for (let i = o; i< count; i++) {
+  for (let i = 0; i < count; i++) {
     const optionDate = new Date(today);
     optionDate.setDate(optionDate.getDate() + i);
 
     const year = optionDate.getFullYear();
     const month = String(optionDate.getMonth() + 1).padStart(2, '0');
     const day = String(optionDate.getDate()).padstart(2, '0');
-    const datestring = `${year}-${month}-${day}}`;
+    const datestring = `${year}-${month}-${day}`;
 
     options.push({
       date: dateString,

@@ -27,7 +27,7 @@ const Paths = {
       PATH: ORGANIZATION_BASE,
       Get: {
         ...ep(ORGANIZATION_BASE, '/:contractNumber', 'GET'),
-format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(contractNumber)}`
+      format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(contractNumber)}`
       },
   },
   Life: {
@@ -45,7 +45,7 @@ format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(cont
     PostStartEApp: ep(LIFE, '/start-eapp', 'POST'),
     GetHealthQuestionsRaw: {
       ...ep(LIFE, "/health-questions-raw", 'GET'),
-format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}${additionalCoverage ? `&additionalCoverage=${pp(additionalCoverage)}` : ''}`,
+      format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}${additionalCoverage ? `&additionalCoverage=${pp(additionalCoverage)}` : ''}`,
     },
     PostSubmitApplication: {
       ...ep(LIFE, '/submit-application/:appId', 'POST'),
@@ -94,7 +94,7 @@ format: (productCode: string, state: string, additionalCoverage?: boolean) => `$
     Session: {
       ...ep(BASE, `${VOICE_SIGNATURE_BASE}/:sessionId`, 'GET'),
       format: (sessionId: string | number) =>
-'$ {VOICE_SIGNATURE) /$ (pp(sessionId)',
+        `${VOICE_SIGNATURE}/${pp(sessionId)}`,
     },
     Status: ep(BASE, '/voice-status/', 'GET'),
   },
@@ -103,5 +103,5 @@ format: (productCode: string, state: string, additionalCoverage?: boolean) => `$
 // ========================================================================= //
 //                                  EXPORT                                   //
 // ========================================================================= //
-
+  
 export default Paths;

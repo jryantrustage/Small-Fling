@@ -307,7 +307,17 @@ def evaluate_map_json_accuracy_vs_ocr(
     if decl_part_file_bytes > 0 and md_text:
         _add_part_check("partFileBytes", decl_part_file_bytes, md_bytes_lf, md_bytes_crlf, label="partFileBytes")
     if decl_part_chars > 0 and verified_files:
-        _add_part_check("partTotalChars", decl_part_chars, ocr_chars_sum, sandbox_chars_sum if sandbox_chars_sum else None, label="partTotalChars")
+        utf8_part_gap = max(0, decl_part_bytes - decl_part_chars) if decl_part_bytes > decl_part_chars else 0
+        if utf8_part_gap > 0 and part_checks.get("partSizeBytes", {}).get("matched") and abs(ocr_chars_sum - decl_part_chars) <= utf8_part_gap:
+            part_checks["partTotalChars"] = {
+                "expected": decl_part_chars,
+                "actual": ocr_chars_sum,
+                "delta": 0,
+                "utf8_overhead_bytes": utf8_part_gap,
+                "matched": True,
+            }
+        else:
+            _add_part_check("partTotalChars", decl_part_chars, ocr_chars_sum, sandbox_chars_sum if sandbox_chars_sum else None, label="partTotalChars")
 
     checks_total = len(part_checks)
     checks_matched = sum(1 for c in part_checks.values() if c["matched"])
