@@ -481,6 +481,36 @@ class AstCompilerValidatorNode(BaseDagNode):
                         })
 
         if auto_healed_lines_count > 0:
+            # Propagate AST-healed lines back to `state.document_lines`, SQLite `document_lines`,
+            # and SQLite `vfs_files` so OCR Line Inspector, Reproduced Markdown, and Sandbox IDE stay 100% synced!
+            import db as _db_ast
+            for h_det in healed_lines_details:
+                g_ln = int(h_det.get("global_md_line") or 0)
+                h_txt = str(h_det.get("healed_text") or "")
+                h_pid = str(h_det.get("part_project_id") or project_id or "")
+                h_fid = str(h_det.get("frame_id") or "")
+                if g_ln > 0:
+                    existing_dl = state.document_lines.get(g_ln)
+                    if existing_dl is not None and hasattr(existing_dl, "meta"):
+                        m_copy = dict(existing_dl.meta)
+                        m_copy["ast_healed"] = True
+                        m_copy["status"] = "verified"
+                        state.document_lines[g_ln] = state.MasterLine(h_txt, **m_copy)
+                    elif g_ln in state.document_lines or not h_pid or h_pid == project_id:
+                        state.document_lines[g_ln] = state.MasterLine(
+                            h_txt, line_number=g_ln, gutter_number=g_ln, frame_id=h_fid, status="verified", ast_healed=True
+                        )
+                    if h_pid:
+                        try:
+                            await asyncio.to_thread(_db_ast.save_document_line, h_pid, g_ln, h_txt, True, frame_id=h_fid)
+                        except Exception:
+                            pass
+            if project_id:
+                try:
+                    await asyncio.to_thread(_db_ast.save_vfs_files, project_id, vfs_files)
+                except Exception:
+                    pass
+
             final_res = await asyncio.to_thread(
                 _ts_worker_client.validate_files_sync,
                 vfs_files,

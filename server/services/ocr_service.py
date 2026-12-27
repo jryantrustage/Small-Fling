@@ -1472,8 +1472,9 @@ async def _sequential_rescan_all_frames_task_impl(
             if ipath and ipath.exists():
                 resolved_frames.append((idx, finfo, str(fid), ipath))
 
-        # Bounded concurrency pool (Semaphore(2)) prevents ONNX 4-thread CPU oversubscription while keeping HTTP polling snappy
-        scan_sem = asyncio.Semaphore(2)
+        # Serialize RapidOCR ONNX calls (Semaphore(1)) so ONNX/OpenMP multi-threaded inference
+        # NEVER thrashes across concurrent threads on the same global InferenceSession (~8x faster!)
+        scan_sem = asyncio.Semaphore(1)
         batch_size = 6
         last_ws_broadcast_mono = 0.0
         ocr_scanned_counter = 0
@@ -1683,6 +1684,12 @@ async def _sequential_rescan_all_frames_task_impl(
                         "page_index": finfo.get("page_index"),
                         "updated_at": now_iso
                     })
+                    if l_item.get("y_top") is not None:
+                        meta["y_top"] = int(l_item.get("y_top") or 0)
+                    if l_item.get("y_bottom") is not None:
+                        meta["y_bottom"] = int(l_item.get("y_bottom") or 0)
+                    if l_item.get("est_monospace_chars") is not None:
+                        meta["est_monospace_chars"] = float(l_item.get("est_monospace_chars"))
                     if l_item.get("confidence") is not None:
                         meta["confidence"] = 1.0 if blank_locked else l_item.get("confidence")
                     if l_item.get("is_wrapped") is not None:

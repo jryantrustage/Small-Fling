@@ -240,18 +240,20 @@ def test_filetype_specialist_agents_json_ts_yaml_ps1():
     assert '"name": "Debug"' in json_ocr["code_body"]
 
     # 2. TypeScript specialist: fixes template literal backticks, JSDoc backticks/braces, `return (`, union `I`
-    ts_mf = {"full_path": "Repo/src/helpers.ts", "file_type": ".ts", "expected_lines": 7, "expected_bytes": 200}
+    ts_mf = {"full_path": "Repo/src/helpers.ts", "file_type": ".ts", "expected_lines": 10, "expected_bytes": 200}
     ts_ocr = {
         "code_body": "",
         "body_pairs": [
-            (10, "/** @param ↑string} x */"),
-            (11, " * 'ep` stands for endpoint"),
-            (12, "export function ep(x: string I number) ("),
-            (13, "  const t = '${x}/api';"),
-            (14, "  return ("),
-            (15, "    URL: t,"),
-            (16, "  };"),
-            (17, "}"),
+            (10, "/**"),
+            (11, " * @param ↑string} x"),
+            (12, " * 'ep` stands for endpoint"),
+            (13, " */"),
+            (14, "export function ep(x: string I number) ("),
+            (15, "  const t = '${x}/api';"),
+            (16, "  return ("),
+            (17, "    URL: t,"),
+            (18, "  };"),
+            (19, "}"),
         ],
     }
     res_ts = _run_filetype_specialist_agent_sync("", ts_mf, ts_ocr)

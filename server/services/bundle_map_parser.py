@@ -1810,17 +1810,43 @@ def _load_matching_snapshot_json(
     if not maps_dir.exists():
         return None, ""
 
+    def _snap_quality_key(data: Dict[str, Any], is_exact: bool) -> Tuple[int, int, int, int, int]:
+        parts_list = data.get("parts") or []
+        audit_obj = data.get("audit") if isinstance(data.get("audit"), dict) else {}
+        audit_passed = 1 if audit_obj.get("passed") else 0
+        tot_files = int((data.get("totals") or {}).get("total_project_files") or 0)
+        return (
+            1 if (len(parts_list) > 0 or tot_files > 0) else 0,
+            audit_passed,
+            tot_files,
+            len(parts_list),
+            1 if is_exact else 0,
+        )
+
+    best_data: Optional[Dict[str, Any]] = None
+    best_path = ""
+    best_rank: Tuple[int, int, int, int, int] = (-1, -1, -1, -1, -1)
+
     safe_bid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(bundle_id or "")).strip("_")
+    exact_path: Optional[Path] = None
     if safe_bid:
         exact = maps_dir / f"{safe_bid}_map.json"
         if exact.exists() and exact.is_file():
+            exact_path = exact
             try:
-                return json.loads(exact.read_text(encoding="utf-8")), str(exact)
+                exact_data = json.loads(exact.read_text(encoding="utf-8"))
+                if isinstance(exact_data, dict):
+                    rk = _snap_quality_key(exact_data, True)
+                    if rk[0] == 1 and rk[1] == 1:
+                        return exact_data, str(exact)
+                    best_data, best_path, best_rank = exact_data, str(exact), rk
             except Exception:
                 pass
 
     candidates = [s for s in (bundle_id, bundle_name, map_file_name) if str(s or "").strip()]
     for fp in sorted(maps_dir.glob("*_map.json")):
+        if exact_path is not None and fp == exact_path:
+            continue
         try:
             data = json.loads(fp.read_text(encoding="utf-8"))
         except Exception:
@@ -1834,7 +1860,11 @@ def _load_matching_snapshot_json(
             fp.stem,
         ]
         if any(_slugs_match(c, st) for c in candidates for st in snap_tokens if st):
-            return data, str(fp)
+            rk = _snap_quality_key(data, False)
+            if rk > best_rank:
+                best_data, best_path, best_rank = data, str(fp), rk
+    if best_data is not None:
+        return best_data, best_path
     return None, ""
 
 

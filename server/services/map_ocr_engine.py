@@ -548,16 +548,16 @@ def _erase_blinking_caret_inplace(body_bgr: np.ndarray, bg_bgr: np.ndarray, scal
     if body_bgr is None or body_bgr.size == 0:
         return 0
     bh, bw = body_bgr.shape[:2]
-    min_h = max(16, int(round(20 * scale_y)))
+    min_h = max(16, int(round(19 * scale_y)))
     sat = body_bgr.max(axis=2).astype(np.int16) - body_bgr.min(axis=2).astype(np.int16)
     lum = body_bgr.mean(axis=2)
-    caret_mask = (sat <= 3) & (lum >= 140)
+    caret_mask = (sat <= 6) & (lum >= 120)
     col_counts = caret_mask.sum(axis=0)
     cand_cols = np.where(col_counts >= min_h)[0]
     if len(cand_cols) == 0:
         return 0
 
-    # Group contiguous candidate columns (caret is strictly 1-2px wide)
+    # Group contiguous candidate columns (caret is strictly 1-3px wide including 1px AA)
     groups: List[Tuple[int, int]] = []
     g0 = int(cand_cols[0])
     prev = g0
@@ -573,9 +573,9 @@ def _erase_blinking_caret_inplace(body_bgr: np.ndarray, bg_bgr: np.ndarray, scal
     erased = 0
     bg_u8 = np.clip(np.round(bg_bgr), 0, 255).astype(np.uint8)
     for c1, c2 in groups:
-        if (c2 - c1 + 1) > 2:
+        if (c2 - c1 + 1) > 3:
             continue
-        # Verify at least one column in this 1-2px group has a single contiguous vertical run >= min_h
+        # Verify at least one column in this 1-3px group has a single contiguous vertical run >= min_h
         col_mask = caret_mask[:, c1 : c2 + 1].any(axis=1)
         ys = np.where(col_mask)[0]
         if len(ys) < min_h:
@@ -595,9 +595,16 @@ def _erase_blinking_caret_inplace(body_bgr: np.ndarray, bg_bgr: np.ndarray, scal
         if (run_e - run_s) > (best_e - best_s):
             best_s, best_e = run_s, run_e
         if (best_e - best_s + 1) >= min_h:
-            # Verify uniform flat intensity along the vertical bar (caret std < 4.5)
-            bar_lums = lum[best_s : best_e + 1, c1 : c2 + 1]
-            if float(np.std(bar_lums)) < 6.0:
+            # Verify the brightest core column has uniform flat intensity along the vertical bar
+            # AND is horizontally isolated from adjacent bright characters on at least one side
+            inner_s = best_s + 1 if (best_e - best_s) >= 4 else best_s
+            inner_e = best_e - 1 if (best_e - best_s) >= 4 else best_e
+            col_means = [float(lum[inner_s : inner_e + 1, cc].mean()) for cc in range(c1, c2 + 1)]
+            peak_c = c1 + int(np.argmax(col_means))
+            bar_lums = lum[inner_s : inner_e + 1, peak_c]
+            left_clear = (c1 == 0) or (float(lum[inner_s : inner_e + 1, max(0, c1 - 2) : c1].max()) < 90.0)
+            right_clear = (c2 + 1 >= bw) or (float(lum[inner_s : inner_e + 1, c2 + 1 : min(bw, c2 + 3)].max()) < 90.0)
+            if float(np.std(bar_lums)) < 14.0 and left_clear and right_clear:
                 body_bgr[best_s : best_e + 1, c1 : c2 + 1] = bg_u8
                 erased += 1
     return erased

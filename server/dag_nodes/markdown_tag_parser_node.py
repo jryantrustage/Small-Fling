@@ -2769,25 +2769,29 @@ def verify_codescan_file_markers_and_metrics(
             content_str = "\n".join(code_lines)
             content_crlf = "\r\n".join(code_lines)
 
-            actual_chars_lf = len(content_str)
-            actual_chars_crlf = len(content_crlf)
-            actual_chars = (
-                actual_chars_crlf
-                if (expected_chars > 0 and actual_chars_crlf == expected_chars and actual_chars_lf != expected_chars)
-                else actual_chars_lf
-            )
-            chars_delta = (actual_chars - expected_chars) if expected_chars > 0 else 0
-            chars_matches = bool(actual_chars == expected_chars) if expected_chars > 0 else True
+            from services.file_type_ocr_tuner import exact_lf_crlf_match as _exact_eol_match
 
             actual_size_lf = len(content_str.encode("utf-8"))
             actual_size_crlf = len(content_crlf.encode("utf-8"))
-            actual_size = (
-                actual_size_crlf
-                if (expected_size > 0 and actual_size_crlf == expected_size and actual_size_lf != expected_size)
-                else actual_size_lf
+            size_matches, actual_size, size_delta, _ = _exact_eol_match(
+                expected_size, actual_size_lf, actual_size_crlf
             )
-            size_delta = (actual_size - expected_size) if expected_size > 0 else 0
-            size_matches = bool(actual_size == expected_size) if expected_size > 0 else True
+
+            actual_chars_lf = len(content_str)
+            actual_chars_crlf = len(content_crlf)
+            utf8_extra = max(0, actual_size_lf - actual_chars_lf)
+            eff_expected_chars = expected_chars
+            if (
+                expected_chars > 0
+                and expected_size > 0
+                and expected_chars == expected_size
+                and utf8_extra > 0
+                and size_matches
+            ):
+                eff_expected_chars = max(0, expected_chars - utf8_extra)
+            chars_matches, actual_chars, chars_delta, _ = _exact_eol_match(
+                eff_expected_chars, actual_chars_lf, actual_chars_crlf
+            )
 
             markers_paired = bool(has_explicit_end_marker)
             all_metrics_match = bool(

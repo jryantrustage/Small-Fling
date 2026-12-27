@@ -99,6 +99,13 @@ export interface UseStudioWebSocketParams {
   setDevicePinInput: Dispatch<SetStateAction<string>>;
   setManualPinFeedback: Dispatch<SetStateAction<{ success: boolean; message: string; timestamp: number } | null>>;
   setLiveAnalyzerScores: Dispatch<SetStateAction<OcrAndCorrectionScores | null>>;
+  onAnalyzerWorkspaceReady?: (payload: {
+    projectId: string;
+    vfsFilesCount: number;
+    compilationSummary?: any;
+    scores?: OcrAndCorrectionScores | null;
+    attributeAuditSummary?: any;
+  }) => void;
   setBundleMapSummaries?: Dispatch<SetStateAction<Record<string, BundleMapSummary>>>;
   onMapFrameCaptured?: (payload: {
     bundleId: string;
@@ -745,6 +752,18 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             });
           } else if (msg.type === 'analyzer_workspace_ready') {
             if (msg.ocr_and_correction_scores) p.setLiveAnalyzerScores(msg.ocr_and_correction_scores);
+            p.onAnalyzerWorkspaceReady?.({
+              projectId: String(msg.project_id || ''),
+              vfsFilesCount: Number(msg.vfs_files_count || 0),
+              compilationSummary: msg.compilation_summary,
+              scores: msg.ocr_and_correction_scores || null,
+              attributeAuditSummary: msg.bundle_attribute_audit_summary,
+            });
+            p.fetchData();
+            try {
+              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
+              window.dispatchEvent(new CustomEvent('small-fling:analyzer-workspace-ready', { detail: msg }));
+            } catch {}
           } else if (msg.type === 'sessions_updated') {
             try {
               window.dispatchEvent(new CustomEvent('small-fling:sessions-updated', { detail: { sessions: msg.sessions } }));

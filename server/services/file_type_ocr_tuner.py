@@ -372,12 +372,31 @@ def validate_file_syntax_for_tuning(
         k_open, k_close = no_str.count("["), no_str.count("]")
         p_open, p_close = no_str.count("("), no_str.count(")")
         ok = (b_open == b_close) and (k_open == k_close) and (p_open == p_close)
-        if ok:
-            return True, "", None
-        err = f"unbalanced delimiters ({{={b_open}/{b_close}, [={k_open}/{k_close}, (={p_open}/{p_close})"
-        # Pinpoint first line where stack mismatch occurs
-        err_ln = _find_first_unbalanced_delimiter_line(code_body)
-        return False, err, err_ln
+        if not ok:
+            err = f"unbalanced delimiters ({{={b_open}/{b_close}, [={k_open}/{k_close}, (={p_open}/{p_close})"
+            err_ln = _find_first_unbalanced_delimiter_line(code_body)
+            return False, err, err_ln
+        # Run real TypeScript Compiler AST syntactic validation on `.ts`/`.tsx`/`.js`/`.jsx`
+        # so even same-byte syntax errors (`:` vs `;`, `I/` vs `//`, missing identifier) are caught!
+        norm_ext = (ext or ".ts").lower()
+        if sv == "ts_js_delimiters" and norm_ext in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+            try:
+                from services.analyzer_bridge import analyzer_bridge
+                ast_res = analyzer_bridge.validate_files_sync(
+                    [{"path": f"__tuner_check{norm_ext}", "normalized_path": f"__tuner_check{norm_ext}", "ext": norm_ext, "content": code_body}],
+                    syntactic_only=True,
+                    include_semantic_in_diagnostics=False,
+                )
+                diags = ast_res.get("diagnostics") or []
+                if diags:
+                    d0 = diags[0]
+                    d_ln = int(d0.get("file_line") or d0.get("line") or 0) or None
+                    d_code = str(d0.get("code") or "TS")
+                    d_msg = str(d0.get("message") or "syntax error")
+                    return False, f"L{d_ln or 1} [{d_code}]: {d_msg}"[:160], d_ln
+            except Exception:
+                pass
+        return True, "", None
 
     if sv == "ps1":
         no_str = re.sub(r"""(?:#[^\n]*|'(?:''|[^'\n])*'|"(?:`.|[^"\n])*")""", "", code_body)
@@ -486,14 +505,22 @@ def apply_filetype_tuning_rules(
             })
             lines_work[idx] = new_txt
 
-    # 1. `//` comment start OCR-corrupted as `I/` / `l/` / `1/` / `II ` (TS, JS, JSONC, CSS/SCSS)
+    # 1. `//` comment start OCR-corrupted as `I/` / `l/` / `1/` / `/I` / `/l` / `II ` / `Il ` (TS, JS, JSONC, CSS/SCSS)
+    #    Handles BOTH start-of-line comments AND inline comments after `;` or `,` (e.g. `id: string; 1/ @PK`)!
     if cfg.repair_slash_comments:
         for idx, txt in enumerate(lines_work):
-            m_cm = re.match(r"^(\s*)(?:[Il1]/|II\s)(\s*.*)$", txt)
+            cur_cm = txt
+            m_cm = re.match(r"^(\s*)(?:[Il1]/|/[Il1]|II\s|(?:Il|lI)\s(?=[A-Za-z]))(\s*.*)$", cur_cm)
             if m_cm:
                 rest_c = m_cm.group(2)
-                sep_c = " " if (txt.lstrip().startswith("II ") and not rest_c.startswith(" ")) else ""
-                _set(idx, f"{m_cm.group(1)}//{sep_c}{rest_c}", "SLASH_COMMENT_I_FIX")
+                lead_tok = cur_cm.lstrip()[:3]
+                needs_sp = (lead_tok.startswith(("II ", "Il ", "lI ")) or rest_c.startswith(" ")) and not rest_c.startswith(" ")
+                cur_cm = f"{m_cm.group(1)}//{' ' if needs_sp else ''}{rest_c}"
+            # Inline `//` comment after `;` or `,` corrupted as `I/` / `1/` / `l/` / `/I`
+            if not cur_cm.lstrip().startswith(("//", "*", "/*")):
+                cur_cm = re.sub(r"([;,]\s+)(?:[Il1]/|/[Il1])(\s+\S)", r"\1//\2", cur_cm)
+            if cur_cm != txt:
+                _set(idx, cur_cm, "SLASH_COMMENT_I_FIX")
 
     # 2. Structured JSON / JSONC repairs
     if cfg.repair_json_values:
@@ -615,10 +642,52 @@ def apply_filetype_tuning_rules(
             cur = txt
             nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
 
-            # Remove stray `\\**` row-bleed ghost line immediately before a `/**` JSDoc opener
-            if cur.strip() == r"\**" and nxt.startswith("/**"):
+            # Remove stray `\\**` or `**` row-bleed ghost line immediately before a `/**` JSDoc opener
+            if cur.strip() in (r"\**", "**") and nxt.startswith("/**"):
                 _set(idx, "", "TS_JSDOC_ROW_BLEED_BLANK")
                 continue
+
+            # Repair missing `/` on JSDoc opener `**` immediately followed by `* ...` (not `/**`)
+            if re.match(r"^(\s*)\*\*\s*$", cur) and nxt.startswith("*") and not nxt.startswith("/**"):
+                _set(idx, re.sub(r"\*\*\s*$", "/**", cur), "TS_JSDOC_MISSING_OPEN_SLASH")
+                continue
+
+            # Repair col-0 blinking cursor caret artifact `I propName: type;` -> `  propName: type;`
+            if re.match(r"^I\s+[a-z_$][A-Za-z0-9_$]*\??\s*:", cur):
+                cur2 = "  " + cur[2:]
+                _set(idx, cur2, "TS_COL0_CARET_I_STRIP")
+                cur = cur2
+
+            # Repair missing single-letter constant name in `const  ={` / `const = {` by inspecting
+            # `<IDENT>.<KEY>` usages in the same file for keys declared inside the `{ ... }` block!
+            if re.match(r"^(\s*(?:export\s+)?(?:const|let|var))\s*=\s*\{\s*$", cur):
+                # Collect property keys from subsequent lines until `}`
+                obj_keys: List[str] = []
+                end_obj_idx = idx
+                for k_scan in range(idx + 1, min(len(lines_work), idx + 35)):
+                    sk = lines_work[k_scan].strip()
+                    end_obj_idx = k_scan
+                    if sk.startswith("}"):
+                        break
+                    mk = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*:", sk)
+                    if mk:
+                        obj_keys.append(mk.group(1))
+                inferred_ident = ""
+                if obj_keys:
+                    cand_counts: Dict[str, int] = {}
+                    for k_u in range(end_obj_idx + 1, len(lines_work)):
+                        for ok_name in obj_keys:
+                            for m_u in re.finditer(rf"(?<![.\w$])([A-Za-z_$][A-Za-z0-9_$]*)\.{re.escape(ok_name)}\b", lines_work[k_u]):
+                                id_u = m_u.group(1)
+                                if id_u not in ("Paths", "this", "req", "res"):
+                                    cand_counts[id_u] = cand_counts.get(id_u, 0) + 1
+                    if cand_counts:
+                        inferred_ident = max(cand_counts.items(), key=lambda kv: kv[1])[0]
+                if inferred_ident:
+                    m_decl = re.match(r"^(\s*(?:export\s+)?(?:const|let|var))", cur)
+                    if m_decl:
+                        _set(idx, f"{m_decl.group(1)} {inferred_ident} = {{", "TS_MISSING_CONST_IDENT")
+                        cur = lines_work[idx]
 
             # JSDoc `@param ↑type}` / `@param (type)` -> `@param {type}`
             cur2 = re.sub(r"@(param|returns?|type|typedef)\s+[↑←(]([A-Za-z0-9_<>\[\]|.? ]+)[})]", r"@\1 {\2}", cur)
@@ -668,9 +737,12 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=\.|;|:|\s*$)", r"\1)", cur)
             # Also `Number(process.env.PORT},` -> `Number(process.env.PORT),`
             cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=[,.;:\s)])", r"\1)", cur2)
-            # Single missing `)` at end of nested call `app.use(helmet();` -> `app.use(helmet());`
-            if cur2.rstrip().endswith("();") and cur2.count("(") == cur2.count(")") + 1:
-                cur2 = re.sub(r"\(\);(\s*)$", r"());\1", cur2)
+            # Single missing `)` at end of nested call `app.use(helmet();` -> `app.use(helmet());` or `app.use(fn({ ... });` -> `app.use(fn({ ... }));`
+            if cur2.count("(") == cur2.count(")") + 1:
+                if cur2.rstrip().endswith("();"):
+                    cur2 = re.sub(r"\(\);(\s*)$", r"());\1", cur2)
+                elif cur2.rstrip().endswith("});"):
+                    cur2 = re.sub(r"\}\);(\s*)$", r"}));\1", cur2)
             # Trailing `():` / `(...):` / `= expr():` -> `;` on statement lines (e.g. `const app = express():`, `next():`, `json(x):`)
             if re.search(r"\)\s*:\s*$", cur2) and not re.match(r"^\s*(?:case\b|default\b)", cur2):
                 if re.match(r"^\s*(?:(?:const|let|var|return|await)\s+|[A-Za-z_$][A-Za-z0-9_$.]*\s*=|[A-Za-z_$][A-Za-z0-9_$.]+\(|\.[A-Za-z_$][A-Za-z0-9_$]*\()", cur2):
@@ -682,14 +754,28 @@ def apply_filetype_tuning_rules(
             # Fix OCR typos in TS/JS identifiers, spread, arrays, chaining, spacing, globs, and URLs
             cur2 = cur
             cur2 = re.sub(r"\b1ogger\.", "logger.", cur2)
+            cur2 = re.sub(r"\.0K\b", ".OK", cur2)
             cur2 = re.sub(r"^(\s*)-json\(", r"\1.json(", cur2)
+            # Standalone unused parameter `_` misread as `-`: `async (-, res) =>` / `(-, res) =>` -> `(_, res) =>`
+            cur2 = re.sub(r"\(\s*-\s*,\s*([A-Za-z_$])", r"(_, \1", cur2)
+            # Parameter name with leading `_` misread as `-` (e.g. `  -partnercode: string,`)
+            cur2 = re.sub(r"^(\s*)-([A-Za-z][A-Za-z0-9_]*\??\s*:\s*[A-Za-z_$])", r"\1_\2", cur2)
             cur2 = re.sub(r"^(\s*)\.\.([A-Za-z_$][A-Za-z0-9_$]*\()", r"\1...\2", cur2)
             cur2 = re.sub(r"\b(string|number|boolean|unknown|any)(?:ll|l\])", r"\1[]", cur2)
-            cur2 = re.sub(r"([A-Za-z0-9_>])\[[lI1](?=[;,)\s|&])", r"\1[]", cur2)
+            cur2 = re.sub(r"([A-Za-z0-9_>])\[[lI1](?=[;,):\s|&])", r"\1[]", cur2)
             cur2 = re.sub(r"\[([A-Za-z_$][A-Za-z0-9_$]*)l(?=[.,;)\s])", r"[\1]", cur2)
             cur2 = re.sub(r"\[Y{2,3}-MM-DD\]", "[YYYY-MM-DD]", cur2)
             cur2 = re.sub(r"\.then\(([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>", r".then((\1) =>", cur2)
+            cur2 = re.sub(r"\.(forEach|map|filter|reduce|some|every|find)\(([A-Za-z_$][A-Za-z0-9_$]*,\s*[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>", r".\1((\2) =>", cur2)
+            cur2 = re.sub(r"\b(setTimeout|setInterval)\(\)\s*=>", r"\1(() =>", cur2)
             cur2 = re.sub(r"String\(([^()\n]+\(\))\.(pad[A-Za-z]+\()", r"String(\1).\2", cur2)
+            # Missing `)` before `: ReturnType {` on function signature with default `= new Date()` call
+            if re.match(r"^\s*(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_$][A-Za-z0-9_$]*\(", cur2) and cur2.count("(") == cur2.count(")") + 1:
+                cur2 = re.sub(r"(\([^()\n]*\))(\s*:\s*[A-Za-z_$][A-Za-z0-9_<>\[\]| ]*\s*\{\s*)$", r"\1)\2", cur2)
+            # `fn(t key: val ))` -> `fn({ key: val })` (single-line object arg with `{`/`}` misread as `t`/`)`)
+            cur2 = re.sub(r"\(\s*t\s+([A-Za-z_$][A-Za-z0-9_$]*\s*:[^()\{\}\n]+?)\s*\)\)", r"({ \1 })", cur2)
+            if cur2.count("(") == cur2.count(")") + 1 and cur2.rstrip().endswith("});"):
+                cur2 = re.sub(r"\}\);(\s*)$", r"}));\1", cur2)
             # Missing single space before `{` / `else` / `(` after comma / `-${var}` in log templates
             cur2 = re.sub(r"\)\{", ") {", cur2)
             cur2 = re.sub(r"\}else\b", "} else", cur2)
@@ -697,9 +783,19 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"([A-Za-z_$?]):\{", r"\1: {", cur2)
             cur2 = re.sub(r"',\(", "', (", cur2)
             cur2 = re.sub(r"(?<= )-\$\{", "- ${", cur2)
-            # Fix `***` glob quote OCR glitch inside array literals (`[***/*.{ts,tsx}']` -> `['**/*.{ts,tsx}']`)
+            # Fix `***` / `**` glob quote OCR glitches inside array literals (`[**/public/**/lib/***]` / `[***/*.{ts,tsx}']`)
             cur2 = re.sub(r"\[\*{3}", "['**", cur2)
             cur2 = re.sub(r"\*{3}\]", "**']", cur2)
+            cur2 = re.sub(r"\[\*\*/([^'\"\]]+?)\*\*['*\"]\]", r"['**/\1**']", cur2)
+            # Fix mismatched single/double/asterisk quotes on string literals:
+            #   `"warn',` -> `'warn',`, `from *#src/...';` -> `from '#src/...';`, `PATH: *",` / `PATH: '",` / `PATH: '*,` -> `PATH: '',`, `('/")` -> `('/')`
+            cur2 = re.sub(r'(\bfrom\s+)\*([^\'\n]+\')', r"\1'\2", cur2)
+            cur2 = re.sub(r'(:\s*)(?:\*["\']|\'[*"]|"\')(\s*[,;])', r"\1''\2", cur2)
+            cur2 = re.sub(r'^(\s*)"([A-Za-z0-9_/:.-]+)\'(\s*[,;]?)$', r"\1'\2'\3", cur2)
+            cur2 = re.sub(r'(,\s*)"(/[^"\'\n]+)\'(\s*,\s*\'[A-Z]+\'\))', r"\1'\2'\3", cur2)
+            cur2 = re.sub(r"\('([^'\"\n]+)\"\)", r"('\1')", cur2)
+            # Fix `...ep(...).` -> `...ep(...),`
+            cur2 = re.sub(r"^(\s*\.\.\.[A-Za-z_$][A-Za-z0-9_$]*\([^()\n]+\))\.(\s*)$", r"\1,\2", cur2)
             # Fix `.replaceAll(*%','%AZP25')` (preserving exact original comma spacing) & `.replaceAll("]'", "%5D')`
             cur2 = re.sub(r"\.replaceAll\(\*([^'\n]+)',(\s*)'([^'\n]+)'\)", r".replaceAll('\1',\2'\3')", cur2)
             cur2 = re.sub(r"""\.replaceAll\("([^"'\n]+)',(\s*)"([^"'\n]+)'\)""", r".replaceAll('\1',\2'\3')", cur2)
@@ -709,6 +805,25 @@ def apply_filetype_tuning_rules(
             # Fix `≥` -> `>=` / `≤` -> `<=` unicode math comparison glyphs from OCR
             if "≥" in cur2 or "≤" in cur2:
                 cur2 = cur2.replace("≥", ">=").replace("≤", "<=")
+            # Fix nested ternary inside template literal: `$(cond ?&k=${fn(x)}["`] : '"}",` -> `${cond ? \`&k=${fn(x)}\` : ''}\`,`
+            if "`" in cur2 and "$(" in cur2 and "?" in cur2:
+                cur2 = re.sub(
+                    r"""\$\(([A-Za-z_$][A-Za-z0-9_$.]*)\s*\?\s*([^`"\n]+?)[`"]\s*:\s*['"][^'\n}]*\}["`'](\s*[,;]?)$""",
+                    r"${\1 ? `\2` : ''}`\3",
+                    cur2,
+                )
+            # Fix missing closing `)` inside template call interpolation `${pp(agentId}` / `$(pp(contractNumber}` -> `${pp(agentId)}`
+            if "${" in cur2 or "$(" in cur2:
+                cur2 = re.sub(r"\$[{(]([A-Za-z_$][A-Za-z0-9_$.]*\([^(){}\n]+)\}", r"${\1)}", cur2)
+            # Fix single-quoted template call where `` ` `` became `'`/`"` and `${` became `$[`/`$(`:
+            #   `properties.push('linenumber=$[escapeProperty(message.line}");` -> ``properties.push(`linenumber=${escapeProperty(message.line)}`);``
+            #   `logger.info('Reading response from $(path.join(directory, fileName}");` -> ``logger.info(`Reading response from ${path.join(directory, fileName)}`);``
+            if re.search(r"""\('[^'\n]*\$[\[(][^'\n]*\}"\s*\)?\s*;""", cur2):
+                cur2 = re.sub(
+                    r"""\('([^'\n]*)\$[\[(]([^'\n]*?)\}"\s*\)?(\s*;)""",
+                    lambda m: f"(`{m.group(1)}${{{m.group(2)}}}`){m.group(3)}",
+                    cur2,
+                )
             # Fix inner backtick-polluted single-quoted literals inside `${...}` (e.g. `` `error' `` -> `'error'`, `` join(';`) `` -> `join(';')`)
             if "`" in cur2 and ("${" in cur2 or "$(" in cur2):
                 cur2 = cur2.replace("join(';`)", "join(';')")
@@ -729,9 +844,45 @@ def apply_filetype_tuning_rules(
                 _set(idx, cur2, "TS_TOKEN_HYGIENE")
                 cur = cur2
 
-            # Object property `  key: 'val'.` -> `  key: 'val',` when next line is another property or `}`
-            if re.match(r"^\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*['\"][^'\"]+['\"]\.\s*$", cur) and (re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*:", nxt) or nxt.startswith("}")):
-                cur2 = re.sub(r"\.(\s*)$", r",\1", cur)
+            # Trailing `:` -> `;` on TS/JS interface/type properties & statements (`verify_semicolon_vs_colon`)
+            # Handles BOTH end-of-line `:` AND `:` right before an inline `//` comment (`string: // note`)!
+            if cfg.verify_semicolon_vs_colon and not cur.lstrip().startswith(("case ", "default:")):
+                cur2 = cur
+                # (a) TypeScript property/field signature ending in `:` (optionally followed by `// comment`)
+                if re.match(r"^\s*(?:readonly\s+|public\s+|private\s+|protected\s+)?[A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*[^:\n{]+:(\s*(?://.*)?)$", cur2):
+                    cur2 = re.sub(r":(\s*(?://.*)?)$", r";\1", cur2, count=1)
+                # (b) Assignment / import / export / closing `} from '...'` / return / call statement ending with `:` instead of `;`
+                elif cur2.rstrip().endswith(":") and re.match(r"^\s*(?:import\b|export\b|\}\s*from\s+['\"`]|const\s+|let\s+|var\s+|return\b|throw\b|await\s+|[A-Za-z_$][A-Za-z0-9_$.]*\()", cur2) and not re.search(r"\?\s*[^:]+:\s*$", cur2):
+                    cur2 = re.sub(r":(\s*)$", r";\1", cur2)
+                if cur2 != cur:
+                    _set(idx, cur2, "TS_TRAILING_COLON_TO_SEMI")
+                    cur = cur2
+
+            # Trailing `.` -> `,` or `;` on TS/JS properties, parameters, imports, and object/array items
+            if cur.rstrip().endswith(".") and not cur.lstrip().startswith(("//", "*", "/*")):
+                cur2 = cur
+                # Determine if inside parameter list `(` vs type/object block `{`
+                in_param_parens = False
+                for k_bk in range(idx - 1, max(-1, idx - 12), -1):
+                    sbk = lines_work[k_bk].strip()
+                    if sbk.endswith("(") or re.match(r"^(?:public\s+|private\s+|protected\s+)?(?:constructor|function)\b.*\($", sbk):
+                        in_param_parens = True
+                        break
+                    if sbk.endswith(("{", "}", ");", "};")):
+                        break
+                # (a) Typed property or parameter ending in `.`: `  message: string.` / `  billingFrequency: string.`
+                if re.match(r"^\s*(?:readonly\s+)?[A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*(?:string|number|boolean|unknown|any|void|never|null|undefined|[A-Z][A-Za-z0-9_<>\[\]| ]*)\.\s*$", cur2):
+                    rep_ch = "," if in_param_parens else ";"
+                    cur2 = re.sub(r"\.(\s*)$", rf"{rep_ch}\1", cur2)
+                # (b) Object property / array string / shorthand / call / member ending in `.` before sibling or `}` / `]`
+                elif (
+                    re.match(r"^\s*(?:type\s+)?[A-Za-z_$][A-Za-z0-9_$]*\.\s*$", cur2)
+                    or re.match(r"^\s*['\"][^'\"]+['\"]\.\s*$", cur2)
+                    or re.match(r"^\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*(?:['\"][^'\"]+['\"]|[A-Za-z_$][A-Za-z0-9_$.]*|[A-Za-z_$][A-Za-z0-9_$.]*\([^()\n]*\))\.\s*$", cur2)
+                ) and (
+                    re.match(r"^(?:type\s+)?[A-Za-z_$'\"{]", nxt) or nxt.startswith(("}", "]"))
+                ):
+                    cur2 = re.sub(r"\.(\s*)$", r",\1", cur2)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_PROP_PERIOD_TO_COMMA")
                     cur = cur2
@@ -742,19 +893,15 @@ def apply_filetype_tuning_rules(
                 _set(idx, cur2, "TS_DEGREE_TO_SQUOTE")
                 cur = cur2
 
-            # Template literal string `'...${...}...'` / `"...${...}..."` / `'...${...}\`` / `` `...${...}" `` -> `` `...${...}...` ``
+            # Template literal string `'...${...}...'` / `"...${...}..."` / `'...${...}\`` / `` `...${...}" `` / `'...${...}*` -> `` `...${...}...` ``
             if "${" in cur:
                 cur2 = cur
                 # First handle full-expression or assignment-RHS outer quotes (even with nested inner quotes like `join(';')`!)
-                _tpl_pref = r'^(\s*(?:(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*|return\s+|=>\s*)?)'
-                if re.match(_tpl_pref + r'(["\'])(.*\$\{.*)\2([,;\s]*)$', cur2):
-                    cur2 = re.sub(_tpl_pref + r'(["\'])(.*\$\{.*)\2([,;\s]*)$', r'\1`\3`\4', cur2)
-                elif re.match(_tpl_pref + r'["\'](.*\$\{.*)`([,;\s]*)$', cur2):
-                    cur2 = re.sub(_tpl_pref + r'["\'](.*\$\{.*)`([,;\s]*)$', r'\1`\2`\3', cur2)
-                elif re.match(_tpl_pref + r'`(.*\$\{.*)["\']([,;\s]*)$', cur2):
-                    cur2 = re.sub(_tpl_pref + r'`(.*\$\{.*)["\']([,;\s]*)$', r'\1`\2`\3', cur2)
+                _tpl_pref = r'^(\s*(?:(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*|return\s+|=>\s*|[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*\([^()\n]*\)\s*=>\s*)?)'
+                if re.match(_tpl_pref + r'(["\'`])(.*\$\{.*)(["\'`*])([,;\s]*)$', cur2):
+                    cur2 = re.sub(_tpl_pref + r'(["\'`])(.*\$\{.*)(["\'`*])([,;\s]*)$', r'\1`\3`\5', cur2)
                 elif cur2.count("`") < 2:
-                    cur2 = re.sub(r"""(['"`])([^'"`\n]*\$\{[^'"`\n]*)(['"`])""", lambda m: f"`{m.group(2)}`" if (m.group(1) != "`" or m.group(3) != "`") else m.group(0), cur2)
+                    cur2 = re.sub(r"""(['"`])([^'"`\n]*\$\{[^'"`\n]*)(['"`*])""", lambda m: f"`{m.group(2)}`" if (m.group(1) != "`" or m.group(3) != "`") else m.group(0), cur2)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_TEMPLATE_BACKTICK")
                     cur = cur2
@@ -767,12 +914,28 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur2, "TS_TEMPLATE_EXPR_BRACE")
                     cur = cur2
 
-            # Bare `  else` inside `if (...) { ... \n  else\n    stmt\n  }` -> `  } else {`
-            if re.match(r"^(\s*)else\s*$", cur) and idx > 0:
+            # Bare `  else` / `  else{` inside `if (...) { ... \n  else\n    stmt\n  }` -> `  } else {`
+            if re.match(r"^(\s*)else\s*\{?\s*$", cur) and idx > 0:
                 lead_e = cur[: len(cur) - len(cur.lstrip(" "))]
                 prev_non = next((lines_work[k] for k in range(idx - 1, -1, -1) if lines_work[k].strip()), "")
                 if prev_non.strip() != "}" and nxt and not nxt.startswith("{"):
-                    _set(idx, f"{lead_e}}} else {{", "TS_ELSE_BRACES")
+                    # Match indentation of enclosing `if (` block if `else{` was shifted right by 2 spaces
+                    enclosing_if_lead = lead_e
+                    for k_if in range(idx - 1, max(-1, idx - 15), -1):
+                        if re.match(r"^\s*if\s*\(", lines_work[k_if]):
+                            enclosing_if_lead = lines_work[k_if][: len(lines_work[k_if]) - len(lines_work[k_if].lstrip(" "))]
+                            break
+                    _set(idx, f"{enclosing_if_lead}}} else {{", "TS_ELSE_BRACES")
+                    cur = lines_work[idx]
+
+            # Standalone `  }];` -> `  });` and `  ] {` -> `  ) {` (closing `)` misread as `]`)
+            if re.match(r"^(\s*)\}\];\s*$", cur):
+                _set(idx, re.sub(r"\}\];(\s*)$", r"});\1", cur), "TS_CLOSE_BRACE_BRACKET_TO_PAREN")
+                cur = lines_work[idx]
+            elif re.match(r"^(\s*)\]\s*\{\s*$", cur):
+                prev_non_p = next((lines_work[k].strip() for k in range(idx - 1, -1, -1) if lines_work[k].strip()), "")
+                if ":" in prev_non_p or prev_non_p.endswith(","):
+                    _set(idx, re.sub(r"\](\s*\{\s*)$", r")\1", cur), "TS_PARAM_CLOSE_BRACKET_TO_PAREN")
                     cur = lines_work[idx]
 
             # Logical operators `Il=` -> `||=`, `==-` / `=-=` -> `===`, `I==` / `l==` / `!=-` -> `!==`
@@ -793,12 +956,17 @@ def apply_filetype_tuning_rules(
                 _set(idx, re.sub(r"\)\s*\(\s*$", ") {", cur), "TS_BLOCK_OPEN_BRACE")
                 cur = lines_work[idx]
 
-            # Union type `string I number` -> `string | number`
-            cur2 = re.sub(
-                r"\b(string|number|boolean|null|undefined|unknown|any|never|void)\s+[Il]\s+(string|number|boolean|null|undefined|unknown|any|never|void)\b",
-                r"\1 | \2",
-                cur,
-            )
+            # Union type `string I number` / `string | number I boolean` -> `string | number | boolean` (iterative!)
+            cur2 = cur
+            for _ in range(4):
+                nxt_u = re.sub(
+                    r"\b(string|number|boolean|null|undefined|unknown|any|never|void)\s+[Il]\s+(string|number|boolean|null|undefined|unknown|any|never|void)\b",
+                    r"\1 | \2",
+                    cur2,
+                )
+                if nxt_u == cur2:
+                    break
+                cur2 = nxt_u
             if cur2 != cur:
                 _set(idx, cur2, "TS_UNION_PIPE")
                 cur = cur2
@@ -932,8 +1100,16 @@ def reconcile_whitespace_encoding_with_map(
     if ext in (".ts", ".tsx", ".js", ".jsx", ".json", ".css", ".scss", ".ps1"):
         two_space_lines = sum(1 for s in lines_work if s.startswith("  ") and not s.startswith("   "))
         if two_space_lines >= 2:
-            # Try reconciling against both CRLF (if crlf > exp) and LF (if lf > exp); prefer exact 0-byte match!
-            for raw_excess in sorted({d for d in (crlf_bytes - exp_bytes, lf_bytes - exp_bytes) if d >= 3}):
+            # Try reconciling against CRLF, CRLF+EOF(+2), LF, and LF+EOF(+1); prefer exact 0-byte match!
+            for raw_excess in sorted({
+                d for d in (
+                    crlf_bytes - exp_bytes,
+                    (crlf_bytes + 2) - exp_bytes,
+                    lf_bytes - exp_bytes,
+                    (lf_bytes + 1) - exp_bytes,
+                )
+                if d >= 3
+            }):
                 if raw_excess % 3 != 0 and abs(cur_db) < 3:
                     continue
                 cand_work = list(lines_work)

@@ -7,6 +7,7 @@ import {
   Lock,
   Maximize2,
   PanelLeft,
+  PanelRight,
   Settings,
   Smartphone,
   Square,
@@ -53,6 +54,11 @@ export interface StudioNavbarProps {
   onToggleTelemetry: () => void;
   onPrimaryPipelineAction: () => void;
   onOpenSettings: () => void;
+  isProjectsOpen?: boolean;
+  onToggleProjects?: () => void;
+  isSideSheetOpen?: boolean;
+  sideSheetLabel?: string;
+  onToggleSideSheet?: () => void;
 }
 
 export const StudioNavbar: React.FC<StudioNavbarProps> = ({
@@ -89,10 +95,27 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onToggleTelemetry,
   onPrimaryPipelineAction,
   onOpenSettings,
+  isProjectsOpen = false,
+  onToggleProjects,
+  isSideSheetOpen = false,
+  sideSheetLabel,
+  onToggleSideSheet,
 }) => (
   <header className="unified-top-navbar">
     <div className="navbar-left">
       <div className="brand-group" style={{ display: 'flex', alignItems: 'center', gap: '7px', marginRight: '4px' }}>
+        {onToggleProjects && (
+          <button
+            type="button"
+            className={`navbar-pane-toggle-btn ${isProjectsOpen ? 'active' : ''}`}
+            data-testid="navbar-toggle-projects-btn"
+            onClick={onToggleProjects}
+            title={isProjectsOpen ? 'Switch Left Pane / Close Projects Explorer' : 'Open Projects & Bundles Explorer'}
+            aria-label="Toggle Projects Explorer"
+          >
+            <PanelLeft size={14} />
+          </button>
+        )}
         <span className="brand-dot" />
         <h1 className="brand-title" style={{ fontSize: '13.5px', fontWeight: 800, margin: 0, whiteSpace: 'nowrap' }}>Small-Fling</h1>
       </div>
@@ -294,6 +317,20 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           </button>
         )}
       </div>
+
+      {onToggleSideSheet && (
+        <button
+          type="button"
+          className={`navbar-sidesheet-btn ${isSideSheetOpen ? 'active' : ''}`}
+          data-testid="navbar-toggle-sidesheet-btn"
+          onClick={onToggleSideSheet}
+          title={isSideSheetOpen ? 'Close Contextual Side Sheet (Esc)' : 'Open Contextual Slide-Out Drawer (Device Studio, File Audit & Trace)'}
+        >
+          <PanelRight size={13} />
+          <span>{sideSheetLabel || 'Drawer'}</span>
+          {isSideSheetOpen && <span className="navbar-sidesheet-dot" />}
+        </button>
+      )}
 
       <button
         type="button"

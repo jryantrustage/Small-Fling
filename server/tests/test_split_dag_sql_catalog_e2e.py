@@ -476,6 +476,10 @@ def test_g3_preserves_p2_guards_minimodal_maximize_offline_eof_and_pin_lockout(i
     assert res["eof_reached"] is True
 
     # Test 6b: Teams PIN 2992 Lockout Guard immediately halts G3 capture
+    proj_lock = db.create_project("TestGuardsLockoutPart", description="Part 1 of 1", target_total_lines=28)
+    pid_lock = proj_lock["id"]
+    db.activate_project(pid_lock)
+    state.current_project_id = pid_lock
     with ExitStack() as stack:
         stack.enter_context(patch("services.adb_service.get_active_adb_serial", new=AsyncMock(return_value="pixel8_live_serial")))
         stack.enter_context(patch("services.adb_service.detect_external_display_id", new=AsyncMock(return_value=2)))
@@ -493,7 +497,7 @@ def test_g3_preserves_p2_guards_minimodal_maximize_offline_eof_and_pin_lockout(i
         )
         stack.enter_context(patch("asyncio.sleep", new=AsyncMock()))
 
-        res_lock = asyncio.run(pdcs.run_decoupled_part_capture_group(serial="pixel8_live_serial", project_id=pid, display_id=2))
+        res_lock = asyncio.run(pdcs.run_decoupled_part_capture_group(serial="pixel8_live_serial", project_id=pid_lock, display_id=2))
 
     assert res_lock["lockout_protected"] is True
     assert res_lock["status"] == "error"

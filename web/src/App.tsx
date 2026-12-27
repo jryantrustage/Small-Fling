@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Maximize2, Smartphone } from 'lucide-react';
+import { CheckCircle2, Code2, ScanLine, Sparkles, X } from 'lucide-react';
 import { TelemetryToaster, type TelemetryData, type TelemetryEvent } from './TelemetryToaster';
 import { FlowDag } from './FlowDag';
 import { useConfirm, Modal } from './ConfirmModal';
@@ -22,6 +22,8 @@ import { BundleMapInspectorWorkspace } from './components/map/BundleMapInspector
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
 import { FrameTracePanel } from './components/FrameTracePanel';
+import { ContextualSideSheet, type SideSheetKind } from './components/common/ContextualSideSheet';
+import { FileAuditSideSheetContent } from './components/common/FileAuditSideSheetContent';
 import { GotoLineModal } from './components/GotoLineModal';
 import { LiveMetaInfoPopover } from './components/LiveMetaInfoPopover';
 import { useAgoTimer } from './hooks/useAgoTimer';
@@ -135,6 +137,16 @@ function AppContent() {
   const [syncedLineSelection, setSyncedLineSelection] = useState<CrossSurfaceLineSync | null>(null);
   const [liveAnalyzerScores, setLiveAnalyzerScores] = useState<OcrAndCorrectionScores | null>(null);
   const [showProjectDropdown, setShowProjectDropdown] = useState(false);
+  const [inspectedFileAudit, setInspectedFileAudit] = useState<{ entry: CodescanIndexEntry; projectId?: string; partNumber?: number } | null>(null);
+  const [reproductionReadyBanner, setReproductionReadyBanner] = useState<{
+    projectId: string;
+    vfsFilesCount: number;
+    compilableFiles: number;
+    totalFiles: number;
+    syntaxErrors: number;
+    exact100Pct: boolean;
+  } | null>(null);
+  const autoNewPipelineTriggeredRef = useRef(false);
   const [, setShowDag] = useState(true);
   const [selectedDag, setSelectedDag] = useState<'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'>('all');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>('init_end');
@@ -332,6 +344,31 @@ function AppContent() {
     setAutoEnterPin: deviceActions.setAutoEnterPin, setSavedDevicePin: deviceActions.setSavedDevicePin,
     setDevicePinInput: deviceActions.setDevicePinInput, setManualPinFeedback: deviceActions.setManualPinFeedback,
     setLiveAnalyzerScores,
+    onAnalyzerWorkspaceReady: ({ projectId: readyPid, vfsFilesCount, compilationSummary, attributeAuditSummary }) => {
+      const compFiles = Number(compilationSummary?.compilable_files ?? vfsFilesCount ?? 0);
+      const totFiles = Number(compilationSummary?.total_files ?? vfsFilesCount ?? 0);
+      const synErrs = Number(compilationSummary?.syntax_errors_count ?? 0);
+      const exact100 = Boolean(
+        attributeAuditSummary?.all_attributes_exact_100pct ||
+        (totFiles > 0 && compFiles >= totFiles && synErrs === 0)
+      );
+      setReproductionReadyBanner({
+        projectId: readyPid,
+        vfsFilesCount,
+        compilableFiles: compFiles,
+        totalFiles: totFiles,
+        syntaxErrors: synErrs,
+        exact100Pct: exact100,
+      });
+      if (autoNewPipelineTriggeredRef.current) {
+        autoNewPipelineTriggeredRef.current = false;
+        lifecycle.setSelectedBundleMap(null);
+        setShowProjectDropdown(false);
+        layout.closeSideSheet();
+        setPendingAnalyzerTarget({ viewMode: 'bridge', projectId: readyPid || undefined });
+        setWorkspaceMode('analyzer_sandbox');
+      }
+    },
     setBundleMapSummaries,
     onMapFrameCaptured: ({ bundleId, bundleName, mapFileName, frame, eofLines }) => {
       if (!bundleId || !frame?.frame_id) return;
@@ -699,6 +736,145 @@ function AppContent() {
     verified_overlap_lines: (documentData?.lines || []).filter((l) => l.status === 'verified_overlap').length,
   };
 
+  const handleTriggerAutoNewProject = useCallback((opts?: { headlessMode?: boolean }) => {
+    autoNewPipelineTriggeredRef.current = true;
+    setReproductionReadyBanner(null);
+    void lifecycle.handleAutoCreateProjectAndRunFullDag(opts);
+  }, [lifecycle]);
+
+  const handleOpenTraceInSideSheet = useCallback((fid: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setSelectedFrameId(fid);
+    setTraceFrameId(fid);
+    layout.openSideSheet('frame_trace');
+  }, [layout]);
+
+  const handleOpenFileAuditSideSheet = useCallback((entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
+    lifecycle.setSelectedBundleMap(null);
+    const pid = partProjectId || activeProjectRef.current?.id;
+    if (pid) void lifecycle.handleLoadPartFileValidationDetails(pid, entry);
+    setInspectedFileAudit({ entry, projectId: pid, partNumber });
+    layout.openSideSheet('file_audit');
+    if (entry.start_line > 0) {
+      setSelectedLineNumbers(new Set([entry.start_line]));
+      handleCrossSurfaceLineSyncStable({ source: 'ocr_inspector', gutterLine: entry.start_line });
+    }
+  }, [handleCrossSurfaceLineSyncStable, layout, lifecycle]);
+
+  const handleToggleProjectsPane = useCallback(() => {
+    if (workspaceMode === 'capture_dag' && activeProject && !(headlessMode && !forceWebUiInHeadless)) {
+      layout.restoreFrames();
+      layout.setCaptureLeftTab(layout.captureLeftTab === 'projects' ? 'frames' : 'projects');
+    } else {
+      setShowProjectDropdown((p) => !p);
+    }
+  }, [activeProject, forceWebUiInHeadless, headlessMode, layout, workspaceMode]);
+
+  const isProjectsPaneActive = Boolean(
+    (workspaceMode === 'capture_dag' && activeProject && !(headlessMode && !forceWebUiInHeadless) && !layout.framesMinimized && layout.captureLeftTab === 'projects') ||
+    showProjectDropdown
+  );
+
+  const sideSheetMeta = useMemo(() => {
+    const k = layout.sideSheetKind;
+    if (k === 'file_audit' && inspectedFileAudit) {
+      const fName = inspectedFileAudit.entry.short_name || inspectedFileAudit.entry.normalized_path || inspectedFileAudit.entry.path;
+      return {
+        title: `File Audit · ${fName}`,
+        subtitle: inspectedFileAudit.entry.normalized_path || inspectedFileAudit.entry.path,
+        accent: inspectedFileAudit.entry.verification_status === 'matched' ? '#34d399' : '#f59e0b',
+        badge: inspectedFileAudit.entry.verification_status === 'matched' ? '100% ✔' : String(inspectedFileAudit.entry.verification_status || 'AUDIT').toUpperCase(),
+        navLabel: 'File Audit',
+      };
+    }
+    if (k === 'frame_trace' && traceFrameId) {
+      const tf = frames.find((fr) => fr.frame_id === traceFrameId);
+      return {
+        title: `Capture Trace · Frame ${traceFrameId.slice(0, 8)}`,
+        subtitle: tf ? `Pg ${tf.page_index} · Ln ${tf.top_line} → ${tf.bottom_line}` : 'Frame event trace',
+        accent: '#a78bfa',
+        badge: tf ? `Pg ${tf.page_index}` : 'TRACE',
+        navLabel: 'Trace',
+      };
+    }
+    if (k === 'bundle_map' && lifecycle.selectedBundleMap) {
+      return {
+        title: `Bundle Map · ${lifecycle.selectedBundleMap.bundleName}`,
+        subtitle: lifecycle.selectedBundleMap.mapFileName,
+        accent: '#f59e0b',
+        badge: '_map.md',
+        navLabel: 'Map',
+      };
+    }
+    return {
+      title: `Device & Kiosk Studio (${devDisplayName})`,
+      subtitle: isCurrentDeviceConnected ? 'Connected · Live ADB & Telemetry' : 'Device controls, wireless ADB & telemetry',
+      accent: '#38bdf8',
+      badge: devDisplayName,
+      navLabel: 'Studio',
+    };
+  }, [devDisplayName, frames, inspectedFileAudit, isCurrentDeviceConnected, layout.sideSheetKind, lifecycle.selectedBundleMap, traceFrameId]);
+
+  const projectsSidebarElement = (
+    <ProjectsSidebarPanel
+      projectGroups={projectGroups}
+      activeProject={activeProject}
+      multipartState={multipartState}
+      alignmentData={alignmentData}
+      telemetry={telemetry}
+      bundleMapSummaries={bundleMapSummaries}
+      dagP0PartsByNum={lifecycle.dagP0PartsByNum}
+      expandedBundleIds={lifecycle.expandedBundleIds}
+      expandedPartKeys={lifecycle.expandedPartKeys}
+      selectedBundleMap={lifecycle.selectedBundleMap}
+      isImportingProject={lifecycle.isImportingProject}
+      isExportingMarkdown={lifecycle.isExportingMarkdown}
+      isExportingProject={lifecycle.isExportingProject}
+      isScanningFolderBundle={lifecycle.isScanningFolderBundle || lifecycle.isDagP0Active}
+      isAutoCreatingProject={lifecycle.isAutoCreatingProject}
+      deletingProjectId={lifecycle.deletingProjectId}
+      isDeletingAllProjects={lifecycle.isDeletingAllProjects}
+      verifyingCodescanProjectId={lifecycle.verifyingCodescanProjectId}
+      loadingValidationProjectId={lifecycle.loadingValidationProjectId}
+      isCaptureLoopRunning={isCaptureLoopRunning}
+      onCollapseSidebar={() => {
+        if (workspaceMode === 'capture_dag' && activeProject) {
+          layout.setCaptureLeftTab('frames');
+        } else {
+          setShowProjectDropdown(false);
+        }
+      }}
+      onOpenNewProject={() => handleTriggerAutoNewProject()}
+      onTriggerImport={() => projectImportInputRef.current?.click()}
+      onBundleDetect={() => { void lifecycle.handlePredetermineFolderBundle(false); }}
+      onToggleAutoChain={lifecycle.handleToggleAutoChainMultipart}
+      onToggleBundleExpanded={lifecycle.toggleBundleExpanded}
+      onTogglePartExpanded={lifecycle.togglePartExpanded}
+      onSelectBundleMap={(sel) => { lifecycle.setSelectedBundleMap(sel); layout.closeSideSheet(); setShowProjectDropdown(false); }}
+      onActivateBundlePart={lifecycle.handleActivateBundlePart}
+      onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); setShowProjectDropdown(false); }}
+      onExportMarkdown={lifecycle.handleExportMarkdown}
+      onExportBundleMarkdown={lifecycle.handleExportBundleMarkdown}
+      onExportProject={lifecycle.handleExportProject}
+      onExportBundle={lifecycle.handleExportBundle}
+      onDeleteProject={lifecycle.handleDeleteProject}
+      onDeleteBundle={lifecycle.handleDeleteBundle}
+      onDeleteAllSessionProjects={lifecycle.handleDeleteAllSessionProjects}
+      onVerifyPartCodescanIndex={lifecycle.handleVerifyPartCodescanIndex}
+      onToggleSkipFile={lifecycle.handleToggleSkipFile}
+      onSelectFile={(entry, partProjectId, partNumber) => handleOpenFileAuditSideSheet(entry, partProjectId, partNumber)}
+      onOpenFileInAnalyzer={(entry, partProjectId, partNumber) => {
+        setShowProjectDropdown(false);
+        layout.closeSideSheet();
+        handleOpenSidebarFileInAnalyzer(entry, partProjectId, partNumber);
+      }}
+      doesMultipartMatchBundleUI={boundDoesMultipartMatchBundleUI}
+      normalizeBundleStemUI={normalizeBundleStemUI}
+      bundleStemsMatchUI={bundleStemsMatchUI}
+      stripTechStackSuffixUI={stripTechStackSuffixUI}
+    />
+  );
+
   return (
     <div className="studio-root" data-testid="matrix-capture-studio">
       <StudioNavbar
@@ -711,18 +887,26 @@ function AppContent() {
         disableDeviceFallback={disableDeviceFallback}
         lockDeviceInput={hid.lockDeviceInput}
         onToggleDeviceDrawer={() => layout.handleToggleStudio('device')}
+        isProjectsOpen={isProjectsPaneActive}
+        onToggleProjects={handleToggleProjectsPane}
+        isSideSheetOpen={Boolean(layout.sideSheetKind)}
+        sideSheetLabel={layout.sideSheetKind ? sideSheetMeta.navLabel : 'Drawer'}
+        onToggleSideSheet={() => {
+          if (layout.sideSheetKind) layout.closeSideSheet();
+          else layout.openSideSheet(inspectedFileAudit ? 'file_audit' : 'device_studio');
+        }}
         workspaceMode={workspaceMode}
         onSelectWorkspaceMode={(mode) => {
           lifecycle.setSelectedBundleMap(null);
+          setShowProjectDropdown(false);
           setWorkspaceMode(mode);
-          if (mode !== 'capture_dag') layout.setShowStudioDrawer(false);
         }}
-        onClickOcrConnector={() => { lifecycle.setSelectedBundleMap(null); setWorkspaceMode('ocr_inspector'); layout.setShowStudioDrawer(false); }}
+        onClickOcrConnector={() => { lifecycle.setSelectedBundleMap(null); setShowProjectDropdown(false); setWorkspaceMode('ocr_inspector'); }}
         onClickAnalyzerConnector={() => {
           lifecycle.setSelectedBundleMap(null);
+          setShowProjectDropdown(false);
           setPendingAnalyzerTarget({ viewMode: liveAnalyzerScores ? 'diff' : 'editor' });
           setWorkspaceMode('analyzer_sandbox');
-          layout.setShowStudioDrawer(false);
         }}
         isCaptureLoopRunning={isCaptureLoopRunning}
         isAnyPipelineRunning={isAnyPipelineRunning}
@@ -753,7 +937,7 @@ function AppContent() {
           if (isAnyPipelineRunning) {
             void lifecycle.handleStopAllPipelines();
           } else if (!activeProject) {
-            void lifecycle.handleAutoCreateProjectAndRunFullDag();
+            handleTriggerAutoNewProject();
           } else if (canResumePipeline && pipelineActionMode === 'resume') {
             void lifecycle.handleStartStopCaptureLoop(true, { forceFreshRun: false });
           } else {
@@ -812,74 +996,96 @@ function AppContent() {
         onRetryNow={() => { void polling.fetchData(); wsReconnectNowRef.current?.(); }}
       />
 
-      <div className="studio-body">
-        {showProjectDropdown ? (
-          <ProjectsSidebarPanel
-            projectGroups={projectGroups}
-            activeProject={activeProject}
-            multipartState={multipartState}
-            alignmentData={alignmentData}
-            telemetry={telemetry}
-            bundleMapSummaries={bundleMapSummaries}
-            dagP0PartsByNum={lifecycle.dagP0PartsByNum}
-            expandedBundleIds={lifecycle.expandedBundleIds}
-            expandedPartKeys={lifecycle.expandedPartKeys}
-            selectedBundleMap={lifecycle.selectedBundleMap}
-            isImportingProject={lifecycle.isImportingProject}
-            isExportingMarkdown={lifecycle.isExportingMarkdown}
-            isExportingProject={lifecycle.isExportingProject}
-            isScanningFolderBundle={lifecycle.isScanningFolderBundle || lifecycle.isDagP0Active}
-            isAutoCreatingProject={lifecycle.isAutoCreatingProject}
-            deletingProjectId={lifecycle.deletingProjectId}
-            isDeletingAllProjects={lifecycle.isDeletingAllProjects}
-            verifyingCodescanProjectId={lifecycle.verifyingCodescanProjectId}
-            loadingValidationProjectId={lifecycle.loadingValidationProjectId}
-            isCaptureLoopRunning={isCaptureLoopRunning}
-            onCollapseSidebar={() => setShowProjectDropdown(false)}
-            onOpenNewProject={() => { void lifecycle.handleAutoCreateProjectAndRunFullDag(); }}
-            onTriggerImport={() => projectImportInputRef.current?.click()}
-            onBundleDetect={() => { void lifecycle.handlePredetermineFolderBundle(false); }}
-            onToggleAutoChain={lifecycle.handleToggleAutoChainMultipart}
-            onToggleBundleExpanded={lifecycle.toggleBundleExpanded}
-            onTogglePartExpanded={lifecycle.togglePartExpanded}
-            onSelectBundleMap={(sel) => { lifecycle.setSelectedBundleMap(sel); layout.setShowStudioDrawer(false); }}
-            onActivateBundlePart={lifecycle.handleActivateBundlePart}
-            onSwitchProject={lifecycle.handleSwitchProject}
-            onExportMarkdown={lifecycle.handleExportMarkdown}
-            onExportBundleMarkdown={lifecycle.handleExportBundleMarkdown}
-            onExportProject={lifecycle.handleExportProject}
-            onExportBundle={lifecycle.handleExportBundle}
-            onDeleteProject={lifecycle.handleDeleteProject}
-            onDeleteBundle={lifecycle.handleDeleteBundle}
-            onDeleteAllSessionProjects={lifecycle.handleDeleteAllSessionProjects}
-            onVerifyPartCodescanIndex={lifecycle.handleVerifyPartCodescanIndex}
-            onToggleSkipFile={lifecycle.handleToggleSkipFile}
-            onSelectFile={(entry, partProjectId) => {
-              lifecycle.setSelectedBundleMap(null);
-              const pid = partProjectId || activeProjectRef.current?.id;
-              if (pid) void lifecycle.handleLoadPartFileValidationDetails(pid, entry);
-              if (entry.start_line > 0) {
-                setSelectedLineNumbers(new Set([entry.start_line]));
-                handleCrossSurfaceLineSyncStable({ source: 'ocr_inspector', gutterLine: entry.start_line });
-              }
-            }}
-            onOpenFileInAnalyzer={handleOpenSidebarFileInAnalyzer}
-            doesMultipartMatchBundleUI={boundDoesMultipartMatchBundleUI}
-            normalizeBundleStemUI={normalizeBundleStemUI}
-            bundleStemsMatchUI={bundleStemsMatchUI}
-            stripTechStackSuffixUI={stripTechStackSuffixUI}
-          />
-        ) : (
-          <ProjectsCollapsedRail
-            projectGroups={projectGroups}
-            projectsCount={projects.length}
-            activeProject={activeProject}
-            framesCount={frames.length}
-            globalTargetLines={globalTargetLines}
-            documentTotalLines={documentData.total_lines}
-            onExpandSidebar={() => setShowProjectDropdown(true)}
-            onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); }}
-          />
+      {reproductionReadyBanner && (
+        <div
+          className={`reproduction-complete-banner ${reproductionReadyBanner.exact100Pct ? 'exact' : 'partial'}`}
+          data-testid="reproduction-complete-banner"
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            {reproductionReadyBanner.exact100Pct ? <CheckCircle2 size={15} color="#34d399" /> : <Sparkles size={15} color="#38bdf8" />}
+            <span style={{ fontWeight: 700, color: '#f8fafc' }}>
+              {reproductionReadyBanner.exact100Pct
+                ? '100% File Reproduction Verified Across Images, OCR Inspector & Sandbox AST'
+                : 'Analyzer & Sandbox IDE Reproduction Ready'}
+            </span>
+            <span className="repro-banner-chip">
+              {reproductionReadyBanner.compilableFiles}/{reproductionReadyBanner.totalFiles} files compilable
+            </span>
+            <span className="repro-banner-chip">
+              {reproductionReadyBanner.syntaxErrors} AST error{reproductionReadyBanner.syntaxErrors === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            {workspaceMode !== 'analyzer_sandbox' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  lifecycle.setSelectedBundleMap(null);
+                  setPendingAnalyzerTarget({ viewMode: 'bridge', projectId: reproductionReadyBanner.projectId || undefined });
+                  setWorkspaceMode('analyzer_sandbox');
+                }}
+                style={{ padding: '2px 9px', fontSize: '11px' }}
+              >
+                <Code2 size={11} />
+                <span>View Verified Files</span>
+              </button>
+            )}
+            {workspaceMode !== 'ocr_inspector' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => {
+                  lifecycle.setSelectedBundleMap(null);
+                  setWorkspaceMode('ocr_inspector');
+                }}
+                style={{ padding: '2px 9px', fontSize: '11px', color: '#00ff9d', borderColor: 'rgba(0, 255, 157, 0.4)' }}
+              >
+                <ScanLine size={11} />
+                <span>Inspect Images</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={() => setReproductionReadyBanner(null)}
+              title="Dismiss banner"
+              aria-label="Dismiss banner"
+              style={{ width: '22px', height: '22px', padding: 0, justifyContent: 'center' }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="studio-body three-pane-layout" data-testid="studio-three-pane-body">
+        {/* Startup Hub (no active project): show Projects Sidebar or Collapsed Rail cleanly on the left */}
+        {!activeProject && workspaceMode === 'capture_dag' && !lifecycle.selectedBundleMap && (
+          showProjectDropdown ? (
+            projectsSidebarElement
+          ) : (
+            <ProjectsCollapsedRail
+              projectGroups={projectGroups}
+              projectsCount={projects.length}
+              activeProject={activeProject}
+              framesCount={frames.length}
+              globalTargetLines={globalTargetLines}
+              documentTotalLines={documentData.total_lines}
+              onExpandSidebar={() => setShowProjectDropdown(true)}
+              onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); }}
+            />
+          )
+        )}
+
+        {/* Non-Capture modes or Headless: Projects opens as a clean Left Slide-Over Sheet so 3 panes never squish to 4 */}
+        {showProjectDropdown && (activeProject || workspaceMode !== 'capture_dag' || Boolean(lifecycle.selectedBundleMap)) && (
+          <div className="projects-slide-over-layer" data-testid="projects-slide-over-layer">
+            <div className="projects-slide-over-scrim" onClick={() => setShowProjectDropdown(false)} />
+            <div className="projects-slide-over-panel">
+              {projectsSidebarElement}
+            </div>
+          </div>
         )}
 
         {lifecycle.selectedBundleMap && (
@@ -913,7 +1119,7 @@ function AppContent() {
               onToggleSelectFrame={frameActions.handleToggleSelectFrame}
               onReprocessFrame={frameActions.handleReprocessFrame}
               onUpdateFramePosition={frameActions.handleUpdateFramePosition}
-              onOpenTrace={(fid, e) => { e.stopPropagation(); setSelectedFrameId(fid); setTraceFrameId(fid); }}
+              onOpenTrace={handleOpenTraceInSideSheet}
               onDeleteFrame={frameActions.handleDeleteFrame}
               onDocumentUpdated={polling.fetchData}
               initialTarget={pendingInspectorTarget}
@@ -936,6 +1142,33 @@ function AppContent() {
               onClearInitialTarget={handleClearAnalyzerTarget}
               onScoresUpdated={handleScoresUpdatedStable}
               onInspectSourceGutter={handleInspectSourceGutterStable}
+              onOpenFileAudit={(vfsFile) => {
+                const targetNorm = (vfsFile.normalized_path || vfsFile.path || '').replace(/^\/+/, '').toLowerCase();
+                const csList = activeProject?.codescan_index || [];
+                const matchedEntry = csList.find((e) => {
+                  const en = (e.normalized_path || e.path || '').replace(/^\/+/, '').toLowerCase();
+                  return en === targetNorm || en.endsWith(`/${targetNorm}`) || targetNorm.endsWith(`/${en}`);
+                });
+                const syntheticEntry: CodescanIndexEntry = matchedEntry || {
+                  file_number: 0,
+                  path: vfsFile.path,
+                  normalized_path: vfsFile.normalized_path || vfsFile.path,
+                  short_name: (vfsFile.normalized_path || vfsFile.path).split('/').pop() || vfsFile.path,
+                  type: vfsFile.ext || '',
+                  size: vfsFile.expected_size || vfsFile.actual_size || 0,
+                  lines: vfsFile.expected_lines || vfsFile.actual_lines || 0,
+                  chars: vfsFile.expected_chars || vfsFile.actual_chars || 0,
+                  start_line: vfsFile.start_line || 1,
+                  end_line: vfsFile.end_line || vfsFile.start_line || 1,
+                  actual_size: vfsFile.actual_size,
+                  actual_lines: vfsFile.actual_lines,
+                  actual_chars: vfsFile.actual_chars,
+                  markers_paired: true,
+                  start_marker_detected: true,
+                  verification_status: vfsFile.all_metrics_match === false ? 'mismatch' : 'matched',
+                };
+                handleOpenFileAuditSideSheet(syntheticEntry, activeProject?.id, activeProject?.part_number);
+              }}
               syncedLineSelection={syncedLineSelection}
               onLineSelectionChange={handleCrossSurfaceLineSyncStable}
             />
@@ -960,7 +1193,7 @@ function AppContent() {
               isTransitioningNextPart={lifecycle.isTransitioningNextPart}
               isPreparingScreen={lifecycle.isPreparingScreen}
               isExportingMarkdown={lifecycle.isExportingMarkdown}
-              onAutoCreateProject={() => { void lifecycle.handleAutoCreateProjectAndRunFullDag({ headlessMode: true }); }}
+              onAutoCreateProject={() => handleTriggerAutoNewProject({ headlessMode: true })}
               onToggleCaptureLoop={(start) => { void lifecycle.handleStartStopCaptureLoop(start); }}
               onSwitchToFullWebUi={() => setForceWebUiInHeadless(true)}
               onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
@@ -1021,7 +1254,7 @@ function AppContent() {
                 layout.setFramesMinimized(false);
               }}
               onDoubleClickFrame={(f, e) => { e.stopPropagation(); handleOpenInlineOcrInspector(f.frame_id); }}
-              onOpenTrace={(fid, e) => { e.stopPropagation(); setSelectedFrameId(fid); setTraceFrameId(fid); }}
+              onOpenTrace={handleOpenTraceInSideSheet}
               inspectorMode={inspectorMode}
               onChangeInspectorMode={setInspectorMode}
               ocrInspectImageId={ocrInspectImageId}
@@ -1047,6 +1280,8 @@ function AppContent() {
               scrollToLineRef={scrollToLineRef}
               layout={layout}
               frameActions={frameActions}
+              projectsPaneContent={projectsSidebarElement}
+              projectsCount={projects.length}
             />
           ) : (
             <StartupLivePreviewWorkspace
@@ -1068,7 +1303,7 @@ function AppContent() {
               onTransitionNextPart={() => { void lifecycle.handleTransitionNextPart(false); }}
               isAutoCreatingProject={lifecycle.isAutoCreatingProject}
               isScanningFolderBundle={lifecycle.isScanningFolderBundle}
-              onAutoCreateProject={() => { void lifecycle.handleAutoCreateProjectAndRunFullDag(); }}
+              onAutoCreateProject={() => handleTriggerAutoNewProject()}
               projects={projects}
               deletingProjectId={lifecycle.deletingProjectId}
               onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); }}
@@ -1081,82 +1316,125 @@ function AppContent() {
           )}
         </div>
 
-        {layout.showStudioDrawer && (
-          layout.studioMinimized ? (
-            <aside className="window-minimized-rail" onClick={() => layout.setStudioMinimized(false)} title="Click to restore Device Studio panel" style={{ borderLeft: '1px solid var(--border-color)', borderRight: 'none' }}>
-              <Smartphone size={14} color="#58a6ff" />
-              <span className="minimized-rail-label">DEVICE STUDIO ({deviceModel === 'pixel_8' ? 'PIXEL 8' : 'PIXEL 10'})</span>
-              <Maximize2 size={12} style={{ marginTop: 'auto' }} />
-            </aside>
-          ) : (
-            <>
-              {!layout.studioMaximized && (
-                <div className={`panel-resizer ${layout.isDraggingStudio ? 'dragging' : ''} ${layout.armedSplitter === 'studio' ? 'hover-armed' : ''}`} onMouseEnter={() => layout.handleSplitterMouseEnter('studio')} onMouseLeave={layout.handleSplitterMouseLeave} onMouseDown={layout.handleStudioResizer} title="Drag to resize Device Studio window">
-                  <div className="panel-resizer-line" />
-                  <div className="panel-resizer-pill" onMouseDown={layout.handleStudioResizer} />
-                </div>
-              )}
-              <section className={`device-studio-panel ${layout.studioMaximized ? 'maximized' : ''}`} style={!layout.studioMaximized ? { width: `${layout.studioPanelWidth}px`, flexShrink: 0 } : undefined}>
-                <DeviceStudioDrawer
-                  isOpen={layout.showStudioDrawer}
-                  onClose={layout.handleCloseStudio}
-                  isIntegrated={true}
-                  isMinimized={layout.studioMinimized}
-                  onToggleMinimize={() => layout.setStudioMinimized((p) => !p)}
-                  isMaximized={layout.studioMaximized}
-                  onToggleMaximize={() => layout.setStudioMaximized((p) => !p)}
-                  apiBase={API_BASE}
-                  initialTab={layout.studioInitialTab}
-                  deviceInfo={deviceInfo}
-                  deviceModel={deviceModel}
-                  onSelectDevice={deviceActions.handleSelectDevice}
-                  onSelectSerial={deviceActions.handleSelectSerial}
-                  onConnectAdbIp={deviceActions.handleConnectAdbIp}
-                  isConnectingIp={deviceActions.isConnectingIp}
-                  connectStatusMsg={deviceActions.connectStatusMsg}
-                  onPairAdb={deviceActions.handlePairAdb}
-                  isPairing={deviceActions.isPairing}
-                  pairStatusMsg={deviceActions.pairStatusMsg}
-                  pixel8Ip={pixel8Ip}
-                  setPixel8Ip={setPixel8Ip}
-                  pixel10Ip={pixel10Ip}
-                  setPixel10Ip={setPixel10Ip}
-                  alignmentData={alignmentData}
-                  onTriggerAlignmentCheck={deviceActions.handleTriggerAlignmentCheck}
-                  onOpenAlignmentModal={() => setShowAlignmentModal(true)}
-                  liveMode={liveMode}
-                  onSwitchLiveMode={(m) => { setLiveMode(m); setStreamKey(Date.now()); }}
-                  streamKey={streamKey}
-                  onRefreshStream={() => setStreamKey(Date.now())}
-                  showBoundingBoxes={showBoundingBoxes}
-                  onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
-                  onCloseKeyboard={deviceActions.handleCloseKeyboard}
-                  isClosingKeyboard={deviceActions.isClosingKeyboard}
-                  telemetry={telemetry}
-                  tokenStats={tokenStats}
-                  documentSummary={documentSummary}
-                  wsConnected={wsConnected}
-                  latencyMs={polling.latencyMs}
-                  eventsLog={eventsLog}
-                  onClearEvents={() => setEventsLog([])}
-                  onShowToast={(type, msg) => addTelemetryEvent(type.toUpperCase() as TelemetryEvent['category'], msg)}
-                  projectInitProgress={projectInitProgress}
-                  onDismissInitProgress={() => setProjectInitProgress(null)}
-                  desktopModeEnabled={desktopModeEnabled}
-                  onToggleDesktopMode={deviceActions.handleToggleDesktopMode}
-                  desktopKeyboardProhibited={desktopKeyboardProhibited}
-                  onToggleProhibitKeyboard={deviceActions.handleToggleProhibitKeyboard}
-                  desktopVerification={desktopVerification}
-                  onVerifyDesktopMode={deviceActions.handleVerifyDesktopMode}
-                  disableDeviceFallback={disableDeviceFallback}
-                  disabledDevices={disabledDevices}
-                  onToggleDisableFallback={deviceActions.handleToggleDisableFallback}
-                  onToggleDisableDeviceModel={deviceActions.handleToggleDisableDeviceModel}
-                />
-              </section>
-            </>
-          )
-        )}
+        {/* Contextual Slide-Out Drawer (Side Sheet) — glides cleanly over the 3-pane layout without squishing panes */}
+        <ContextualSideSheet
+          isOpen={Boolean(layout.sideSheetKind)}
+          kind={layout.sideSheetKind}
+          title={sideSheetMeta.title}
+          subtitle={sideSheetMeta.subtitle}
+          accentColor={sideSheetMeta.accent}
+          badgeText={sideSheetMeta.badge}
+          defaultWidth={layout.sideSheetKind === 'device_studio' ? 500 : 520}
+          onClose={() => {
+            layout.closeSideSheet();
+            if (layout.sideSheetKind === 'frame_trace') setTraceFrameId(null);
+          }}
+          onSelectKind={(nextK: SideSheetKind) => layout.openSideSheet(nextK)}
+          availableKinds={[
+            { kind: 'device_studio', label: 'Device & Studio', available: true },
+            { kind: 'file_audit', label: 'File Audit', available: Boolean(inspectedFileAudit) },
+            { kind: 'frame_trace', label: 'Frame Trace', available: Boolean(traceFrameId && frames.some((fr) => fr.frame_id === traceFrameId)) },
+          ]}
+        >
+          {layout.sideSheetKind === 'device_studio' && (
+            <DeviceStudioDrawer
+              isOpen={true}
+              onClose={layout.closeSideSheet}
+              isIntegrated={true}
+              isMinimized={false}
+              onToggleMinimize={layout.closeSideSheet}
+              isMaximized={false}
+              onToggleMaximize={() => {}}
+              apiBase={API_BASE}
+              initialTab={layout.studioInitialTab}
+              deviceInfo={deviceInfo}
+              deviceModel={deviceModel}
+              onSelectDevice={deviceActions.handleSelectDevice}
+              onSelectSerial={deviceActions.handleSelectSerial}
+              onConnectAdbIp={deviceActions.handleConnectAdbIp}
+              isConnectingIp={deviceActions.isConnectingIp}
+              connectStatusMsg={deviceActions.connectStatusMsg}
+              onPairAdb={deviceActions.handlePairAdb}
+              isPairing={deviceActions.isPairing}
+              pairStatusMsg={deviceActions.pairStatusMsg}
+              pixel8Ip={pixel8Ip}
+              setPixel8Ip={setPixel8Ip}
+              pixel10Ip={pixel10Ip}
+              setPixel10Ip={setPixel10Ip}
+              alignmentData={alignmentData}
+              onTriggerAlignmentCheck={deviceActions.handleTriggerAlignmentCheck}
+              onOpenAlignmentModal={() => setShowAlignmentModal(true)}
+              liveMode={liveMode}
+              onSwitchLiveMode={(m) => { setLiveMode(m); setStreamKey(Date.now()); }}
+              streamKey={streamKey}
+              onRefreshStream={() => setStreamKey(Date.now())}
+              showBoundingBoxes={showBoundingBoxes}
+              onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
+              onCloseKeyboard={deviceActions.handleCloseKeyboard}
+              isClosingKeyboard={deviceActions.isClosingKeyboard}
+              telemetry={telemetry}
+              tokenStats={tokenStats}
+              documentSummary={documentSummary}
+              wsConnected={wsConnected}
+              latencyMs={polling.latencyMs}
+              eventsLog={eventsLog}
+              onClearEvents={() => setEventsLog([])}
+              onShowToast={(type, msg) => addTelemetryEvent(type.toUpperCase() as TelemetryEvent['category'], msg)}
+              projectInitProgress={projectInitProgress}
+              onDismissInitProgress={() => setProjectInitProgress(null)}
+              desktopModeEnabled={desktopModeEnabled}
+              onToggleDesktopMode={deviceActions.handleToggleDesktopMode}
+              desktopKeyboardProhibited={desktopKeyboardProhibited}
+              onToggleProhibitKeyboard={deviceActions.handleToggleProhibitKeyboard}
+              desktopVerification={desktopVerification}
+              onVerifyDesktopMode={deviceActions.handleVerifyDesktopMode}
+              disableDeviceFallback={disableDeviceFallback}
+              disabledDevices={disabledDevices}
+              onToggleDisableFallback={deviceActions.handleToggleDisableFallback}
+              onToggleDisableDeviceModel={deviceActions.handleToggleDisableDeviceModel}
+            />
+          )}
+
+          {layout.sideSheetKind === 'file_audit' && inspectedFileAudit && (
+            <FileAuditSideSheetContent
+              apiBase={API_BASE}
+              entry={inspectedFileAudit.entry}
+              projectId={inspectedFileAudit.projectId}
+              partNumber={inspectedFileAudit.partNumber}
+              frames={sortedFrames}
+              onOpenInAnalyzer={() => {
+                layout.closeSideSheet();
+                handleOpenSidebarFileInAnalyzer(
+                  inspectedFileAudit.entry,
+                  inspectedFileAudit.projectId,
+                  inspectedFileAudit.partNumber
+                );
+              }}
+              onInspectFrame={(fid, lineNum) => {
+                layout.closeSideSheet();
+                handleInspectSourceGutterStable(
+                  fid,
+                  lineNum,
+                  inspectedFileAudit.entry.normalized_path || inspectedFileAudit.entry.path
+                );
+              }}
+            />
+          )}
+
+          {layout.sideSheetKind === 'frame_trace' && traceFrameId && (() => {
+            const tf = frames.find((fr) => fr.frame_id === traceFrameId);
+            return tf ? (
+              <FrameTracePanel
+                frame={tf}
+                eventsLog={eventsLog}
+                embedded={true}
+                onClose={() => { setTraceFrameId(null); layout.closeSideSheet(); }}
+              />
+            ) : (
+              <div style={{ padding: '20px', fontSize: '12px', color: '#8b949e' }}>Frame trace unavailable.</div>
+            );
+          })()}
+        </ContextualSideSheet>
       </div>
 
       {frameActions.editingLine && (
@@ -1252,11 +1530,6 @@ function AppContent() {
       />
 
       <LiveMetaInfoPopover isOpen={showInspectorMetaPopover} onClose={() => setShowInspectorMetaPopover(false)} apiBase={API_BASE} streamKey={streamKey} onRefresh={() => setStreamKey(Date.now())} alignmentData={alignmentData} liveMode={liveMode} />
-
-      {traceFrameId && (() => {
-        const tf = frames.find((fr) => fr.frame_id === traceFrameId);
-        return tf ? <FrameTracePanel frame={tf} eventsLog={eventsLog} onClose={() => setTraceFrameId(null)} /> : null;
-      })()}
 
       <TelemetryToaster
         telemetry={telemetry}

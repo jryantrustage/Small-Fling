@@ -26,6 +26,7 @@ interface Props {
   frame: FrameData;
   eventsLog: TelemetryEvent[];
   onClose: () => void;
+  embedded?: boolean;
 }
 
 /** Events that occurred between the previous captured frame and this one (log order). */
@@ -44,7 +45,7 @@ const getFrameTraceWindow = (frameId: string, eventsLog: TelemetryEvent[]): Tele
   return eventsLog.slice(prev + 1, idx + 1);
 };
 
-export const FrameTracePanel: React.FC<Props> = ({ frame, eventsLog, onClose }) => {
+export const FrameTracePanel: React.FC<Props> = ({ frame, eventsLog, onClose, embedded = false }) => {
   const [dagFilter, setDagFilter] = useState<DagFilter>('all');
   const [cats, setCats] = useState<Set<CatKey>>(new Set(CATS));
   const [query, setQuery] = useState('');
@@ -132,31 +133,25 @@ export const FrameTracePanel: React.FC<Props> = ({ frame, eventsLog, onClose }) 
     color: active ? color : 'var(--text-muted)', transition: 'all .14s',
   });
 
-  return (
-    <div
-      id="frame-trace-overlay"
-      className="frame-trace-overlay"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Capture Trace for Frame ${frame.frame_id.slice(0, 8)}`}
-    >
-      <div className="frame-trace-dialog" onClick={e => e.stopPropagation()}>
-        <div className="modal-header" style={{ padding: '10px 14px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
-            <Keyboard size={15} color="var(--color-primary)" />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>Capture Trace &mdash; Frame {frame.frame_id.slice(0, 8)}</div>
-              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Pg {frame.page_index} &middot; Ln {frame.top_line} &rarr; {frame.bottom_line} &middot; events since previous frame</div>
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <button type="button" className="ui-icon-btn" onClick={handleCopy}>
-              {copied ? <Check size={11} color="var(--color-primary)" /> : <Copy size={11} />}<span>{copied ? 'Copied' : 'Copy trace'}</span>
-            </button>
-            <button type="button" className="modal-close-btn" onClick={onClose} title="Close" aria-label="Close"><X size={15} /></button>
+  const innerContent = (
+    <div className={embedded ? 'frame-trace-embedded' : 'frame-trace-dialog'} onClick={e => e.stopPropagation()}>
+      <div className="modal-header" style={{ padding: '10px 14px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
+          <Keyboard size={15} color="var(--color-primary)" />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>Capture Trace &mdash; Frame {frame.frame_id.slice(0, 8)}</div>
+            <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Pg {frame.page_index} &middot; Ln {frame.top_line} &rarr; {frame.bottom_line} &middot; events since previous frame</div>
           </div>
         </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <button type="button" className="ui-icon-btn" onClick={handleCopy}>
+            {copied ? <Check size={11} color="var(--color-primary)" /> : <Copy size={11} />}<span>{copied ? 'Copied' : 'Copy trace'}</span>
+          </button>
+          {!embedded && (
+            <button type="button" className="modal-close-btn" onClick={onClose} title="Close" aria-label="Close"><X size={15} /></button>
+          )}
+        </div>
+      </div>
 
         <div style={{ padding: '8px 14px 4px' }}>
           <div className="ui-kpi-strip">
@@ -239,7 +234,21 @@ export const FrameTracePanel: React.FC<Props> = ({ frame, eventsLog, onClose }) 
           });
         })()}
         </div>
-      </div>
+    </div>
+  );
+
+  if (embedded) return innerContent;
+
+  return (
+    <div
+      id="frame-trace-overlay"
+      className="frame-trace-overlay"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Capture Trace for Frame ${frame.frame_id.slice(0, 8)}`}
+    >
+      {innerContent}
     </div>
   );
 };

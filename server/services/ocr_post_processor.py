@@ -2119,16 +2119,22 @@ def build_bundle_attribute_audit(
                 except Exception:
                     pass
 
-        # Account strictly for Windows CRLF (\r\n) vs LF (\n) with zero +/-1 char/byte slack
+        # Account for Windows CRLF (\r\n), LF (\n), optional EOF newline (+1/+2), and UTF-8 multi-byte chars
+        from services.file_type_ocr_tuner import exact_lf_crlf_match as _exact_eol_match
+
         crlf_extra = max(0, act_lines - 1)
-        exact_sz = (exp_size == 0) or (
-            act_size == exp_size
-            or (act_size + crlf_extra) == exp_size
+        exact_sz, chosen_sz, size_delta, _ = _exact_eol_match(
+            exp_size, act_size, act_size + crlf_extra
         )
         exact_ln = (exp_lines == 0) or (act_lines == exp_lines)
-        exact_ch = (exp_chars == 0) or (
-            act_chars == exp_chars
-            or (act_chars + crlf_extra) == exp_chars
+        utf8_extra = max(0, act_size - act_chars)
+        eff_exp_chars = (
+            max(0, exp_chars - utf8_extra)
+            if (exp_chars > 0 and exp_size > 0 and exp_chars == exp_size and utf8_extra > 0 and exact_sz)
+            else exp_chars
+        )
+        exact_ch, chosen_ch, chars_delta, _ = _exact_eol_match(
+            eff_exp_chars, act_chars, act_chars + crlf_extra
         )
         sz_ok = exact_sz
         ln_ok = exact_ln
@@ -2144,9 +2150,7 @@ def build_bundle_attribute_audit(
             all_three_matched += 1
 
         ts_errs = int(diags_by_file.get(fp, 0))
-        size_delta = (act_size - exp_size) if exp_size > 0 else 0
         lines_delta = (act_lines - exp_lines) if exp_lines > 0 else 0
-        chars_delta = (act_chars - exp_chars) if exp_chars > 0 else 0
 
         reasons: List[str] = []
         if exp_lines > 0 and lines_delta != 0:
@@ -2294,7 +2298,7 @@ def run_pre_compile_ocr_post_process(
         norm_p = _norm_rel(f.get("normalized_path") or f.get("path") or "")
         ext = _norm_ext(f.get("ext"), norm_p)
 
-        if enable_autofix:
+        if enable_autofix and not bool(f.get("all_metrics_match")):
             cleaned, lead_strip, b_fixes, anoms = strip_file_extraction_artifacts(
                 f["raw_content"], ext=ext, file_path=norm_p
             )
@@ -2343,7 +2347,8 @@ def run_pre_compile_ocr_post_process(
         col0_total += len(col0_set)
 
         file_fixes: Dict[int, List[Dict[str, Any]]] = {}
-        if enable_autofix:
+        file_already_exact = bool(f.get("all_metrics_match"))
+        if enable_autofix and not file_already_exact:
             new_lines: List[str] = []
             for idx, ln_txt in enumerate(lines):
                 file_ln = idx + 1

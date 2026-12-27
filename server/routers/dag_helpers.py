@@ -7280,6 +7280,19 @@ async def _execute_dag_group_post_capture_analyzer_impl(
     analyzer_group["filename_repairs_count"] = len(ws_data.get("filename_repairs") or [])
     analyzer_group["bundle_attribute_audit_summary"] = attr_audit_slim
 
+    # When G5 verifies 100% attribute match + 0 AST syntax errors, assure project status is marked
+    # `completed` and broadcast `projects_updated` / `sessions_updated` so Web UI & Android Monitor sync immediately!
+    if (
+        pid
+        and pid != "default"
+        and bool(attr_audit_slim.get("all_attributes_exact_100pct"))
+        and int(comp_slim.get("syntax_errors_count") or 0) == 0
+    ):
+        try:
+            await asyncio.to_thread(db.update_project_status, pid, "completed")
+        except Exception:
+            pass
+
     await state.ws_manager.broadcast({
         "type": "analyzer_workspace_ready",
         "project_id": pid,
@@ -7292,6 +7305,18 @@ async def _execute_dag_group_post_capture_analyzer_impl(
         "filename_repairs_count": len(ws_data.get("filename_repairs") or []),
         "dag": state.dag_state,
     })
+    try:
+        from services.session_manager import list_sessions as _list_sessions_g5
+        await state.ws_manager.broadcast({
+            "type": "projects_updated",
+            "projects": await asyncio.to_thread(db.get_projects),
+        })
+        await state.ws_manager.broadcast({
+            "type": "sessions_updated",
+            "sessions": await asyncio.to_thread(_list_sessions_g5),
+        })
+    except Exception:
+        pass
 
     def _slim_node_res(res_obj: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if not isinstance(res_obj, dict):

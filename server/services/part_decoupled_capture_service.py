@@ -3426,8 +3426,7 @@ async def run_decoupled_part_ocr_reproduction_group(
         state.dag_state["current_active_node"] = None
         return {"status": "cancelled", "group": "part_ocr_reproduction", "project_id": pid, "message": "G4 halted because project was deleted"}
 
-    # Resume fast-path: if 0-gap OCR lines across `1..target_total_lines` are ALREADY persisted in SQLite
-    # (e.g. resuming after a server restart mid-bundle), reuse them directly instead of re-running RapidOCR!
+    # Resume fast-path: ONLY skip RapidOCR if 0-gap lines AND exact `_map.md` attributes are ALREADY assured!
     reused_persisted_ocr = False
     ocr_res: Dict[str, Any] = {}
     if not eff_clear and not force_reocr and not frame_ids and state.document_lines:
@@ -3438,9 +3437,17 @@ async def run_decoupled_part_ocr_reproduction_group(
             frames=existing_frames_pre,
             document_lines=state.document_lines,
             offline_overlay_detected=bool(state.orchestration_state.get("offline_overlay_detected", False)),
-            require_exact_attributes=False,
+            require_exact_attributes=require_exact_attrs,
         )
-        if pre_lines_ta.get("effective_target_lines", 0) > 0 and pre_lines_ta.get("target_lines_assured"):
+        if (
+            pre_lines_ta.get("effective_target_lines", 0) > 0
+            and pre_lines_ta.get("target_lines_assured")
+            and (
+                bool(pre_lines_ta.get("attributes_assured", True))
+                if (require_exact_attrs and pre_lines_ta.get("has_declared_attributes"))
+                else True
+            )
+        ):
             reused_persisted_ocr = True
             ocr_res = {
                 "status": "success",
@@ -3448,7 +3455,7 @@ async def run_decoupled_part_ocr_reproduction_group(
                 "frames_processed": len(existing_frames_pre),
                 "total_document_lines": len(state.document_lines),
                 "message": (
-                    f"Reused persisted 0-gap OCR ({len(state.document_lines):,} lines across "
+                    f"Reused persisted 0-gap 100%-assured OCR ({len(state.document_lines):,} lines across "
                     f"{len(existing_frames_pre)} frames — skipped redundant rescan)"
                 ),
             }
@@ -3592,19 +3599,52 @@ async def run_decoupled_part_ocr_reproduction_group(
     })
     await _broadcast_dag_update("document_assemble")
 
-    file_type_stitch_report: Dict[str, Any] = {}
-    if file_type_stitch_enabled and state.document_lines:
-        proj_fresh = (await asyncio.to_thread(db.get_project, pid) if pid else None) or proj
-        file_type_stitch_report = await asyncio.to_thread(
-            stitch_and_normalize_lines_by_file_type,
-            state.document_lines,
-            project=proj_fresh,
-        )
-        if file_type_stitch_report.get("lines_modified", 0) > 0:
+    # ── STEP 4C: FILE-TYPE SPECIALIST SWARM & CLOSED-LOOP TARGETED RE-OCR BEFORE FINAL ASSEMBLY ──
+    # Runs our `_map.md`-driven per-file-type OCR tuner, closed-loop targeted source-PNG re-OCR,
+    # and whitespace reconciliation FIRST, writing repaired lines directly into `state.document_lines`
+    # & SQLite BEFORE `DocumentAssembleNode`, `verify_part_target_assurance`, markdown export, and G5!
+    swarm_sync_report: Dict[str, Any] = {}
+    if pid and state.document_lines:
+        try:
+            _set_group_status("part_ocr_reproduction", "active", {
+                "percent": 82,
+                "stage": "G4.4b · Running per-file-type OCR specialist tuner & closed-loop targeted re-OCR...",
+                "status": "running",
+            })
+            await _broadcast_dag_update("document_assemble")
+            from services.file_verification_swarm import file_verification_swarm
+            swarm_sync_report = await file_verification_swarm.verify_project_files(
+                pid,
+                run_rapidocr_on_missing=False,
+                broadcast=True,
+            )
             try:
                 await asyncio.to_thread(state.save_persisted_state)
             except Exception:
                 pass
+        except Exception as sw_pre_e:
+            print(f"[G4 File Swarm Pre-Assemble] Non-fatal note: {sw_pre_e}")
+
+    file_type_stitch_report: Dict[str, Any] = {}
+    if file_type_stitch_enabled and state.document_lines:
+        # Only run legacy line-by-line stitcher if swarm didn't already achieve 100% file accuracy
+        swarm_all_matched = bool(
+            swarm_sync_report
+            and int(swarm_sync_report.get("files_processed") or 0) > 0
+            and int(swarm_sync_report.get("files_matched") or 0) == int(swarm_sync_report.get("files_processed") or 0)
+        )
+        if not swarm_all_matched:
+            proj_fresh = (await asyncio.to_thread(db.get_project, pid) if pid else None) or proj
+            file_type_stitch_report = await asyncio.to_thread(
+                stitch_and_normalize_lines_by_file_type,
+                state.document_lines,
+                project=proj_fresh,
+            )
+            if file_type_stitch_report.get("lines_modified", 0) > 0:
+                try:
+                    await asyncio.to_thread(state.save_persisted_state)
+                except Exception:
+                    pass
 
     eff_target_for_da = int(
         proj.get("target_total_lines")
@@ -3748,12 +3788,14 @@ async def run_decoupled_part_ocr_reproduction_group(
         except Exception as exp_e:
             print(f"[G4 Stitch/Reproduce] export note: {exp_e}")
 
-    # Synchronize dynamic session DB (`map_files`, `bundle_maps`, Sandbox files & sidebar chips)
-    # via the File-Type Agent Verification Swarm using the final G4 verified OCR lines!
-    if pid and state.document_lines:
+    # Re-synchronize dynamic session DB (`map_files`, `bundle_maps`, Sandbox files & sidebar chips)
+    # ONLY if attribute reconciliation updated additional lines after the pre-assemble swarm pass!
+    if pid and state.document_lines and (
+        not swarm_sync_report or int(attr_reconciliation_report.get("total_lines_updated") or 0) > 0
+    ):
         try:
             from services.file_verification_swarm import file_verification_swarm
-            await file_verification_swarm.verify_project_files(
+            swarm_sync_report = await file_verification_swarm.verify_project_files(
                 pid,
                 run_rapidocr_on_missing=False,
                 broadcast=True,

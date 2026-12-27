@@ -113,6 +113,8 @@ export interface CaptureWorkspacePanesProps {
   scrollToLineRef: React.MutableRefObject<((lineNumber: number) => void) | null>;
   layout: WorkspaceLayoutController;
   frameActions: FrameAndLineActionsController;
+  projectsPaneContent?: React.ReactNode;
+  projectsCount?: number;
 }
 
 export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
@@ -175,9 +177,12 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   scrollToLineRef,
   layout,
   frameActions,
+  projectsPaneContent,
+  projectsCount = 0,
 }) => {
   const {
     framesPanelWidth, setFramesPanelWidth, inspectorPercent, setInspectorPercent,
+    captureLeftTab, setCaptureLeftTab,
     isDraggingFrames, isDraggingSplit, armedSplitter,
     handleSplitterMouseEnter: onSplitterMouseEnter, handleSplitterMouseLeave: onSplitterMouseLeave,
     handleFramesResizer: onFramesResizer, handleSplitResizer: onSplitResizer,
@@ -401,7 +406,40 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
         </aside>
       ) : (
         <>
-          <aside className="frames-feed-panel" style={{ width: framesMaximized ? '100%' : `${framesPanelWidth}px`, flex: framesMaximized ? '1 1 100%' : 'none', flexShrink: framesMaximized ? 1 : 0 }}>
+          <aside className="frames-feed-panel capture-pane-1" data-testid="capture-pane-1-explorer" style={{ width: framesMaximized ? '100%' : `${framesPanelWidth}px`, flex: framesMaximized ? '1 1 100%' : 'none', flexShrink: framesMaximized ? 1 : 0 }}>
+            {projectsPaneContent && (
+              <div className="capture-left-pane-switcher" role="tablist" aria-label="Left Explorer Pane">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={captureLeftTab === 'projects'}
+                  className={`capture-left-tab-btn ${captureLeftTab === 'projects' ? 'active' : ''}`}
+                  data-testid="pane1-tab-projects"
+                  onClick={() => setCaptureLeftTab('projects')}
+                >
+                  <span>Projects</span>
+                  <span className="capture-left-tab-count">{projectsCount}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={captureLeftTab === 'frames'}
+                  className={`capture-left-tab-btn ${captureLeftTab === 'frames' ? 'active' : ''}`}
+                  data-testid="pane1-tab-frames"
+                  onClick={() => setCaptureLeftTab('frames')}
+                >
+                  <span>{isShowingMapFrames ? 'Map Frames' : 'Frames'}</span>
+                  <span className="capture-left-tab-count">{stripFrames.length}</span>
+                </button>
+              </div>
+            )}
+
+            {projectsPaneContent && captureLeftTab === 'projects' ? (
+              <div className="capture-pane1-projects-host" data-testid="capture-pane1-projects-host">
+                {projectsPaneContent}
+              </div>
+            ) : (
+            <>
             <div className="panel-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                 {!isShowingMapFrames && (
@@ -579,6 +617,8 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
               onOpenTrace={onOpenTrace}
               onDeleteFrame={onDeleteFrame}
             />
+            </>
+            )}
           </aside>
 
           {!framesMaximized && !linesMaximized && !inspectorMinimized && (

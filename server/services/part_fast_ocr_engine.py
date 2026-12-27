@@ -335,13 +335,19 @@ def _decode_single_punct_glyph(sub: np.ndarray, sh: int, scale: float = 1.0) -> 
                         return "{"
                 return "("
 
-    # `=` or `>`
+    # `=` (two horizontal bars with a completely blank horizontal gap in the middle)
+    # NOTE: Never use a catch-all `return ">"` here, because lowercase letters (`r`, `e`, `s`, `n`, `a`, `c`)
+    # share the exact same 5..12px width & 8..12px height bounding box!
     if max(5, int(round(5 * scale))) <= w_span <= max(12, int(round(12 * scale))) and max(4, int(round(4 * scale))) <= h_span <= max(12, int(round(12 * scale))):
         crop = sub[ymin : ymax + 1, :]
         row_ink = crop.any(axis=1)
-        if not row_ink.all():
-            return "="
-        return ">"
+        if not row_ink.all() and h_span <= max(9, int(round(9 * scale))):
+            # Verify both top & bottom bars span at least 70% of width (true `=`, not `:` or `;`)
+            top_w = int(np.count_nonzero(crop[0, :]))
+            bot_w = int(np.count_nonzero(crop[-1, :]))
+            if top_w >= max(4, int(w_span * 0.65)) and bot_w >= max(4, int(w_span * 0.65)):
+                return "="
+        return ""
 
     return ""
 
@@ -464,7 +470,7 @@ def decode_extended_code_glyphs(
 
     decoded = "".join(tokens)
     # Whitelist known clean punctuation/comment/brace/fence patterns so we never mis-decode letters
-    if re.fullmatch(r"(?:```|---|//|/\*\*|\*/|\*|[{}\[\](),.;:=>`\- ]{1,6})", decoded):
+    if re.fullmatch(r"(?:```|---|//|/\*\*|\*/|\*|[{}\[\](),.;:=`\- ]{1,6})", decoded):
         return decoded
     return ""
 
@@ -1649,9 +1655,15 @@ def scan_part_frame_fast(
         so["text"] = s_clean
         so["confidence"] = s_conf
         est_c = _estimate_monospace_char_count(so.get("seg_diff"), s_clean, char_pitch_x=char_pitch_x)
-        width_mismatch = bool(est_c is not None and abs(est_c - len(s_clean)) >= 0.70)
+        delta_w = abs(est_c - len(s_clean)) if est_c is not None else 0.0
+        # Trigger speculative multi-contrast retry only on genuinely low-confidence or >=1.15-char width-drifted
+        # segments; any subtle sub-char mismatch is caught with 0 wasted work by `_map.md`-guided closed-loop re-OCR!
+        width_mismatch = bool(est_c is not None and (delta_w >= 1.15 or (s_conf < 0.90 and delta_w >= 0.70)))
+        rm_i_retry = int(so.get("rm_idx", -1))
+        in_map_file_body = (not map_by_line) or (rm_map_file.get(rm_i_retry) is not None)
         needs_retry = bool(
-            (s_conf < 0.85 or width_mismatch or not s_clean)
+            in_map_file_body
+            and (s_conf < 0.85 or width_mismatch or not s_clean)
             and so.get("seg_bgr") is not None
         )
         if needs_retry:
@@ -1697,9 +1709,9 @@ def scan_part_frame_fast(
 
             # Only escalate to `raw` contrast retry if `sharp` still didn't produce a confident width match!
             still_bad = bool(
-                best_c < 0.90
+                best_c < 0.86
                 or not best_t
-                or (est_c is not None and abs(est_c - len(best_t)) >= 0.70)
+                or (est_c is not None and abs(est_c - len(best_t)) >= 1.10)
             )
             if still_bad and so.get("seg_bgr") is not None:
                 raw_retry_idxs.append(si)

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { startDrag } from '../utils/apiClient';
+import type { SideSheetKind } from '../components/common/ContextualSideSheet';
 
 export interface UseWorkspaceLayoutParams {
   inspectorMode: 'live' | 'single' | 'ocr_inspect';
@@ -15,9 +16,33 @@ export function useWorkspaceLayout({
   setLiveMode,
   setStreamKey,
 }: UseWorkspaceLayoutParams) {
-  const [showStudioDrawer, setShowStudioDrawer] = useState(() => {
-    try { const s = localStorage.getItem('mc_show_studio_drawer'); return s !== null ? s === 'true' : true; } catch { return true; }
+  const [sideSheetKind, setSideSheetKind] = useState<SideSheetKind | null>(null);
+  const showStudioDrawer = sideSheetKind === 'device_studio';
+  const setShowStudioDrawer: Dispatch<SetStateAction<boolean>> = useCallback((next) => {
+    setSideSheetKind((prev) => {
+      const wantOpen = typeof next === 'function' ? next(prev === 'device_studio') : next;
+      if (wantOpen) return 'device_studio';
+      return prev === 'device_studio' ? null : prev;
+    });
+  }, []);
+  const [captureLeftTab, setCaptureLeftTab] = useState<'projects' | 'frames'>(() => {
+    try {
+      const s = localStorage.getItem('mc_capture_left_tab');
+      return s === 'projects' || s === 'frames' ? s : 'frames';
+    } catch {
+      return 'frames';
+    }
   });
+  const handleSelectCaptureLeftTab = useCallback((tab: 'projects' | 'frames') => {
+    setCaptureLeftTab(tab);
+    try { localStorage.setItem('mc_capture_left_tab', tab); } catch {}
+  }, []);
+  const openSideSheet = useCallback((kind: SideSheetKind) => {
+    setSideSheetKind(kind);
+  }, []);
+  const closeSideSheet = useCallback(() => {
+    setSideSheetKind(null);
+  }, []);
   const [studioInitialTab, setStudioInitialTab] = useState<'kiosk' | 'device' | 'processes' | 'telemetry'>('kiosk');
   const [dagMinimized, setDagMinimized] = useState(false);
   const [studioMinimized, setStudioMinimized] = useState(false);
@@ -46,7 +71,7 @@ export function useWorkspaceLayout({
   const splitterHoverTimerRef = useRef<number | null>(null);
 
   const handleCloseStudio = useCallback(() => {
-    setShowStudioDrawer(false);
+    setSideSheetKind((prev) => (prev === 'device_studio' ? null : prev));
     try { localStorage.setItem('mc_show_studio_drawer', 'false'); } catch {}
   }, []);
 
@@ -65,24 +90,18 @@ export function useWorkspaceLayout({
   }, [inspectorMinimized, inspectorMode, setInspectorMode, setLiveMode, setStreamKey]);
 
   const handleToggleStudio = useCallback((tab?: 'kiosk' | 'device' | 'processes' | 'telemetry') => {
-    setInspectorMaximized(false);
-    setFramesMaximized(false);
-    setLinesMaximized(false);
-    if (!showStudioDrawer) {
+    if (sideSheetKind !== 'device_studio') {
       if (tab) setStudioInitialTab(tab);
-      setShowStudioDrawer(true);
+      setSideSheetKind('device_studio');
       setStudioMinimized(false);
       try { localStorage.setItem('mc_show_studio_drawer', 'true'); } catch {}
-    } else if (studioMinimized) {
-      if (tab) setStudioInitialTab(tab);
-      setStudioMinimized(false);
     } else if (tab && studioInitialTab !== tab) {
       setStudioInitialTab(tab);
     } else {
-      setShowStudioDrawer(false);
+      setSideSheetKind(null);
       try { localStorage.setItem('mc_show_studio_drawer', 'false'); } catch {}
     }
-  }, [showStudioDrawer, studioMinimized, studioInitialTab]);
+  }, [sideSheetKind, studioInitialTab]);
 
   const handleToggleFrames = useCallback(() => {
     setInspectorMaximized(false);
@@ -124,7 +143,7 @@ export function useWorkspaceLayout({
     setIsDraggingSplit(true);
     const startX = e.clientX, startPct = inspectorPercent;
     let latestPct = startPct;
-    const denom = window.innerWidth - framesPanelWidth - (showStudioDrawer && !studioMinimized ? studioPanelWidth : 0) - 60;
+    const denom = Math.max(320, window.innerWidth - framesPanelWidth - 48);
     startDrag(
       (m) => { latestPct = Math.max(20, Math.min(80, startPct + ((m.clientX - startX) / denom) * 100)); setInspectorPercent(latestPct); },
       () => { setIsDraggingSplit(false); try { localStorage.setItem('mc_inspector_split_percent', String(latestPct)); } catch {} }
@@ -154,6 +173,8 @@ export function useWorkspaceLayout({
   const toggleMaximizeLines = () => setLinesMaximized((m) => { const n = !m; if (n) { setInspectorMaximized(false); setFramesMaximized(false); setInspectorMinimized(false); } return n; });
 
   return {
+    sideSheetKind, setSideSheetKind, openSideSheet, closeSideSheet,
+    captureLeftTab, setCaptureLeftTab: handleSelectCaptureLeftTab,
     showStudioDrawer, setShowStudioDrawer, studioInitialTab, setStudioInitialTab, handleCloseStudio,
     dagMinimized, setDagMinimized, studioMinimized, setStudioMinimized, studioMaximized, setStudioMaximized,
     framesMinimized, setFramesMinimized, framesMaximized, setFramesMaximized,

@@ -43,6 +43,7 @@ export interface AnalyzerSandboxWorkspaceProps {
   onClearInitialTarget?: () => void;
   onScoresUpdated?: (scores: OcrAndCorrectionScores | null) => void;
   onInspectSourceGutter?: (frameId: string, lineNumber: number, sourceLabel?: string) => void;
+  onOpenFileAudit?: (file: VfsFileEntry) => void;
   syncedLineSelection?: CrossSurfaceLineSync | null;
   onLineSelectionChange?: (payload: Omit<CrossSurfaceLineSync, 'seq'>) => void;
 }
@@ -288,7 +289,7 @@ const SandboxRightPane: React.FC<SandboxRightPaneProps> = ({
 
 export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> = ({
   apiBase, projectId, isActive = true, onDocumentUpdated, initialTarget, onClearInitialTarget,
-  onScoresUpdated, onInspectSourceGutter, syncedLineSelection, onLineSelectionChange,
+  onScoresUpdated, onInspectSourceGutter, onOpenFileAudit, syncedLineSelection, onLineSelectionChange,
 }) => {
   const effectivePid = projectId || 'default';
   const savedInit = useMemo(() => loadAnalyzerSandboxState(effectivePid), [effectivePid]);
@@ -1160,6 +1161,19 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               <Eye size={11} />
               <span>Loupe</span>
             </button>
+            {onOpenFileAudit && activeFile && (
+              <button
+                type="button"
+                className="ui-icon-btn"
+                data-testid="analyzer-open-file-audit-drawer-btn"
+                onClick={() => onOpenFileAudit(activeFile)}
+                style={{ color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.35)', background: 'rgba(16, 185, 129, 0.1)' }}
+                title="Open File Audit & Source PNG Proof in Contextual Slide-Out Drawer"
+              >
+                <CheckCircle2 size={11} />
+                <span>Audit Drawer</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm btn-primary"

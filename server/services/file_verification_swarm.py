@@ -255,23 +255,73 @@ def _run_file_ocr_agent_sync(
 
     # Collect currently verified lines from state.document_lines or SQLite document_lines
     line_map: Dict[int, str] = {}
+    line_diagnostics: Dict[int, Dict[str, Any]] = {}
     for ln in range(lo, hi + 1):
         if ln in state.document_lines:
-            line_map[ln] = _doc_line_text(state.document_lines[ln])
+            dl_entry = state.document_lines[ln]
+            line_map[ln] = _doc_line_text(dl_entry)
+            dl_meta = getattr(dl_entry, "meta", None) if hasattr(dl_entry, "meta") else (dl_entry if isinstance(dl_entry, dict) else None)
+            if isinstance(dl_meta, dict):
+                line_diagnostics[ln] = {
+                    "frame_id": str(dl_meta.get("frame_id") or ""),
+                    "y_top": int(dl_meta.get("y_top") or 0),
+                    "y_bottom": int(dl_meta.get("y_bottom") or 0),
+                    "confidence": float(dl_meta.get("confidence", 0.98) or 0.98),
+                    "est_monospace_chars": dl_meta.get("est_monospace_chars"),
+                    "in_offline_pill_zone": bool(dl_meta.get("in_offline_pill_zone", False)),
+                }
     if len(line_map) < max(1, (end_ln - start_ln + 1)) and project_id:
         try:
             db_lines = db.get_document_lines(project_id) or {}
             for ln in range(lo, hi + 1):
                 if ln not in line_map and ln in db_lines:
                     line_map[ln] = _doc_line_text(db_lines[ln])
+                    if isinstance(db_lines[ln], dict) and ln not in line_diagnostics:
+                        line_diagnostics[ln] = {
+                            "frame_id": str(db_lines[ln].get("frame_id") or ""),
+                            "y_top": 0,
+                            "y_bottom": 0,
+                            "confidence": 0.98,
+                            "est_monospace_chars": None,
+                            "in_offline_pill_zone": False,
+                        }
         except Exception:
             pass
+
+    # Enrich missing pixel geometry (`y_top`, `y_bottom`, `est_monospace_chars`, `frame_id`)
+    # from `state.captured_frames` even when `run_rapidocr_on_missing=False`, so closed-loop
+    # targeted re-OCR & whitespace reconciliation always have exact source-PNG crop coordinates!
+    for cf in covering_frames:
+        fid_c = str(cf.get("frame_id") or "")
+        st_cf = state.captured_frames.get(fid_c) if fid_c else None
+        cf_lines = (st_cf.get("lines") if isinstance(st_cf, dict) else None) or cf.get("lines") or []
+        for item_c in cf_lines:
+            if not isinstance(item_c, dict):
+                continue
+            ln_c = int(item_c.get("line_number") or 0)
+            if not (lo <= ln_c <= hi):
+                continue
+            prev_d = line_diagnostics.get(ln_c)
+            if prev_d is None or int(prev_d.get("y_bottom") or 0) <= int(prev_d.get("y_top") or 0):
+                line_diagnostics[ln_c] = {
+                    "frame_id": fid_c or (prev_d.get("frame_id") if prev_d else ""),
+                    "y_top": int(item_c.get("y_top") or 0),
+                    "y_bottom": int(item_c.get("y_bottom") or 0),
+                    "confidence": float(item_c.get("confidence", 0.98) or 0.98),
+                    "est_monospace_chars": item_c.get("est_monospace_chars"),
+                    "in_offline_pill_zone": bool(item_c.get("in_offline_pill_zone", False)),
+                }
 
     # If lines are still missing and covering frames exist, run `_map.md`-guided fast dark-mode monospace OCR!
     frames_ocr_ran: List[str] = []
     ocr_errors: List[str] = []
-    line_diagnostics: Dict[int, Dict[str, Any]] = {}
     frames_by_id: Dict[str, str] = {}
+    for cf in covering_frames:
+        fid = str(cf.get("frame_id") or "")
+        fn = str(cf.get("filename") or f"{fid}.png")
+        img_path = state.FRAMES_DIR / fn
+        if fid and img_path.exists():
+            frames_by_id[fid] = str(img_path)
     expected_span = max(0, (end_ln - start_ln + 1)) if (start_ln > 0 and end_ln >= start_ln) else 0
     if run_rapidocr_on_missing and covering_frames and (expected_span == 0 or len(line_map) < expected_span):
         try:
@@ -306,6 +356,29 @@ def _run_file_ocr_agent_sync(
                     )
                     extracted = (ocr_out or {}).get("lines") or []
                     img_h_eff = int((ocr_out or {}).get("image_height") or 1080)
+                    lead_cont = (ocr_out or {}).get("leading_wrapped_continuation")
+                    if isinstance(lead_cont, dict) and lead_cont.get("line_number") and lead_cont.get("text"):
+                        lc_ln = int(lead_cont["line_number"])
+                        lc_txt = str(lead_cont["text"]).strip()
+                        if lo <= lc_ln <= hi and lc_ln in line_map and lc_txt:
+                            prev_lc = line_map[lc_ln].rstrip()
+                            if lc_txt not in prev_lc:
+                                sep_lc = "" if prev_lc.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`")) else " "
+                                line_map[lc_ln] = f"{prev_lc}{sep_lc}{lc_txt}"
+                                state.document_lines[lc_ln] = state.MasterLine(
+                                    line_map[lc_ln],
+                                    line_number=lc_ln,
+                                    gutter_number=lc_ln,
+                                    confidence=0.98,
+                                    frame_id=fid,
+                                    status="verified",
+                                    is_wrapped=True,
+                                )
+                                if project_id:
+                                    try:
+                                        db.save_document_line(project_id, lc_ln, line_map[lc_ln], True, frame_id=fid)
+                                    except Exception:
+                                        pass
                     for item in extracted:
                         if not isinstance(item, dict):
                             continue

@@ -1563,20 +1563,26 @@ def join_wrapped_row_slices(row_texts: List[str]) -> str:
     Preserves exact continuous strings when wrapped at the right column margin (~96 chars)
     and inserts a single space when wrapped early at a word/attribute boundary.
     """
-    cleaned = [str(t).strip() for t in row_texts if str(t).strip()]
-    if not cleaned:
+    non_empty = [str(t).rstrip() for t in row_texts if str(t).strip()]
+    if not non_empty:
         return ""
-    out = cleaned[0]
+    # Preserve exact leading indentation of the first visual row while stripping continuation rows
+    out = non_empty[0]
+    cleaned = [out.strip()] + [t.strip() for t in non_empty[1:]]
     for idx in range(1, len(cleaned)):
         nxt = cleaned[idx]
         last_row = cleaned[idx - 1]
         # If the previous visual row wrapped early (< 86 chars) at a whitespace boundary
-        # or ends with a quoted attribute / punctuation followed by an identifier, join with space
+        # or ends with a quoted attribute / arrow `=>` / punctuation followed by a token, join with space
         if (
             len(last_row) < 86
             and " " in last_row
             and not last_row.endswith(("\\", "/", "-", "_"))
-            and (last_row[-1] in ('"', "'", ",", ";", ":", ")", "]") or nxt[0].isalnum())
+            and (
+                last_row[-1] in ('"', "'", ",", ";", ":", ")", "]", ">")
+                or last_row.endswith("=>")
+                or nxt[0].isalnum()
+            )
         ):
             out = out + " " + nxt
         else:
