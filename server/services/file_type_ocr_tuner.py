@@ -595,12 +595,16 @@ def apply_filetype_tuning_rules(
                 _set(idx, cur2, "JSON_UUID_ZERO")
                 cur = cur2
 
-            # Fix semver OR `11` -> `||` inside `"node": "^22.18.0 11 ^24.0.0 11 >=26.0.0"`
-            if any(op in cur for op in ("^", ">=", "<=", "~")) and " 11 " in cur:
-                cur2 = re.sub(r"(?<=\d)\s+11\s+(?=[\^~><=\d])", " || ", cur)
+            # Fix semver OR (`11`, `|↓`, `↓|`, `|↑`, `Il`) -> `||` and caret `"A8.71.1"` -> `"^8.71.1"` in package.json semver ranges
+            if any(op in cur for op in ("^", ">=", "<=", "~")) and any(tok in cur for tok in (" 11 ", "|↓", "↓|", "|↑", "↑|", " Il ", " lI ")):
+                cur2 = re.sub(r"(?<=\d)\s+(?:11|\|↓|↓\||\|↑|↑\||Il|lI)\s+(?=[\^~><=\d])", " || ", cur)
                 if cur2 != cur:
                     _set(idx, cur2, "JSON_SEMVER_OR_PIPES")
                     cur = cur2
+            cur2 = re.sub(r'(:\s*")A(\d+\.\d+\.\d+")', r'\1^\2', cur)
+            if cur2 != cur:
+                _set(idx, cur2, "JSON_SEMVER_CARET_A")
+                cur = cur2
 
             # Fix leading digit `1` before lowercase letters in JSON identifier keys (`"1ib":` -> `"lib":`, `"jet-1ogger":` -> `"jet-logger":`)
             cur2 = re.sub(r'("(?:\w+-)?)(1)([a-z]{2,}")(\s*:)', r'\1l\3\4', cur)
@@ -755,6 +759,17 @@ def apply_filetype_tuning_rules(
             cur2 = cur
             cur2 = re.sub(r"\b1ogger\.", "logger.", cur2)
             cur2 = re.sub(r"\.0K\b", ".OK", cur2)
+            # Missing space after `from` in import/export (`from'#src/...` -> `from '#src/...`)
+            cur2 = re.sub(r"\bfrom(['\"`])", r"from \1", cur2)
+            # Missing space after `?:` in optional parameter type (`_additionalCoverage?:boolean` -> `_additionalCoverage?: boolean`)
+            cur2 = re.sub(r"([A-Za-z_$][A-Za-z0-9_$]*\?:)(string|number|boolean|unknown|any|void|null|undefined)\b", r"\1 \2", cur2)
+            # ESLint / JS numeric rule value `O` misread for `0` (`"indent": O.` / `"indent": O,` -> `"indent": 0,`)
+            cur2 = re.sub(r'^(\s*"[a-z0-9@/_-]+":\s*)O([.,]\s*)$', lambda m: f"{m.group(1)}0,{m.group(2)[1:]}", cur2)
+            # Missing closing `>` on nested generic method call (`fn<Outer<Inner>(arg)` -> `fn<Outer<Inner>>(arg)`)
+            if "<" in cur2 and ">(" in cur2 and "=>" not in cur2.split(">(", 1)[0]:
+                pre_call = cur2.split(">(", 1)[0]
+                if pre_call.count("<") == pre_call.count(">") + 2:
+                    cur2 = cur2.replace(">(", ">>(", 1)
             cur2 = re.sub(r"^(\s*)-json\(", r"\1.json(", cur2)
             # Standalone unused parameter `_` misread as `-`: `async (-, res) =>` / `(-, res) =>` -> `(_, res) =>`
             cur2 = re.sub(r"\(\s*-\s*,\s*([A-Za-z_$])", r"(_, \1", cur2)
@@ -1001,6 +1016,10 @@ def apply_filetype_tuning_rules(
             # Single-quoted scalar with `*` / `-` quote corruption (`ScriptArguments: *"..." "..."-` or `default: '22.x*`)
             cur2 = re.sub(r"(:\s*)'([^'\n]+)\*\s*$", r"\1'\2'", cur2)
             cur2 = re.sub(r'(:\s*)\*("[^"\n]+(?:\s+"[^"\n]+)*")-\s*$', r"\1'\2'", cur2)
+            # Stray trailing `.` after YAML mapping key (`inputs:.` -> `inputs:`)
+            cur2 = re.sub(r"^(\s*[A-Za-z_][A-Za-z0-9_-]*:)\.\s*$", r"\1", cur2)
+            # Azure Pipelines `##vso[task.setvariable Variable=NAMEJ$(...)` -> closing `]` misread as `J` before `$(`
+            cur2 = re.sub(r"(##vso\[[^\]]+?)J(\$\()", r"\1]\2", cur2)
             # Restore exact declared parameter casing (`parameters.uselinting` -> `parameters.useLinting`)
             if declared_params and "parameters." in cur2:
                 cur2 = re.sub(

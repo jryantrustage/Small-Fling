@@ -28,7 +28,7 @@ async function getFinancialInstitution(
 }
 
 async function getMetadata(
-  -partnercode: string,
+  _partnercode: string,
 ): Promise<MetadataResponse> {
   const response = await MockRepo.readResponse<MetadataResponse>(
     RESPONSE_DIR,
@@ -52,6 +52,6 @@ async function getCarriers(
 
 export default {
   getFinancialInstitution,
-  getMetadata.
-  getCarriers.
+  getMetadata,
+  getCarriers,
 } as const;

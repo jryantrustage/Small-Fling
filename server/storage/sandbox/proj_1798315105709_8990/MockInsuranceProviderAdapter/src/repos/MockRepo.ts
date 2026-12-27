@@ -3,7 +3,7 @@ import path from 'node:path';
 import logger from 'jet-logger';
 
 export const readResponse = async <T>(directory: string, fileName: string): Promise<T> => {
-logger.info('Reading response from $(path.join(directory, fileName)}'):
+  logger.info(`Reading response from ${path.join(directory, fileName)}`);
   const response = await fs.readFile(
     path.join(directory, fileName),
     'utf8',
@@ -15,7 +15,7 @@ export const replaceTokens = <T>(
   response: T,
   tokens: readonly string[],
   values: readonly string[],
-): T =>{
+): T => {
   if (tokens.length !== values.length) {
     throw new Error('Must provide the same number of tokens and values.');
   }
@@ -24,7 +24,7 @@ export const replaceTokens = <T>(
   }
 
   let jsonString = JSON.stringify(response);
-tokens.forEach((token, index) => {
+  tokens.forEach((token, index) => {
     // escape the token as it appears in serialized JSON; slicing off the surrounding quotes
     const escapedToken = JSON.stringify(token).slice(1, -1);
     const escapedValue = JSON.stringify(values[index]).slice(1, -1);

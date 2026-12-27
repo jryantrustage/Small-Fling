@@ -18,7 +18,7 @@ const DOCUMENTS = BASE + DOCUMENTS_BASE;
 const Paths = {
   PATH: BASE,
   Health: {
-      PATH: *",
+      PATH: '',
       Info: ep(BASE, '/info', 'GET'),
       Health: ep(BASE, '/health', 'GET'),
       Live: ep(BASE, '/live', 'GET'),
@@ -26,26 +26,26 @@ const Paths = {
   Organization: {
       PATH: ORGANIZATION_BASE,
       Get: {
-        ...ep(ORGANIZATION_BASE, "/:contractNumber', 'GET').
-format: (contractNumber: string) =>'${ORGANIZATION_BASE}/organization/${pp(contractNumber)}*
+        ...ep(ORGANIZATION_BASE, '/:contractNumber', 'GET'),
+format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(contractNumber)}`
       },
   },
   Life: {
     PATH: LIFE_BASE,
     PostGenerateQuote: ep(LIFE, '/generate-quote', 'POST'),
-    PostcreateApplication: ep(LIFE, '/applications', 'POST'),
+    PostcreateApplication: ep(LIFE, '/applications','POST'),
     GetApplication: {
-      ...ep(LIFE, "/applications/:appId', 'GET'),
-      format: (appId: string) =>`${LIFE}/applications/${pp(appId)}`,
+      ...ep(LIFE, '/applications/:appId', 'GET'),
+      format: (appId: string) => `${LIFE}/applications/${pp(appId)}`,
     },
     UpdateApplication: {
-      ...ep(LIFE, "/applications/:appId', 'PUT').
-      format: (appId: string) =>`${LIFE}/applications/${pp(appId)}`,
+      ...ep(LIFE, '/applications/:appId', 'PUT'),
+      format: (appId: string) => `${LIFE}/applications/${pp(appId)}`,
     },
-    PostStartEApp: ep(LIFE, "/start-eapp', 'POST').
+    PostStartEApp: ep(LIFE, '/start-eapp', 'POST'),
     GetHealthQuestionsRaw: {
       ...ep(LIFE, "/health-questions-raw", 'GET'),
-format: (productCode: string, state: string, additionalCoverage?: boolean) =>`${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}$(additionalCoverage ?&additionalCoverage=${pp(additionalCoverage)}" : `"}",
+format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}${additionalCoverage ? `&additionalCoverage=${pp(additionalCoverage)}` : ''}`,
     },
     PostSubmitApplication: {
       ...ep(LIFE, '/submit-application/:appId', 'POST'),
@@ -55,21 +55,21 @@ format: (productCode: string, state: string, additionalCoverage?: boolean) =>`${
   Documents: {
     PATH: DOCUMENTS_BASE,
     Content: {
-      ...ep(DOCUMENTS, '/:appId/documents/:documentId/content', 'GET').
+      ...ep(DOCUMENTS, '/:appId/documents/:documentId/content', 'GET'),
       format: (appId: string, documentId: string) =>
-        `${DOCUMENTS}/${pp(appId)}/documents/${pp(documentId)}/content`.
+        `${DOCUMENTS}/${pp(appId)}/documents/${pp(documentId)}/content`,
     },
   },
   Agents: {
-      PATH: '",
+      PATH: '',
       LicenseInfoGet: {
           ...ep(BASE, '/agent-license-info/:agentId', 'GET'),
           format: (agentId: string) => `${BASE}/agent-license-info/${pp(agentId)}`,
       },
       LicenseStatesGet: {
-         ...ep(BASE, '/public/agent-license-states/:agentId', 'GET'),
+          ...ep(BASE, '/public/agent-license-states/:agentId', 'GET'),
           format: (agentId: string) =>
-            `${BASE}/public/agent-license-states/${pp(agentId}`,
+            `${BASE}/public/agent-license-states/${pp(agentId)}`,
       },
   },
   Partner: {
@@ -80,21 +80,21 @@ format: (productCode: string, state: string, additionalCoverage?: boolean) =>`${
         `${PARTNER}/financial-institutions/${pp(routingNumber)}`,
     },
     Metadata: {
-      ...ep(PARTNER, '/metadata/:partnercode', 'GET').
+      ...ep(PARTNER, '/metadata/:partnercode', 'GET'),
       format: (partnercode: string) =>
-        `${PARTNER}/metadata/${pp(partnercode}`,
+        `${PARTNER}/metadata/${pp(partnercode)}`,
     },
     Carriers: {
       ...ep(PARTNER, '/carriers', 'GET'),
     }
   },
   VoiceSignatures: {
-  PATH: '',
+    PATH: '',
     Start: ep(BASE, VOICE_SIGNATURE_BASE, 'POST'),
     Session: {
       ...ep(BASE, `${VOICE_SIGNATURE_BASE}/:sessionId`, 'GET'),
       format: (sessionId: string | number) =>
-        `${VOICE_SIGNATURE}/${pp(sessionId)}`,
+'$ {VOICE_SIGNATURE) /$ (pp(sessionId)',
     },
     Status: ep(BASE, '/voice-status/', 'GET'),
   },

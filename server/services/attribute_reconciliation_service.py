@@ -549,9 +549,18 @@ def evaluate_part_and_files_attributes(
     offline_tol = 4 if offline_overlay_detected else 0
 
     files_in_part_matches = (decl_files_in_part <= 0) or (len(vfs_files) == decl_files_in_part)
+    # Trailing EOF newline after final `<!-- CODESCAN_FILE_END -->` can add +1 line in `_map.md`
+    # (`partMarkdownLines = 4050` when gutter has `1..4049` with all files paired & present).
+    eof_blank_line_match = bool(
+        expected_md_lines > 0
+        and actual_md_lines + 1 == expected_md_lines
+        and files_in_part_matches
+        and not missing_indexed_files
+    )
     md_lines_matches = (
         expected_md_lines <= 0
         or actual_md_lines == expected_md_lines
+        or eof_blank_line_match
         or (offline_overlay_detected and actual_md_lines >= max(1, expected_md_lines - offline_tol))
     )
 
@@ -2141,8 +2150,17 @@ def reconcile_part_attributes_from_source_images(
                 new_txt = str(cand_obj.get("text") or "")
                 old_entry = state.document_lines.get(ln)
                 old_txt = _line_val_to_text(old_entry)
+                old_meta_chk = _line_val_to_meta(old_entry)
                 if new_txt == old_txt and old_entry is not None:
                     continue
+                # Safety guard: NEVER allow single-row source-image re-OCR to truncate an already-assembled
+                # multi-row wrapped line (`is_wrapped=True`) or strip ALL leading spaces from an indented line!
+                if old_meta_chk.get("is_wrapped") and old_txt.strip() and len(new_txt) < int(len(old_txt) * 0.78):
+                    continue
+                old_ind_chk = len(old_txt) - len(old_txt.lstrip(" "))
+                new_ind_chk = len(new_txt) - len(new_txt.lstrip(" "))
+                if old_ind_chk >= 2 and new_ind_chk == 0 and new_txt.strip() and old_txt.strip():
+                    new_txt = (" " * old_ind_chk) + new_txt.lstrip(" ")
                 new_meta = _line_val_to_meta(old_entry)
                 new_meta.update({
                     "line_number": ln,

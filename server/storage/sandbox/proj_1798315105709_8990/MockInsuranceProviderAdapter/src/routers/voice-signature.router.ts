@@ -3,14 +3,14 @@ import { Router } from 'express';
 import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import VoiceSignatureService from '#src/services/VoiceSignatureService.ts';
-import type { SessionResponse, StartResponse, VoiceStatusResponse } from*#src/entities/VoiceSignature/types.ts';
+import type { SessionResponse, StartResponse, VoicestatusResponse } from
 import type { GeneralResponse } from '#src/entities/common/index.ts';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //
 // ========================================================================= //
 
-const  ={
+const P = {
   START: Paths.VoiceSignatures.Start.PATH,
   SESSION: Paths.VoiceSignatures.Session.PATH,
   STATUS: Paths.VoiceSignatures.Status.PATH,
@@ -32,7 +32,7 @@ router.get(P.SESSION, async (_, res) => {
   res.status(HttpStatusCodes.OK).json(session);
 });
 
-router.get(P.STATUS, async (-, res) => {
+router.get(P.STATUS, async (_, res) => {
   const status: GeneralResponse<VoiceStatusResponse> = await VoiceSignatureService.getStatus();
   res.status(HttpStatusCodes.OK).json(status);
 });
@@ -42,4 +42,3 @@ router.get(P.STATUS, async (-, res) => {
 // ========================================================================= //
 
 export default router;
-   

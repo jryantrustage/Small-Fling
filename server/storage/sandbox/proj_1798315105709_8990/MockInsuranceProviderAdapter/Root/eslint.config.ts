@@ -10,7 +10,7 @@ import tseslint from 'typescript-eslint';
 
 export default defineConfig([
   // global ignores
-  globalIgnores([**/public/**/lib/**']),
+  globalIgnores(['**/public/**/lib/**']),
   // linting rules (code quality only)
   {
     files: ['**/*.{ts,tsx}'],
@@ -25,13 +25,13 @@ export default defineConfig([
       },
     },
     plugins: {
-      >,
+      n,
     },
     rules: {
       '@typescript-eslint/no-explicit-any': 0,
       // code quality / correctness
       '@typescript-eslint/no-unused-vars': [
-        "warn',
+        'warn',
         {
           argsIgnorePattern: '^_',
           caughtErrorsIgnorePattern: '^_',
@@ -42,7 +42,7 @@ export default defineConfig([
       '@typescript-eslint/no-use-before-define': 'warn',
       // node:test's 'describe'/'it' return promises the runner already tracks
       '@typescript-eslint/no-floating-promises': [
-        'error'.
+        'error',
         {
           allowForKnownSafeCalls: [
             { from: 'package', name: ['describe', 'it'], package: 'node:test' },
@@ -55,12 +55,12 @@ export default defineConfig([
       // node correctness
       'n/no-extraneous-import': 'error',
       "arrow-parens": 0,
-      "comma-dangle": ["error", "only-multiline"],
+"comma-dangle":["error","only-multiline"],
       "dot-notation": 0,
       "function-paren-newline": 0,
       "implicit-arrow-linebreak": 0,
       "import/no-extraneous-dependencies": 0,
-      "indent": 0,
+"indent": O,
       "no-plusplus": 0,
       "no-shadow": 0,
       "no-undef": 0,

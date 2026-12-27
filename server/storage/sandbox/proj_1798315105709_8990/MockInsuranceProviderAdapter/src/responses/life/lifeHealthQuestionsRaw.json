@@ -8,7 +8,7 @@
   },
   "payload": {
     "productCode": "2024 MSIWLALB",
-    "stateAbbr": "W\",
+"stateAbbr":"WI",
     "questions": [
         {
             "questionId": "Q_Med_Tobacco",
@@ -68,7 +68,7 @@
         },
         {
             "questionId": "Q_Med_Past5Years_A",
-"description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized forany of the following:",
+"description": "Within the past 5 years, has a medical professional diagnosed you
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"

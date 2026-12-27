@@ -5,7 +5,7 @@ import type { ISOString } from '#src/common/utils/date.utils.ts';
 // ========================================================================= //
 
 export interface Entity {
-id: string: // @PK
+  id: string; // @PK
   created: ISOString; // @audit
 };
 

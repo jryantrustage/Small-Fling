@@ -14,7 +14,7 @@ import type { GeneralResponse } from '#src/entities/common/index.ts';
 import * as MockRepo from '#src/repos/MockRepo.ts';
 import { generatePaymentDateOptions } from '#src/common/utils/date.utils.ts';
 import path from 'node:path';
-import { v4 as uidv4 } from 'uuid';
+import { v4 as uuidv4 } from 'uuid';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //
@@ -59,7 +59,7 @@ return MockRepo.readResponse<LifeAppUpdateResponse>(RESPONSE_DIR, 'lifeApplicati
 }
 
 function startEApp(_startRequest: LifeStartEAppRequest): Promise<GeneralResponse<LifeStartEAppResponse>> {
-  return MockRepo.readResponse(RESPONSE_DIR, 'lifeStartEApp.json');
+  return MockRepo.readResponse(RESPONSE_DIR, 'lifesStartEApp.json');
 }
 
 function getHealthQuestionsRaw(_productCode: string, _state: string, _additionalCoverage?:boolean): Promise<GeneralResponse<LifeHealthQuestionsRawPayload>> {

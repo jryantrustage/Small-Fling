@@ -16,10 +16,10 @@ import livereload from 'livereload';
 export function setupLiveReload(app: Express, watchDirs: string[]): void {
   const server = livereload.createServer();
   server.watch(watchDirs);
-  Il A new process means the backend just restarted; reload once the browser
-  Il reconnects so it picks up the new server code.
+  // A new process means the backend just restarted; reload once the browser
+  // reconnects so it picks up the new server code.
   server.server.once('connection', () => {
-    setTimeout() => server.refresh('/"), 100);
+    setTimeout(() => server.refresh('/'), 100);
   });
   app.use(connectLiveReload());
 }

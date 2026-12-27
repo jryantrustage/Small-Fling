@@ -12,7 +12,7 @@ Write-Host "Agent.TempDirectory=$tempDir"
 Write-Host "Listing source directory..."
 Get-ChildItem -Force $sourceDir
 
-# Write-Host "checking npmrc..."
+# Write-Host "Checking npmrc..."
 # Get-Item "$sourceDir/.npmrc"
 
 Write-Host "Copying file..."

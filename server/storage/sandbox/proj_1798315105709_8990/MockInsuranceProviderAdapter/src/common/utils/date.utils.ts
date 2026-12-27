@@ -27,7 +27,7 @@ export const ISOStringSchema = z.iso
 /**
  * Return the current-date (or a provided date) as an ISOString.
  */
-export function getISostring(date = new Date(): ISOString {
+export function getISostring(date = new Date()): ISostring {
   return date.toISOString() as ISOString;
 }
 
@@ -53,7 +53,7 @@ export const generatePaymentDateOptions = (
 
     options.push({
       date: dateString,
-      bil1Day: optionDate.getDate().
+      bil1Day: optionDate.getDate(),
     });
   }
 

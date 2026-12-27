@@ -1655,6 +1655,29 @@ async def _sequential_rescan_all_frames_task_impl(
                         )
                         continue
                     if l_item.get("is_wrapped") and not blank_locked:
+                        existing_w = state.document_lines.get(ln)
+                        ex_w_meta = getattr(existing_w, "meta", {}) if (existing_w and hasattr(existing_w, "meta")) else {}
+                        cur_in_pill_w = bool(l_item.get("in_offline_pill_zone", False))
+                        # Never let an offline-pill-occluded or shorter clipped wrap overwrite a cleaner full wrapped line!
+                        if (
+                            existing_w is not None
+                            and ex_w_meta.get("is_wrapped")
+                            and cur_in_pill_w
+                            and not ex_w_meta.get("in_offline_pill_zone", False)
+                            and len(str(existing_w)) >= len(final_txt)
+                        ):
+                            continue
+                        wrap_extra: Dict[str, Any] = {
+                            "confidence": l_item.get("confidence", 0.99),
+                            "in_offline_pill_zone": cur_in_pill_w,
+                            "wrapped_line_count": int(l_item.get("wrapped_line_count") or len(item_vrows or [1])),
+                        }
+                        if l_item.get("y_top") is not None:
+                            wrap_extra["y_top"] = int(l_item.get("y_top") or 0)
+                        if l_item.get("y_bottom") is not None:
+                            wrap_extra["y_bottom"] = int(l_item.get("y_bottom") or 0)
+                        if l_item.get("est_monospace_chars") is not None:
+                            wrap_extra["est_monospace_chars"] = float(l_item.get("est_monospace_chars"))
                         state.append_wrapped_continuation_line(
                             ln,
                             fid,
@@ -1663,15 +1686,18 @@ async def _sequential_rescan_all_frames_task_impl(
                             page_index=finfo.get("page_index"),
                             visual_rows=item_vrows,
                             wrap_telemetry=None,
-                            confidence=l_item.get("confidence", 0.99),
+                            **wrap_extra,
                         )
                         continue
                     existing = state.document_lines.get(ln)
                     meta = getattr(existing, "meta", {}).copy() if (existing and hasattr(existing, "meta")) else (dict(existing) if isinstance(existing, dict) else {})
                     cur_in_pill = bool(l_item.get("in_offline_pill_zone", False))
-                    # Never let an offline-pill-occluded bottom row overwrite a clean non-occluded line!
-                    if existing is not None and cur_in_pill and not meta.get("in_offline_pill_zone", False) and str(existing).strip():
-                        continue
+                    # Never let an offline-pill-occluded or clipped non-wrapped bottom row overwrite a clean or full wrapped line!
+                    if existing is not None and str(existing).strip():
+                        if cur_in_pill and not meta.get("in_offline_pill_zone", False):
+                            continue
+                        if meta.get("is_wrapped") and not l_item.get("is_wrapped") and len(str(existing)) > len(final_txt) + 4:
+                            continue
                     meta.update({
                         "line_number": ln,
                         "gutter_number": ln,

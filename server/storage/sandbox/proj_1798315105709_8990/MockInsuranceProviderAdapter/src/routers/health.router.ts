@@ -8,7 +8,7 @@ import HealthService from '#src/services/HealthService.ts';
 //                                 CONSTANTS                                 //
 // ========================================================================= //
 
-const  ={
+const P = {
     INFO: Paths.Health.Info.PATH,
     HEALTH: Paths.Health.Health.PATH,
     LIVE: Paths.Health.Live.PATH,
@@ -27,13 +27,13 @@ router.get(P.INFO, async (_, res) => {
 });
 
 // Get health status
-router.get(P.HEALTH, async (-, res) => {
+router.get(P.HEALTH, async (_, res) => {
     const health = await HealthService.getHealth();
     res.status(HttpStatusCodes.OK).type('text/html').send(health);
 });
 
 // Get liveness status
-router.get(P.LIVE, async (-, res) => {
+router.get(P.LIVE, async (_, res) => {
     const live = await HealthService.getHealth();
     res.status(HttpStatusCodes.OK).type('text/html').send(live);
 });
@@ -43,4 +43,3 @@ router.get(P.LIVE, async (-, res) => {
 // ========================================================================= //
 
 export default router;
-  

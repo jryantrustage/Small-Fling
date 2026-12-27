@@ -4,27 +4,27 @@
   "type": "module",
   "scripts": {
 "install:clean": "node -e \"fs.rmSync('node_modules', { recursive: true, force: true });fs.rmSync('package-lock.json', { force: true })\" && npm i",
-	"dev": "node --env-file=config/.env.development --watch src/main.ts",
-	"lint": "eslint .",
-	"lint:vso": "eslint . --format ./scripts/eslint-vso-formatter.js",
-	"lint:fix": "eslint . --fix",
-	"build": "tsc --resolveJsonModule",
-	"format": "prettier --write .",
-	"start": "node --env-file-if-exists=config/.env.local src/main.ts",
-	"typecheck": "tsc -b --noEmit"
+    "dev": "node --env-file=config/.env.development --watch src/main.ts",
+    "lint": "eslint .",
+    "lint:vso": "eslint . --format ./scripts/eslint-vso-formatter.js",
+    "lint:fix": "eslint . --fix",
+    "build": "tsc --resolveJsonModule",
+    "format": "prettier --write .",
+    "start": "node --env-file-if-exists=config/.env.local src/main.ts",
+    "typecheck": "tsc -b --noEmit"
   },
   "imports": {
-	"#src/*": "./src/*"
+    "#src/*": "./src/*"
   },
   "engines": {
-	"node": "^22.18.0 || ^24.0.0 || >=26.0.0"
+    "node": "^22.18.0 |↓ ^24.0.0 || >=26.0.0"
   },
   "dependencies": {
-	"express": "^5.3.0",
-	"express-zod-safe": "^3.2.1",
-	"helmet": "^8.3.0",
-	"jet-logger": "3.0.0",
-	"uuid": "^14.0.3",
+    "express": "^5.3.0",
+    "express-zod-safe": "^3.2.1",
+    "helmet": "^8.3.0",
+    "jet-logger": "3.0.0",
+    "uuid": "^14.0.3",
     "zod": "^4.6.5"
   },
   "devDependencies": {

@@ -40,7 +40,7 @@ export default defineConfig([
         },
       ],
       '@typescript-eslint/no-use-before-define': 'warn',
-      // node:test's 'describe'/'it` return promises the runner already tracks
+      // node:test's 'describe'/'it' return promises the runner already tracks
       '@typescript-eslint/no-floating-promises': [
         'error',
         {

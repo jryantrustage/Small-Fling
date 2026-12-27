@@ -10,7 +10,7 @@
     "applicationId": "{(appId})",
     "application": {
       "status": "InProgress",
-      "subStatus": "InProgress"
+      "substatus": "InProgress"
     },
     "underwriting": {
       "status": "Incomplete"

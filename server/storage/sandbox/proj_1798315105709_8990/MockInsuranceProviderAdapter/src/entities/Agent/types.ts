@@ -23,6 +23,6 @@ export type LicenseStatesResponse = {
     result: ResultInfo;
     payload: {
         agentId: string;
-licensedstates: string[];
+        licensedStates: string[];
     };
 };

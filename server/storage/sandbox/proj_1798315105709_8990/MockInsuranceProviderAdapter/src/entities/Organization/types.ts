@@ -42,7 +42,7 @@ export type OrganizationInfoResponse = {
     "mailPrimaryLine": "5700 Cleveland St",
     "mailCity": "Virginia Beach",
     "mailStateAbbreviation": "VA",
-    "mai1Zip": "23462-1752",
+    "mailZip": "23462-1752",
     "webAddress": "http://ww.chartway.com",
     "phoneNumber": "7575521000",
     "faxNumber": "7576718705",

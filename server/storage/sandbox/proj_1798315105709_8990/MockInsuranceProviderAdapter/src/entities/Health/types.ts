@@ -16,7 +16,7 @@ export type InfoResponse = {
         LifeSA: string;
         LifeAuthPwd: string;
         LifeTokenUrl: string;
-        LifeTokenclient: string;
+        LifeTokenClient: string;
         LifeQuoteService: string;
         LifeApplicationService: string;
         PartnerAPI: string;

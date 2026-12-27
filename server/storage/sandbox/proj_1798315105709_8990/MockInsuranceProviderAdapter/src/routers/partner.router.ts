@@ -8,7 +8,7 @@ import PartnerService from '#src/services/PartnerService.ts';
 //                                 CONSTANTS                                 //
 // ========================================================================= //
 
-const = {
+const P = {
   FINANCIAL_INSTITUTIONS: Paths.Partner.FinancialInstitutions.PATH,
   METADATA: Paths.Partner.Metadata.PATH,
   CARRIERS: Paths.Partner.Carriers.PATH,

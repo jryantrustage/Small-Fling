@@ -91,7 +91,7 @@ stages:
           inputs:
             workingFile: '$(Agent.TempDirectory)/authenticated.npmrc'
         - script: |
-echo "##vso[task.setvariable variable=NPM_CONFIG_USERCONFIG]$(Agent.TempDirectory)/authenticated.npmrc"
+            echo "##vso[task.setvariable Variable=NPM_CONFIG_USERCONFIGJ$(Agent.TempDirectory)/authenticated.npmrc"
 
             echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG"
 
@@ -103,7 +103,7 @@ echo "##vso[task.setvariable variable=NPM_CONFIG_USERCONFIG]$(Agent.TempDirector
             version: ${{ parameters.nodeVersion }}
         - task: Npm@1
           displayName: 'npm install'
-          inputs:
+          inputs:.
             command: custom
             verbose: false
             customCommand: 'install --ignore-scripts'

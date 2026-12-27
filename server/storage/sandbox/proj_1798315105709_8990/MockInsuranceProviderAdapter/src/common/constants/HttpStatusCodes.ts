@@ -2,7 +2,7 @@ import type { ValueOf } from '../utils/validators.ts';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //
-//  / /
+// ========================================================================= //
 
 /**
  * Hypertext Transfer Protocol (HTTP) response status codes.
@@ -27,7 +27,7 @@ const HttpStatusCodes = {
 
   /**
 * A WebDAV request may contain many sub-requests involving file operations, requiring a longtime to complete the request.
-* This code indicates that the server has received and is processing the request, but noresponse is available yet.
+respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
    * This prevents the client from timing out and assuming the request was lost.
    */
   PROCESSING: 102,
@@ -83,7 +83,7 @@ const HttpStatusCodes = {
   MULTI_STATUS: 207,
 
   /**
-* The members of a DAV binding have already been enumerated in a preceding part of the(multistatus) response,
+(muitihtammberepnsAvbinding havealready beenenumerated inapreceding partofthe
    * and are not being included again.
    */
   ALREADY_REPORTED: 208,
@@ -126,7 +126,7 @@ const HttpStatusCodes = {
 
   /**
 * Indicates that the resource has not been modified since the version specified by therequest headers If-Modified-Since or If-None-Match.
-* In such case, there is no need to retransmit the resource since the client still has apreviously-downloaded copy.
+previusyowneadeherepysnoned toretranmit theresourcesince the client stihasa
    */
   NOT_MODIFIED: 304,
 
@@ -144,7 +144,7 @@ const HttpStatusCodes = {
 
   /**
    * SINCE HTTP/1.1
-* In this case, the request should be repeated with another URI; however, future requestsshould still use the original URI.
+shuthiithhginahould be reeated with anotherURI;howeverfuture request
 * In contrast to how 302 was historically implemented, the request method is not allowed tobe changed when reissuing the original request.
    * For example, a POST request should be repeated using another POST request.
    */
@@ -152,7 +152,7 @@ const HttpStatusCodes = {
 
   /**
    * The request and all future requests should be repeated using another URI.
-* 307 and 308 parallel the behaviors of 302 and 301, but do not allow the HTTP method tochange.change.
+* 307 and 308 parallel the behaviors of 302 and 301, but do not allow the HTTP method tochange.khange.
 * So, for example, submitting a form to a permanently redirected resource may continuesmoothly.
    */
   PERMANENT_REDIRECT: 308,
@@ -226,7 +226,7 @@ const HttpStatusCodes = {
    * Clients such as search engines should remove the resource from their indices.
 * Most use cases do not require clients and search engines to purge the resource, and a "404Not Found" may be used instead.
    */
-GONE: 410,
+  GONE: 410,
 
   /**
 * The request did not specify the length of its content, which is required by the requestedresource.
@@ -257,7 +257,7 @@ GONE: 410,
   UNSUPPORTED_MEDIA_TYPE: 415,
 
   /**
-* The client has asked for a portion of the file (byte serving), but the server cannot supplythat portion.
+that Pbetient hasasked for aportionof the file(byte serving),but the server cannot supy
 * For example, if the client asked for a part of the file that lies beyond the end of thefile.
    * Called "Requested Range Not Satisfiable" previously.
    */

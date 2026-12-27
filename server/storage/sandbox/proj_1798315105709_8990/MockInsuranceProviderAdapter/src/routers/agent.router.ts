@@ -9,7 +9,7 @@ import AgentService from '#src/services/AgentService.ts';
 // ========================================================================= //
 
 // Shorthand for the path strings
-const  ={
+const P = {
   LICENSE_GET: Paths.Agents.LicenseInfoGet.PATH,
   LICENSE_STATES_GET: Paths.Agents.LicenseStatesGet.PATH,
 } as const;

@@ -20,7 +20,7 @@
     "LifeQuoteService": "https://mock-quote.example.invalid",
     "LifeApplicationService": "https://mock-application.example.invalid",
     "PartnerAPI": "https://mock-partner.example.invalid",
-  "OrganizationAPI": "https://mock-organization.example.invalid",
+    "OrganizationAPI": "https://mock-organization.example.invalid",
     "LifeSubscriptionkey": "mock-life-subscription-key",
     "SigApiService": "https://mock-signature.example.invalid",
     "SigApiSubscriptionkey": "mock-signature-subscription-key",

@@ -16,7 +16,7 @@ const HttpStatusCodes = {
    * (in the case of a request for which a body needs to be sent; for example, a POST request).
 * Sending a large request body to a server after a request has been rejected for inappropriate headers would be inefficient.
 * To have a server check the request's headers, a client must send Expect: 100-continue as aheader in its initial request
-* and receive a 10o Continue status code in response before sending the body. The response417 Expectation Failed indicates the request should not be continued.
+* and receive a 100 Continue status code in response before sending the body. The response417 Expectation Failed indicates the request should not be continued.
    */
   CONTINUE: 100,
 

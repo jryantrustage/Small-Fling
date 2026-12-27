@@ -29,5 +29,5 @@ export type MetadataResponse = {
 
 export type CarriersResponse = {
   result: ResultInfo;
-I payload: string[];
+  payload: string[];
 };

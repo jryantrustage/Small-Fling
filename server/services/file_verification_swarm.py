@@ -376,7 +376,7 @@ def _run_file_ocr_agent_sync(
                                 )
                                 if project_id:
                                     try:
-                                        db.save_document_line(project_id, lc_ln, line_map[lc_ln], True, frame_id=fid)
+                                        db.save_document_line(project_id, lc_ln, line_map[lc_ln], confidence=1.0, frame_id=fid, verified=True)
                                     except Exception:
                                         pass
                     for item in extracted:
@@ -416,7 +416,7 @@ def _run_file_ocr_agent_sync(
                                 )
                                 if project_id:
                                     try:
-                                        db.save_document_line(project_id, ln_i, txt_i, True, frame_id=fid)
+                                        db.save_document_line(project_id, ln_i, txt_i, confidence=1.0, frame_id=fid, verified=True)
                                     except Exception:
                                         pass
                     frames_ocr_ran.append(fid)
@@ -623,7 +623,7 @@ def _run_filetype_specialist_agent_sync(
                 state.document_lines[ln_fix] = new_val
             if project_id:
                 try:
-                    db.save_document_line(project_id, ln_fix, new_val, True, frame_id=fid_keep)
+                    db.save_document_line(project_id, ln_fix, new_val, confidence=1.0, frame_id=fid_keep, verified=True)
                 except Exception:
                     pass
 
@@ -945,7 +945,18 @@ def _run_attribute_comparison_agent_sync(
         if not chars_ok:
             mismatch_reasons.append(f"chars mismatch (map={eff_exp_chars} vs ocr={chosen_chars})")
     else:
-        chosen_chars = int(ocr_result.get("ocr_chars_lf") or 0)
+        # Honor the same EOL convention (`crlf`, `crlf_eof`, `lf_eof`, `lf`) matched by `bytes`
+        # so part-level `sum(ocr_chars)` accurately matches `_map.md` `partTotalChars`!
+        c_lf = int(ocr_result.get("ocr_chars_lf") or 0)
+        c_crlf = int(ocr_result.get("ocr_chars_crlf") or 0)
+        if bytes_eol_mode == "crlf_eof":
+            chosen_chars = c_crlf + 2
+        elif bytes_eol_mode == "crlf":
+            chosen_chars = c_crlf
+        elif bytes_eol_mode == "lf_eof":
+            chosen_chars = c_lf + 1
+        else:
+            chosen_chars = c_lf
 
     # 10. Boundary Markers Paired (`CODESCAN_FILE_START` + `CODESCAN_FILE_END`)
     markers_ok = bool(ocr_result.get("markers_paired"))

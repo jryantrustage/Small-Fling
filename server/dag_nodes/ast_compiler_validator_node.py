@@ -403,6 +403,14 @@ class AstCompilerValidatorNode(BaseDagNode):
                     applied_cand = ""
                     applied_via = ""
                     for cand_txt, via_tag in candidate_entries[:6]:
+                        # Guard: NEVER accept destructive heals that comment out live code or truncate >35% of a line!
+                        if (
+                            cand_txt.lstrip().startswith("//")
+                            and not orig_line_txt.lstrip().startswith("//")
+                        ):
+                            continue
+                        if len(orig_line_txt.strip()) >= 12 and len(cand_txt.strip()) < int(len(orig_line_txt.strip()) * 0.65):
+                            continue
                         trial_lines = list(code_lines)
                         trial_lines[file_line - 1] = cand_txt
                         trial_entry = dict(file_entry)
@@ -502,7 +510,7 @@ class AstCompilerValidatorNode(BaseDagNode):
                         )
                     if h_pid:
                         try:
-                            await asyncio.to_thread(_db_ast.save_document_line, h_pid, g_ln, h_txt, True, frame_id=h_fid)
+                            await asyncio.to_thread(_db_ast.save_document_line, h_pid, g_ln, h_txt, confidence=1.0, frame_id=h_fid, verified=True)
                         except Exception:
                             pass
             if project_id:

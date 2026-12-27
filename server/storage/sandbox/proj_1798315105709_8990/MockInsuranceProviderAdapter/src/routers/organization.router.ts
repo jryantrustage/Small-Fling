@@ -8,7 +8,7 @@ import OrganizationService from '#src/services/OrganizationService.ts';
 // ========================================================================= //
 
 // Shorthand for the path strings
-const = {
+const P = {
   GET: Paths.Organization.Get.PATH,
 } as const;
 

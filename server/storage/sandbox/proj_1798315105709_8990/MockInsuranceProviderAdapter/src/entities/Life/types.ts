@@ -5,16 +5,16 @@ import type { ResultInfo } from '#src/entities/common/entity-base-types.ts';
 // ========================================================================= //
 
 export type LifeQuoteRequest = {
-serviceProvider?: string; I/ Service Provider to use (optional). Defaults to 'TruStage', theonly option at the moment.
+serviceProvider?: string; // Service Provider to use (optional). Defaults to 'TruStage', theonly option at the moment.
 channel: string; // Channel applied thru (use 'Online' not 'WEB') (required, defaults to'Online').
-  primaryContractNumber: string; I/ Partner 8-digit contract number (field required).
-secondaryContractNumber?: string: // Credit Union 8-digit contract number to attributeapplication to if applicable. Example: 04502863 (Chartway)
-residenceStateAbbr?: string; I/ two letter state abbreviation (required if no zip codeprovided).provided).
+  primaryContractNumber: string; // Partner 8-digit contract number (field required).
+secondaryContractNumber?: string; // Credit Union 8-digit contract number to attributeapplication to if applicable. Example: 04502863 (Chartway)
+residenceStateAbbr?: string; // two letter state abbreviation (required if no zip codeprovided).provided).
   residenceZipCode?: string; // 5 digit zip code (required if no state abbreviation provided).
-  dateofBirth: string; I/ date of birth [YYYY-MM-DD] (required).
-  sexAssignedatBirth: string; I/ sex at birth ['M' for male, 'F' for female] (required).
-  tobaccoUse?: boolean; I/ does the applicant use tobacco products [Yes/No] (optional).
-  billingFrequency?: string; I/ Examples: Monthly, Quarterly, Semiannual, Annual, None
+  dateOfBirth: string; // date of birth [YYYY-MM-DD] (required).
+  sexAssignedatBirth: string; // sex at birth ['M' for male, 'F' for female] (required).
+  tobaccoUse?: boolean; // does the applicant use tobacco products [Yes/No] (optional).
+  billingFrequency?: string; // Examples: Monthly, Quarterly, Semiannual, Annual, None
 billingMethod?: string; // Examples: ACH, AutomaticWithdraw, CheckFree, CouponBilling,CreditCard, DirectBill, FamilyGroup, GovernmentAllotment, ListBill, NotBilled, PAC. StatementByMail
   minPremium?: number; // Optional
   maxPremium?: number; // Optional
@@ -24,9 +24,9 @@ productCode: string; //Optional for mocking responses, but not needed for Consum
 
 export type LifeQuoteCoverageOption = {
   billingMethod: string,
-  billingFrequency: string.
+  billingFrequency: string;
   underwritingClassCode: string,
-  underwritingDescription: string.
+  underwritingDescription: string;
   coveragePremiums: {
     coverage: number;
     premium: number;
@@ -34,7 +34,7 @@ export type LifeQuoteCoverageOption = {
 }
 
 export type LifeQuoteRider = {
-  productCode: string.
+  productCode: string;
   typoe: string;
   description: string;
   minimumIssueAge?: number;

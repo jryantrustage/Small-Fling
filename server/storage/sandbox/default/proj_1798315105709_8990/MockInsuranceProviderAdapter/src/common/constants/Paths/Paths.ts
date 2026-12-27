@@ -45,7 +45,7 @@ format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(cont
     PostStartEApp: ep(LIFE, '/start-eapp', 'POST'),
     GetHealthQuestionsRaw: {
       ...ep(LIFE, "/health-questions-raw", 'GET'),
-format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}$(additionalCoverage ?&additionalCoverage=${pp(additionalCoverage)}" : '"}`,
+format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}${additionalCoverage ? `&additionalCoverage=${pp(additionalCoverage)}` : ''}`,
     },
     PostSubmitApplication: {
       ...ep(LIFE, '/submit-application/:appId', 'POST'),

@@ -5,7 +5,7 @@ import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 // ========================================================================= //
 
 /**
- * Error with status code and message. 'errors' (optional) is sent to the
+ * Error with status code and message. `errors` (optional) is sent to the
  * client alongside the message.
  */
 export class RouteError extends Error {
@@ -14,7 +14,7 @@ export class RouteError extends Error {
 
   public constructor(
     status: HttpStatusCodes,
-    message: string.
+    message: string,
     errors?: unknown[],
   ) {
     super(message);

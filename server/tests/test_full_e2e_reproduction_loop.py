@@ -218,3 +218,66 @@ def test_load_bundle_map_snapshot_prefers_audited_over_empty_alias(tmp_path, mon
     assert data is not None
     assert data["bundle_id"] == "bundle_mockadapter"
     assert "bundle_mockadapter_map.json" in path_str
+
+
+def test_wrapped_line_stitch_preserves_indent_spaces_and_dedups_short_tail():
+    """Single-frame wrapped lines preserve leading indent & word-wrap spacing; multi-frame tails never duplicate."""
+    from services.wrap_gutter_stamp_service import stitch_wrapped_page_chunks
+
+    single_txt = '    "install:clean": "node -e \\"fs.rmSync(\'a\'); fs.rmSync(\'b\')\\" && npm i",'
+    out1, _ = stitch_wrapped_page_chunks([{
+        "frame_id": "f1",
+        "text": single_txt,
+        "visual_rows": [
+            '    "install:clean": "node -e \\"fs.rmSync(\'a\');',
+            'fs.rmSync(\'b\')\\" && npm i",',
+        ],
+        "is_root_chunk": True,
+        "page_index": 1,
+        "order_idx": 0,
+    }])
+    assert out1 == single_txt
+
+    # Leading wrapped continuation `care?",` already at tail of chunk 0 must NOT duplicate!
+    root_json = '            "description": "Are you advised to receive hospice care?",'
+    out2, _ = stitch_wrapped_page_chunks([
+        {"frame_id": "f1", "text": root_json, "visual_rows": ['            "description": "Are you advised to receive hospice', 'care?",'], "is_root_chunk": True, "page_index": 1, "order_idx": 0},
+        {"frame_id": "f2", "text": 'care?",', "visual_rows": None, "is_root_chunk": False, "page_index": 2, "order_idx": 1},
+    ])
+    assert out2 == root_json
+
+
+def test_specialist_tuner_fixes_from_space_nested_generic_semver_and_yaml():
+    cfg_ts = get_ocr_tuning_for_file("src/services/LifeService.ts", ".ts")
+    ts_in = [
+        "import { Foo } from'#src/entities/Foo.ts';",
+        "const r = readResponse<GeneralResponse<Foo>(DIR, 'a.json');",
+        "function f(flag?:boolean) { return flag; }",
+        '      "indent": O.',
+    ]
+    ts_out, _ = apply_filetype_tuning_rules(ts_in, [1, 2, 3, 4], cfg_ts, full_path="src/services/LifeService.ts", ext=".ts")
+    assert ts_out[0] == "import { Foo } from '#src/entities/Foo.ts';"
+    assert ts_out[1] == "const r = readResponse<GeneralResponse<Foo>>(DIR, 'a.json');"
+    assert ts_out[2] == "function f(flag?: boolean) { return flag; }"
+    assert ts_out[3] == '      "indent": 0,'
+
+    cfg_json = get_ocr_tuning_for_file("package.json", ".json")
+    j_in = [
+        "{",
+        '  "node": "^22.18.0 |↓ ^24.0.0 || >=26.0.0",',
+        '  "typescript-eslint": "A8.71.1"',
+        "}",
+    ]
+    j_out, _ = apply_filetype_tuning_rules(j_in, [1, 2, 3, 4], cfg_json, full_path="package.json", ext=".json")
+    assert j_out[1] == '  "node": "^22.18.0 || ^24.0.0 || >=26.0.0",'
+    assert j_out[2] == '  "typescript-eslint": "^8.71.1"'
+
+    cfg_yml = get_ocr_tuning_for_file("pipelines/stageBuild.yml", ".yml")
+    y_in = [
+        "          inputs:.",
+        '            echo "##vso[task.setvariable Variable=NPM_CONFIG_USERCONFIGJ$(Agent.TempDirectory)/a"',
+    ]
+    y_out, _ = apply_filetype_tuning_rules(y_in, [1, 2], cfg_yml, full_path="pipelines/stageBuild.yml", ext=".yml")
+    assert y_out[0] == "          inputs:"
+    assert y_out[1] == '            echo "##vso[task.setvariable Variable=NPM_CONFIG_USERCONFIG]$(Agent.TempDirectory)/a"'
+

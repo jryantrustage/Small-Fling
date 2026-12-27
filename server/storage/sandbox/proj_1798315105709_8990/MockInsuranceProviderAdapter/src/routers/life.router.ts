@@ -9,13 +9,13 @@ import type { LifeAppCreateRequest, LifeQuoteRequest, LifeStartEAppRequest } fro
 // ========================================================================= //
 
 // Shorthand for the path strings
-const  ={
+const P = {
   PostGenerateQuote: Paths.Life.PostGenerateQuote.PATH,
   PostCreateApplication: Paths.Life.PostCreateApplication.PATH,
   GetApplication: Paths.Life.GetApplication.PATH,
   UpdateApplication: Paths.Life.UpdateApplication.PATH,
-  PostStartEApp: Paths.Life.PostStartEApp.PATH.
-  GetHealthQuestionsRaw: Paths.Life.GetHealthQuestionsRaw.PATH.
+  PostStartEApp: Paths.Life.PostStartEApp.PATH,
+  GetHealthQuestionsRaw: Paths.Life.GetHealthQuestionsRaw.PATH,
   PostSubmitApplication: Paths.Life.PostSubmitApplication.PATH,
 } as const;
 
@@ -50,7 +50,7 @@ router.get(P.GetHealthQuestionsRaw, async (req, res) => {
   const healthQuestionsRaw = await LifeService.getHealthQuestionsRaw(
     productCode as string,
     state as string.
-    additionalCoverage === 'true'
+    additionalCcoverage === 'true'
   );
   res.status(HttpStatusCodes.OK).json(healthQuestionsRaw);
 });
@@ -74,5 +74,5 @@ router.put<{ appId: string }>(P.UpdateApplication, async (req, res) => {
 // ========================================================================= //
 //                                  EXPORT                                   //
 // ========================================================================= //
-   
+
 export default router;

@@ -925,7 +925,11 @@ def append_wrapped_continuation_line(
     ln = int(line_number)
     fid = str(frame_id or f"page_{page_index or 0}")
     clean_chunk = str(chunk_text or "")
-    clean_rows = [str(r).strip() for r in (visual_rows or []) if str(r).strip()]
+    raw_vrows = [str(r) for r in (visual_rows or []) if str(r).strip()]
+    clean_rows = [
+        (r.rstrip() if (idx_r == 0 and is_root_chunk) else r.strip())
+        for idx_r, r in enumerate(raw_vrows)
+    ]
     wt = wrap_telemetry if isinstance(wrap_telemetry, dict) else {}
 
     existing = document_lines.get(ln)
@@ -1006,7 +1010,20 @@ def append_wrapped_continuation_line(
             "order_idx": ord_i,
         })
 
-    if chunk_entries:
+    if len(chunk_entries) == 1 and chunk_entries[0].get("text"):
+        # Single-frame wrapped line already assembled with exact monospace indentation & word-wrap
+        # space physics by `part_fast_ocr_engine` — NEVER strip/re-join its visual_rows!
+        full_text = str(chunk_entries[0]["text"])
+        stitch_report = {
+            "total_pages": 1,
+            "total_visual_rows": len(chunk_entries[0].get("visual_rows") or [full_text]),
+            "total_chars": len(full_text),
+            "total_overlap_rows_deduped": 0,
+            "total_flat_chars_deduped": 0,
+            "continuity_verified": True,
+            "boundaries": [],
+        }
+    elif chunk_entries:
         full_text, stitch_report = stitch_wrapped_page_chunks(chunk_entries)
     else:
         full_text = clean_chunk

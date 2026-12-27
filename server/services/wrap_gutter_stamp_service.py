@@ -610,6 +610,18 @@ def _dedup_flat_text_overlap(prev_text: str, next_text: str, *, min_overlap: int
     if not n:
         return p, 0
 
+    # 0. Short trailing continuation already present at end of `p` (e.g. `leading_wrapped_continuation`
+    #    like `care?",`, `resources`, `provided).`, or 1-char OCR variant `change.` vs `khange.`!)
+    p_r = p.rstrip()
+    n_s = n.strip()
+    if n_s and p_r:
+        if p_r.endswith(n_s):
+            return p_r, len(n_s)
+        if len(n_s) <= 80 and len(p_r) >= len(n_s):
+            tail_cmp = p_r[-len(n_s):]
+            if SequenceMatcher(None, tail_cmp.lower(), n_s.lower(), autojunk=False).ratio() >= 0.72:
+                return p_r, len(n_s)
+
     # 1. Exact suffix == prefix check (fastest, O(max_overlap))
     cap = min(max_overlap, len(p), len(n))
     for L in range(cap, min_overlap - 1, -1):
@@ -627,12 +639,12 @@ def _dedup_flat_text_overlap(prev_text: str, next_text: str, *, min_overlap: int
         deduped = (len(p) - cut_p) + m.b
         return p[:cut_p] + n[m.b:], deduped
 
-    # No overlap detected — join cleanly
-    try:
-        from ocr_engine import join_wrapped_row_slices
-        return join_wrapped_row_slices([p, n]), 0
-    except Exception:
-        return p + n, 0
+    # No overlap detected — join cleanly preserving `p`'s leading indentation and word-wrap spacing
+    no_space_tail = p_r.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`", "?", "&", "="))
+    no_space_head = n_s.startswith((".", ",", ";", ":", ")", "]", "}"))
+    if no_space_tail or no_space_head:
+        return p_r + n_s, 0
+    return p_r + " " + n_s, 0
 
 
 def stitch_wrapped_page_chunks(
@@ -682,6 +694,19 @@ def stitch_wrapped_page_chunks(
 
     ordered = sorted(chunk_entries, key=_sort_key)
 
+    # Single-chunk fast path: preserve exact monospace indentation & word-wrap spacing already built by OCR
+    if len(ordered) == 1 and str(ordered[0].get("text") or ""):
+        txt0 = str(ordered[0]["text"])
+        return txt0, {
+            "total_pages": 1,
+            "total_visual_rows": len([r for r in (ordered[0].get("visual_rows") or []) if str(r).strip()]) or 1,
+            "total_chars": len(txt0),
+            "total_overlap_rows_deduped": 0,
+            "total_flat_chars_deduped": 0,
+            "continuity_verified": True,
+            "boundaries": [],
+        }
+
     all_have_rows = all(
         isinstance(e.get("visual_rows"), list) and len([r for r in e["visual_rows"] if str(r).strip()]) > 0
         for e in ordered
@@ -692,7 +717,10 @@ def stitch_wrapped_page_chunks(
     total_flat_deduped = 0
 
     if all_have_rows:
-        stitched_rows: List[str] = [str(r).strip() for r in ordered[0]["visual_rows"] if str(r).strip()]
+        raw_first = [str(r) for r in ordered[0]["visual_rows"] if str(r).strip()]
+        stitched_rows: List[str] = [
+            (r.rstrip() if i_r == 0 else r.strip()) for i_r, r in enumerate(raw_first)
+        ]
         for i in range(1, len(ordered)):
             prev_e = ordered[i - 1]
             cur_e = ordered[i]
@@ -731,9 +759,12 @@ def stitch_wrapped_page_chunks(
     acc_text = ""
     acc_rows: List[str] = []
     for i, cur_e in enumerate(ordered):
-        cur_rows = [str(r).strip() for r in (cur_e.get("visual_rows") or []) if str(r).strip()]
-        cur_txt = join_wrapped_row_slices(cur_rows) if cur_rows else str(cur_e.get("text") or "").strip()
-        if not cur_txt:
+        raw_cur_rows = [str(r) for r in (cur_e.get("visual_rows") or []) if str(r).strip()]
+        cur_rows = [(r.rstrip() if (i == 0 and i_r == 0) else r.strip()) for i_r, r in enumerate(raw_cur_rows)]
+        raw_e_txt = str(cur_e.get("text") or "")
+        # Prefer `cur_e["text"]` when available (preserves exact leading spaces & word-wrap spacing!)
+        cur_txt = raw_e_txt.rstrip() if raw_e_txt.strip() else (join_wrapped_row_slices(cur_rows) if cur_rows else "")
+        if not cur_txt.strip():
             continue
         if i == 0 or not acc_text:
             acc_text = cur_txt

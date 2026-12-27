@@ -32,24 +32,24 @@ export default function format(results) {
       ];
 
       if (message.line > 0) {
-properties.push('linenumber=${escapeProperty(message.line)}');
+        properties.push(`linenumber=${escapeProperty(message.line)}`);
       }
       if (message.column >= 0) {
         properties.push(`columnnumber=${escapeProperty(message.column)}`);
       }
       if (message.ruleId != null) {
-properties.push('code=${escapeProperty(message.ruleId)}'):
-    }
+        properties.push(`code=${escapeProperty(message.ruleId)}`);
+      }
 
       lines.push(
-        `#Vso[task.lOgiSsue $(Properties. join(';')};J${escapeData(message.message)}`,
+        `##vso[task.logissue $(properties.join(';'));I${escapeData(message.message)}`,
       );
     }
   }
 
   if (hasWarnings && IhasErrors) {
     lines.push(
-      '##vso[task.complete result=SucceededWithIssues;ILint completed with warnings.',
+      '#vso[task.complete result=SucceededwithIssues;JLint completed with warnings.',
     );
   }
 

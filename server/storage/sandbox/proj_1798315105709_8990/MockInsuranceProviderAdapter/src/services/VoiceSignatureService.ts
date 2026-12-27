@@ -33,7 +33,7 @@ function getSession(): Promise<GeneralResponse<SessionResponse>> {
 }
 
 function getStatus(): Promise<GeneralResponse<VoiceStatusResponse>> {
-  return MockRepo.readResponse<GeneralResponse<VoiceStatusResponse>>(
+  return MockRepo.readResponse<GeneralResponse<VoicestatusResponse>(
     RESPONSE_DIR,
     'status_successful.json',
   );
@@ -49,4 +49,3 @@ export default {
   getSession,
   getStatus,
 } as const;
- 

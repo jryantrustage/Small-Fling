@@ -9,7 +9,7 @@ type HttpVerb = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 // ========================================================================= //
 
 /**
- * 'ep' stands for "Endpoint"
+ * `ep` stands for "Endpoint"
  */
 export function ep<V extends HttpVerb>(base: string, path: string, verb: V) {
   const template = `${base}${path}`;
@@ -22,7 +22,7 @@ export function ep<V extends HttpVerb>(base: string, path: string, verb: V) {
 }
 
 /**
- * 'pp' stands for path params
+ * `pp` stands for path params
  */
 export function pp(param: string | number | boolean): string {
   return encodeURIComponent(param);
