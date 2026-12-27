@@ -1,17 +1,20 @@
-{
-  "result": {
-    "code": "0,",
-    "message": "success",
-    "apiVer": "1.0.0",
-    "correlationId": "efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
-    "errors": []
-  },
-  "payload": {
-    "agentId": "12345",
-    "licensedStates": [
-      "WI",
-      "IL",
-      "MN"
-    ]
-  }
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

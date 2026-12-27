@@ -1239,9 +1239,11 @@ async def align_viewport_for_auto_resume(
         )
         resume_pd_from_parent = int((resume_wt or {}).get("pd_from_parent") or state.orchestration_state.get("wrap_pd_from_parent") or 0)
         resume_pd_from_top = int((resume_wt or {}).get("pd_from_top") or state.orchestration_state.get("wrap_pd_from_top") or 0)
-        resume_ov_up = int((resume_wt or {}).get("overlap_up_arrows") if (resume_wt and resume_wt.get("overlap_up_arrows") is not None) else 2)
+        resume_ov_up = max(3, int((resume_wt or {}).get("overlap_up_arrows") if (resume_wt and resume_wt.get("overlap_up_arrows") is not None) else 3))
         resume_top_anc = str((resume_wt or {}).get("top_text_anchor") or state.orchestration_state.get("top_text_anchor") or "")
         resume_bot_anc = str((resume_wt or {}).get("bottom_text_anchor") or state.orchestration_state.get("bottom_text_anchor") or "")
+        resume_tgt_top_anc = str((resume_wt or {}).get("target_top_text_anchor") or state.orchestration_state.get("target_top_text_anchor") or "")
+        resume_bot_win = list((resume_wt or {}).get("bottom_anchor_window") or state.orchestration_state.get("bottom_anchor_window") or [])
         target_total_resume = int(resume_info.get("target_total_lines") or 0)
 
         # If resuming a zero-gutter wrap frame whose anchors were not persisted yet (e.g. historical Part 7 frames),
@@ -1271,6 +1273,7 @@ async def align_viewport_for_auto_resume(
         if resume_char_mode and resume_pd_from_parent > 0 and resume_char_line > 0:
             from services.adb_service import dispatch_pagedown_wrap_step, navigate_to_wrap_position
             already_on_last_wrap = False
+            already_on_next_wrap = False
             if cur_top == 0 and resume_body_lum < 110.0 and snap and len(snap) >= 2000:
                 try:
                     import cv2 as _cv2_chk
@@ -1286,17 +1289,49 @@ async def align_viewport_for_auto_resume(
                             b_c = _cv2_chk.cvtColor(last_ref_img[int(h_c * 0.25):int(h_c * 0.85), int(w_c * 0.08):int(w_c * 0.92)], _cv2_chk.COLOR_BGR2GRAY)
                             if float(_np_chk.mean(_np_chk.abs(a_c.astype(_np_chk.float32) - b_c.astype(_np_chk.float32)))) < 1.2:
                                 already_on_last_wrap = True
-                        if not already_on_last_wrap and (resume_top_anc or resume_bot_anc):
+                        if not already_on_last_wrap and resume_top_anc:
                             loc_chk = await asyncio.to_thread(
                                 locate_character_anchor_row,
                                 cur_im_chk,
-                                resume_top_anc or resume_bot_anc,
+                                resume_top_anc,
                                 dpi_factor=dpi_factor,
                             )
                             if loc_chk and loc_chk.get("found"):
                                 already_on_last_wrap = True
+                        if not already_on_last_wrap and (resume_bot_anc or resume_tgt_top_anc or resume_bot_win):
+                            loc_next = await asyncio.to_thread(
+                                locate_character_anchor_row,
+                                cur_im_chk,
+                                resume_bot_anc,
+                                resume_tgt_top_anc,
+                                resume_bot_win,
+                                dpi_factor=dpi_factor,
+                            )
+                            if loc_next and loc_next.get("found"):
+                                already_on_next_wrap = True
                 except Exception:
                     pass
+
+            if already_on_next_wrap:
+                msg = (
+                    f"🔄 Auto-Resume Verified on next wrap page past L{resume_char_line}+PD{resume_pd_from_parent} "
+                    f"(bottom anchor visible) → capturing immediately without extra PD ✔"
+                )
+                state.latest_telemetry["status_message"] = msg
+                await emit_dag_telemetry_event(
+                    category="PACER", message=msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
+                )
+                state.orchestration_state["auto_resume_aligned_at_mono"] = time.monotonic()
+                return {
+                    "status": "already_aligned_next_wrap",
+                    "resume_method": "pd_wrap_already_on_next_page",
+                    "expected_top": resume_char_line,
+                    "actual_top": resume_char_line,
+                    "actual_bottom": resume_char_line,
+                    "last_bottom_line": last_bot,
+                    "character_tracking_mode": True,
+                    "wrap_telemetry": resume_wt,
+                }
 
             if already_on_last_wrap:
                 await dispatch_pagedown_wrap_step(

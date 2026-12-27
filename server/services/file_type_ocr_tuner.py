@@ -788,9 +788,28 @@ def apply_filetype_tuning_rules(
             # Arrow function `async (req, res} => (` -> `async (req, res) => {`
             cur2 = re.sub(r"\(([^()\{\}]+)\}\s*=>", r"(\1) =>", cur)
             cur2 = re.sub(r"=>\s*\(\s*$", "=> {", cur2) if not nxt.startswith("(") and (nxt.startswith(("const ", "let ", "var ", "return ", "if ", "try ", "await ", "res.", "throw ")) or re.match(r"^[A-Za-z_$][A-Za-z0-9_$.]*\(", nxt)) else cur2
-            # Missing `{` on `async()=>` / `async () =>` before an indented block body (`try {`, `const `, `return `, etc.)
-            if re.match(r"^(\s*)async\s*\(\s*\)\s*=>\s*$", cur2) and nxt.startswith(("try", "const ", "let ", "var ", "return ", "if ", "await ", "throw ")):
-                cur2 = re.sub(r"async\s*\(\s*\)\s*=>\s*$", "async () => {", cur2)
+            # Missing `{` on `async()=>` / `async () =>` / `async ()">` (either standalone or end of `test('...', async()=>`) before an indented block body
+            if re.search(r"async\s*\(\s*\)\s*(?:=>|[\"\']>|->)\s*$", cur2) and (
+                nxt.startswith(("try", "const ", "let ", "var ", "return ", "if ", "await ", "throw ", "expect(", "handler.", "jest."))
+                or re.match(r"^[A-Za-z_$][A-Za-z0-9_$.]*\(", nxt)
+            ):
+                cur2 = re.sub(r"async\s*\(\s*\)\s*(?:=>|[\"\']>|->)\s*$", "async () => {", cur2)
+            # Empty object literal `{}` inside parens read as `(f}` / `(t}` (`init || (f} as RequestInit)`)
+            cur2 = re.sub(r"\([ft]\}", "({}", cur2)
+            # Object literal in array `[t prop:` -> `[{ prop:`
+            cur2 = re.sub(r"\[\s*t\s+([A-Za-z_$][A-Za-z0-9_$]*\s*:)", r"[{ \1", cur2)
+            # `!==` operator misread as `[=-` or `[==` (`if (fullName [=- undefined)`)
+            cur2 = re.sub(r"\s+\[=[-=]\s+", " !== ", cur2)
+            # Standalone empty array argument `-],` / `-]` -> `[],` / `[]`
+            cur2 = re.sub(r"^(\s*)-(\]\s*[,;]?)\s*$", r"\1[\2", cur2)
+            # Trailing `:` instead of `;` on type assertion statement (`} as unknown as Foo:` -> `} as unknown as Foo;`)
+            cur2 = re.sub(r"(\}\)?\s+as\s+[A-Za-z_$][A-Za-z0-9_$.<>\[\]\s|&]*?):(\s*)$", r"\1;\2", cur2)
+            # Inline TS object type property separator `:` instead of `;` (`=> any: set: (` -> `=> any; set: (`)
+            cur2 = re.sub(r"(=>\s*[A-Za-z_$][A-Za-z0-9_$.<>\[\]]*):(\s+[A-Za-z_$][A-Za-z0-9_$]*\??\s*:)", r"\1;\2", cur2)
+            # Extra duplicated `)` in `if (expr)) {` (`if (cnt >0)) {` -> `if (cnt > 0) {`)
+            if re.match(r"^\s*(?:if|while|for)\s*\(", cur2) and cur2.count(")") == cur2.count("(") + 1 and re.search(r"\)\)\s*\{\s*$", cur2):
+                cur2 = re.sub(r"([<>!=]=?)(\d+)\)\)\s*\{\s*$", r"\1 \2) {", cur2)
+                cur2 = re.sub(r"\)\)\s*\{\s*$", ") {", cur2)
             # Object-returning arrow `key: () =>(f` / `key:() =>(` followed by object property lines -> `key: () => ({`
             if re.search(r"=>\s*\([ft]?\s*$", cur2) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*:", nxt):
                 cur2 = re.sub(r":\s*\(\s*\)\s*=>\s*\([ft]?\s*$", ": () => ({", cur2)
@@ -808,8 +827,43 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"\[1(?=[);,])", "[]", cur2)
             # Method call opening `([` read as `[[` (`.mockResolvedValue[[x]` -> `.mockResolvedValue([x]`)
             cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*)\[\[", r"\1([", cur2)
-            # Closing `]` read as `l`/`I`/`1` after string inside `[...]` (`['testing'l)` -> `['testing'])`)
-            cur2 = re.sub(r"(\[[^\]\n]*['\"`])[Il1](?=[),;])", r"\1]", cur2)
+            # Closing `]` read as `l`/`I`/`1`/`J` after string inside `[...]` (`['testing'l)` / `[['FIELD-1', '123'J])` / `` [`Result`J) ``)
+            for _ in range(2):
+                cur2 = re.sub(r"(\[[^\]\n]*['\"`])[Il1J](?=[),;\]])", r"\1]", cur2)
+            # Closing `]` in regex literal read as `J` before `/` when `[` is unclosed on the line
+            if cur2.count("[") > cur2.count("]"):
+                cur2 = re.sub(r"(/\[[^\]\n]+?)J(/[gimsuy]*)", r"\1]\2", cur2)
+            # 2D array types & tuple arrays: `DataField[1[]` / `string[l[]` -> `[][]`; `[string, VI[]` -> `[string, V][]`; `segments: TypeName l),` -> `TypeName[],`
+            cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$<>]*)\[[1Il]\[\]", r"\1[][]", cur2)
+            cur2 = re.sub(r"(\[[^\]\n]+?)[Il]\[\]", r"\1][]", cur2)
+            cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*[A-Z][A-Za-z0-9_$]*)[Il]\)(?=[,;\s=)])", r"\1[]", cur2)
+            # Opening `{` read as `t` at EOL after `for (...) t` / `if (...) t` / `else t`
+            cur2 = re.sub(r"^(\s*(?:for|if|else\s+if|while|catch)\s*\([^\n]*\)|\s*else)\s+t\s*$", r"\1 {", cur2)
+            # Double opening brace in `import {{ Foo } from` -> `import { Foo } from`
+            cur2 = re.sub(r"^(\s*import\s+(?:type\s+)?)\{\{", r"\1{", cur2)
+            # `.forEach(kv) => expr;` where both inner `(` and outer `)` were dropped (`(` == `)` count)
+            if "=>" in cur2 and cur2.count("(") == cur2.count(")"):
+                cur2 = re.sub(
+                    r"(\.(?:forEach|map|filter|find|some|every|reduce)\()([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>\s*([^\n;]+);(\s*)$",
+                    r"\1(\2) => \3);\4",
+                    cur2,
+                )
+            # Period `.` instead of comma `,` in array tuples (`[a[0]. [b]]`), object props (`[k]: uid.`), params (`x: string[].`), or array string items (`'FIELD-1'.`)
+            cur2 = re.sub(r"(\[[^\]\n]+\])\.(\s+\[)", r"\1,\2", cur2)
+            if cur2.rstrip().endswith(".") and not cur2.rstrip().endswith("..."):
+                if (
+                    re.match(r"^\s*(?:\[[^\]\n]+\]|[A-Za-z_$][A-Za-z0-9_$]*\??)\s*:\s*[A-Za-z0-9_$'\"`\[\]<>?|\s]+\.\s*$", cur2)
+                    and (
+                        nxt.startswith(("}", ")", "]", "[", "'", '"'))
+                        or re.match(r"^(?:\[[^\]\n]+\]|[A-Za-z_$][A-Za-z0-9_$]*\??)\s*:", nxt)
+                    )
+                ):
+                    cur2 = re.sub(r"\.(\s*)$", r",\1", cur2)
+                elif (
+                    re.match(r"^\s*(?:'[^'\n]+'|\"[^\"\n]+\")\.\s*$", cur2)
+                    and nxt.startswith(("[", "{", "'", '"', "]"))
+                ):
+                    cur2 = re.sub(r"\.(\s*)$", r",\1", cur2)
             # Trailing `l` after `]` before `)` / `,` / `;` (`headers[key]l)` -> `headers[key])`)
             cur2 = re.sub(r"(\[[A-Za-z0-9_$'\"`]+\])[Il](?=[),;])", r"\1", cur2)
             # Closing `}` read as `1` before `)` (`{ quiet: true 1);` -> `{ quiet: true });`, `    1) as ` -> `    }) as `)
@@ -1134,8 +1188,10 @@ def apply_filetype_tuning_rules(
             if not cur2.lstrip().startswith(("//", "*", "/*")):
                 # Trailing `||` at end of multiline condition (`x === undefined Il` / `a === b II`)
                 cur2 = re.sub(r"(?<=[\w)'\"\]])\s+(?:Il|II|lI)\s*$", " ||", cur2)
-                # Inline `||` between JS/TS boolean expressions (`a === 'x' Il b === 'y'`)
-                cur2 = re.sub(r"((?:===|!==|==|!=|>=|<=)\s*[^\s;,)]+)\s+(?:Il|II|lI)\s+(?=[!(\w'\"`])", r"\1 || ", cur2)
+                # Inline `||` between JS/TS boolean/coalescing expressions (`a === 'x' Il b === 'y'`, `!a.b Il a.b.length === 0`, `err.errors Il [...]`)
+                cur2 = re.sub(r"([A-Za-z0-9_$\)\]'\"`])\s+(?:Il|II|lI)\s+(?=[!(\[\w'\"`{])", r"\1 || ", cur2)
+                # Missing space after `&&` before identifier (`&&matchesFn(` -> `&& matchesFn(`)
+                cur2 = re.sub(r"(&&)([A-Za-z_$])", r"\1 \2", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_OPERATOR_OCR")
                 cur = cur2
@@ -1150,14 +1206,19 @@ def apply_filetype_tuning_rules(
                 _set(idx, re.sub(r"\)\s*\(\s*$", ") {", cur), "TS_BLOCK_OPEN_BRACE")
                 cur = lines_work[idx]
 
-            # Union type `string I number` / `TypeA I TypeB` / `Record<string, string>[] I undefined` -> `... | ...` (iterative!)
+            # Union type `string I number` / `TypeA I TypeB` / `[string, T] I undefined` / `Record<string, string>[] I undefined` -> `... | ...` (iterative!)
             cur2 = cur
-            _ts_type_atom = r"(?:string|number|boolean|null|undefined|unknown|any|never|void|[A-Z][A-Za-z0-9_]*(?:<[^>\n]+>)?(?:\[\])*)"
+            _ts_type_atom = r"(?:string|number|boolean|null|undefined|unknown|any|never|void|\[[^\]\n]+\]|[A-Z][A-Za-z0-9_]*(?:<[^>\n]+>)?(?:\[\])*)"
             for _ in range(4):
                 nxt_u = re.sub(
                     rf"(?<![A-Za-z0-9_])({_ts_type_atom})\s+[Il]\s+({_ts_type_atom})(?![A-Za-z0-9_])",
                     r"\1 | \2",
                     cur2,
+                )
+                nxt_u = re.sub(
+                    r"(?<![A-Za-z0-9_])(string|number|boolean|null|undefined|unknown|any|never|void|[A-Z][A-Za-z0-9_]*)[Il]\s+(undefined|null|string|number|boolean|void|any|unknown|never|[A-Z][A-Za-z0-9_]*)\b",
+                    r"\1 | \2",
+                    nxt_u,
                 )
                 if nxt_u == cur2:
                     break
@@ -1165,6 +1226,140 @@ def apply_filetype_tuning_rules(
             if cur2 != cur:
                 _set(idx, cur2, "TS_UNION_PIPE")
                 cur = cur2
+
+        # Stack-aware closing-delimiter repair for TS/JS:
+        # When RapidOCR misreads a closing `)` as `]` (e.g. `expect.objectContaining({ ... }]`)
+        # or `}` as `]` / `)`, and the file has the exact complementary global delimiter imbalance
+        # (excess of the seen closer AND deficit of the stack-expected closer), repair deterministically!
+        _open_to_close = {"{": "}", "[": "]", "(": ")"}
+        _close_to_open = {"}": "{", "]": "[", ")": "("}
+        _glob_cnt = {"{": 0, "}": 0, "[": 0, "]": 0, "(": 0, ")": 0}
+        _in_blk_c = False
+        _in_tpl_c = False
+        for _ln_s in lines_work:
+            _j = 0
+            _n_s = len(_ln_s)
+            _q_c = ""
+            while _j < _n_s:
+                _ch = _ln_s[_j]
+                _nx = _ln_s[_j + 1] if _j + 1 < _n_s else ""
+                if _in_blk_c:
+                    if _ch == "*" and _nx == "/":
+                        _in_blk_c = False
+                        _j += 2
+                        continue
+                    _j += 1
+                    continue
+                if _in_tpl_c:
+                    if _ch == "\\":
+                        _j += 2
+                        continue
+                    if _ch == "`":
+                        _in_tpl_c = False
+                    _j += 1
+                    continue
+                if _q_c:
+                    if _ch == "\\":
+                        _j += 2
+                        continue
+                    if _ch == _q_c:
+                        _q_c = ""
+                    _j += 1
+                    continue
+                if _ch == "/" and _nx == "/":
+                    break
+                if _ch == "/" and _nx == "*":
+                    _in_blk_c = True
+                    _j += 2
+                    continue
+                if _ch in ("'", '"'):
+                    _q_c = _ch
+                    _j += 1
+                    continue
+                if _ch == "`":
+                    _in_tpl_c = True
+                    _j += 1
+                    continue
+                if _ch in _glob_cnt:
+                    _glob_cnt[_ch] += 1
+                _j += 1
+        _has_comp_imb = (
+            (_glob_cnt["}"] != _glob_cnt["{"])
+            or (_glob_cnt["]"] != _glob_cnt["["])
+            or (_glob_cnt[")"] != _glob_cnt["("])
+        )
+        if _has_comp_imb:
+            _stk: List[str] = []
+            _in_blk = False
+            _in_tpl = False
+            for idx_s, _ln_s in enumerate(lines_work):
+                _chars = list(_ln_s)
+                _changed_s = False
+                _j = 0
+                _n_s = len(_chars)
+                _q_c = ""
+                while _j < _n_s:
+                    _ch = _chars[_j]
+                    _nx = _chars[_j + 1] if _j + 1 < _n_s else ""
+                    if _in_blk:
+                        if _ch == "*" and _nx == "/":
+                            _in_blk = False
+                            _j += 2
+                            continue
+                        _j += 1
+                        continue
+                    if _in_tpl:
+                        if _ch == "\\":
+                            _j += 2
+                            continue
+                        if _ch == "`":
+                            _in_tpl = False
+                        _j += 1
+                        continue
+                    if _q_c:
+                        if _ch == "\\":
+                            _j += 2
+                            continue
+                        if _ch == _q_c:
+                            _q_c = ""
+                        _j += 1
+                        continue
+                    if _ch == "/" and _nx == "/":
+                        break
+                    if _ch == "/" and _nx == "*":
+                        _in_blk = True
+                        _j += 2
+                        continue
+                    if _ch in ("'", '"'):
+                        _q_c = _ch
+                        _j += 1
+                        continue
+                    if _ch == "`":
+                        _in_tpl = True
+                        _j += 1
+                        continue
+                    if _ch in _open_to_close:
+                        _stk.append(_ch)
+                    elif _ch in _close_to_open:
+                        if _stk and _open_to_close[_stk[-1]] == _ch:
+                            _stk.pop()
+                        elif _stk:
+                            _exp_c = _open_to_close[_stk[-1]]
+                            _seen_op = _close_to_open[_ch]
+                            _exp_op = _stk[-1]
+                            # Only swap when file globally has excess of `_ch` AND deficit of `_exp_c`
+                            if (
+                                _glob_cnt[_ch] > _glob_cnt[_seen_op]
+                                and _glob_cnt[_exp_c] < _glob_cnt[_exp_op]
+                            ):
+                                _chars[_j] = _exp_c
+                                _glob_cnt[_ch] -= 1
+                                _glob_cnt[_exp_c] += 1
+                                _stk.pop()
+                                _changed_s = True
+                    _j += 1
+                if _changed_s:
+                    _set(idx_s, "".join(_chars), "TS_STACK_CLOSING_DELIM_REPAIR")
 
     # 4. YAML / Azure Pipelines specialist repairs
     if cfg.repair_yaml_pipelines and ext in (".yml", ".yaml"):

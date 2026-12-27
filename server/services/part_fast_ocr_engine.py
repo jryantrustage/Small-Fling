@@ -1540,7 +1540,9 @@ def scan_part_frame_fast(
 
     for idx_b, cy in enumerate(band_cys):
         sy1 = max(body_y1 - 4, int(round(cy - half_h)))
-        sy2 = min(h - int(round(88 * scale_y)), int(round(cy + half_h + 1)))
+        if row_meta:
+            sy1 = max(sy1, int(row_meta[-1]["y_bottom"]))
+        sy2 = min(body_y2, int(round(cy + half_h + 1)))
         if sy2 <= sy1 + 6:
             continue
 
@@ -1719,23 +1721,29 @@ def scan_part_frame_fast(
                     is_wrapped_rm[rm_idx] = True
             else:
                 # Below `offline_gutter_y`, gutter digits can be occluded by the bottom-left cloud/offline icon.
-                # Keep this row as a wrapped continuation of the previous logical line if EITHER:
-                #   (a) the immediately preceding row is already a wrapped continuation and this row is flush-left, OR
-                #   (b) the immediately preceding row started indented (`col >= 2`), extended near `x_code_end`,
-                #       and this row wraps flush-left (`col == 0`) — e.g. `L5051` starting near bottom of screen!
+                # A row below `offline_gutter_y` can ONLY be a soft-wrapped continuation of `prev_rm` if
+                # `prev_rm` actually reached near the right viewport margin (or `cur_rm`'s first contiguous
+                # token is wider than the remaining space on `prev_rm`!). Otherwise (e.g. `prev_rm` was a
+                # short wrapped tail `'../../ProductConfigUtils.js';` ending at 35% width), `cur_rm` is
+                # unambiguously the NEXT logical line whose gutter digits are hidden behind the cloud pill!
                 prev_was_wrap = bool(rm_idx > 0 and is_wrapped_rm.get(rm_idx - 1, False))
                 cur_first_col = int((rm.get("segments") or [{}])[0].get("col_idx", 99)) if rm.get("segments") else 99
                 prev_rm = row_meta[rm_idx - 1] if rm_idx > 0 else None
                 prev_first_col = int((prev_rm.get("segments") or [{}])[0].get("col_idx", 99)) if (prev_rm and prev_rm.get("segments")) else 99
                 prev_right_x = int(prev_rm.get("code_right_x") or 0) if prev_rm else 0
+                prev_reached_margin = bool(
+                    prev_rm is not None
+                    and (not prev_rm.get("is_blank"))
+                    and prev_right_x >= (x_code_end - 22.0 * char_pitch_x)
+                )
                 prev_indented_full_wrap = bool(
                     prev_rm is not None
                     and (not prev_rm.get("is_blank"))
                     and prev_first_col >= 2
                     and cur_first_col == 0
-                    and prev_right_x >= (x_code_end - 10.0 * char_pitch_x)
+                    and prev_right_x >= (x_code_end - 12.0 * char_pitch_x)
                 )
-                if (prev_was_wrap or prev_indented_full_wrap) and (not rm["is_blank"]) and cur_first_col <= 1:
+                if ((prev_was_wrap and prev_reached_margin) or prev_indented_full_wrap) and (not rm["is_blank"]) and cur_first_col <= 1:
                     is_wrapped_rm[rm_idx] = True
                 else:
                     logical_slot_of_rm[rm_idx] = next_slot
@@ -2196,6 +2204,8 @@ def scan_part_frame_fast(
                 prev_row["is_wrapped"] = True
                 prev_row["wrapped_line_count"] = int(prev_row.get("wrapped_line_count") or 1) + 1
                 prev_row["y_bottom"] = max(int(prev_row["y_bottom"]), int(rm["y_bottom"]))
+                if int(rm["y_bottom"]) >= h - int(round(164 * scale_y)):
+                    prev_row["in_offline_pill_zone"] = True
                 if rm.get("code_right_x"):
                     prev_row["last_visual_right_x"] = int(rm["code_right_x"])
                 prev_row["visual_row_texts"].append(row_txt.strip())

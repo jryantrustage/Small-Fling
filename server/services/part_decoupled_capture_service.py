@@ -849,7 +849,17 @@ async def run_decoupled_part_capture_group(
     # `frontier_line` for normal guttered frames) BEFORE `step_iter == 1` so the operator NEVER
     # has to manually page down to resume!
     resume_navigation_info: Dict[str, Any] = {"method": "fresh_start"}
-    if len(existing_frames) > 0 and not is_mock:
+    _prev_ar_mono = float(state.orchestration_state.get("auto_resume_aligned_at_mono") or 0.0)
+    _recently_auto_aligned = bool(_prev_ar_mono > 0 and (time.monotonic() - _prev_ar_mono) < 30.0)
+    if len(existing_frames) > 0 and not is_mock and _recently_auto_aligned:
+        resume_navigation_info = {
+            "method": "pre_aligned_by_router_skip_duplicate",
+            "age_s": round(time.monotonic() - _prev_ar_mono, 2),
+        }
+        actions_log.append(
+            f"[G3 Auto-Resume] Viewport already positioned {resume_navigation_info['age_s']}s ago by auto_align_viewport_on_resume — skipping duplicate replay"
+        )
+    elif len(existing_frames) > 0 and not is_mock:
         if char_track_mode and char_track_line > 0 and wrap_pd_from_parent > 0:
             # Extract text anchors from last saved wrap frame PNG on disk if missing (historical frames)
             last_ef_fn = str((last_ef or {}).get("filename") or "")
@@ -886,28 +896,57 @@ async def run_decoupled_part_capture_group(
                 pre_top = int(pre_probe.get("top_line") or 0)
                 pre_is_zero_dark = bool(pre_probe.get("is_zero_gutter_dark_editor"))
                 already_at_last_wrap = False
+                already_at_next_wrap = False
                 if pre_top == 0 and pre_is_zero_dark:
                     if last_ef_vhash and compute_editor_viewport_hash(pre_img) == last_ef_vhash:
                         already_at_last_wrap = True
                     elif last_ef_img is not None:
-                        pre_mad = _compute_body_mad(last_ef_img, pre_img)
+                        pre_mad = await asyncio.to_thread(_compute_body_mad, last_ef_img, pre_img)
                         if pre_mad is not None and pre_mad < 1.2:
                             already_at_last_wrap = True
-                    if not already_at_last_wrap and (last_top_anchor or last_bottom_anchor):
+                    if not already_at_last_wrap and last_top_anchor:
                         try:
                             from ocr_engine import locate_character_anchor_row
-                            loc_r = await asyncio.to_thread(
+                            loc_top = await asyncio.to_thread(
                                 locate_character_anchor_row,
                                 pre_img,
-                                last_top_anchor or last_bottom_anchor,
+                                last_top_anchor,
                                 dpi_factor=dpi_factor,
                             )
-                            if loc_r and loc_r.get("found"):
+                            if loc_top and loc_top.get("found"):
                                 already_at_last_wrap = True
                         except Exception:
                             pass
+                    if not already_at_last_wrap and (last_bottom_anchor or last_target_top_anchor or last_bottom_anchor_window):
+                        try:
+                            from ocr_engine import locate_character_anchor_row
+                            loc_bot = await asyncio.to_thread(
+                                locate_character_anchor_row,
+                                pre_img,
+                                last_bottom_anchor,
+                                last_target_top_anchor,
+                                last_bottom_anchor_window,
+                                dpi_factor=dpi_factor,
+                            )
+                            if loc_bot and loc_bot.get("found"):
+                                already_at_next_wrap = True
+                        except Exception:
+                            pass
 
-                if already_at_last_wrap:
+                if already_at_next_wrap:
+                    caret_pos = "bottom"
+                    last_step_unit = "PD"
+                    resume_navigation_info = {
+                        "method": "pd_wrap_already_on_next_page",
+                        "parent_line": char_track_line,
+                        "pd_from_parent": wrap_pd_from_parent,
+                        "advanced_steps": 0,
+                        "anchor_matched": True,
+                    }
+                    actions_log.append(
+                        f"[G3 Auto-Resume] Editor already on next wrap page past L{char_track_line}+PD{wrap_pd_from_parent} (bottom anchor visible) -> capturing immediately"
+                    )
+                elif already_at_last_wrap:
                     await dispatch_pagedown_wrap_step(
                         overlap_up_arrows=wrap_pd_overlap_up,
                         repeat_pages=1,
@@ -1434,10 +1473,10 @@ async def run_decoupled_part_capture_group(
         #      near-zero, verify via fast gutter probe whether line numbers actually advanced before
         #      EVER skipping or halting with `consecutive_duplicate_viewport`!
         content_hash = hashlib.sha256(snap).hexdigest()
-        vp_hash = compute_editor_viewport_hash(cur_img)
-        body_mad = _compute_body_mad(last_recorded_img, cur_img)
+        vp_hash = await asyncio.to_thread(compute_editor_viewport_hash, cur_img)
+        body_mad = await asyncio.to_thread(_compute_body_mad, last_recorded_img, cur_img)
         vp_diff_changed, vp_diff_meta = (
-            editor_viewport_changed(last_recorded_img, cur_img)
+            await asyncio.to_thread(editor_viewport_changed, last_recorded_img, cur_img)
             if (step_iter > 1 and last_recorded_img is not None)
             else (True, {"changed": True, "diff_px": 0, "changed_rows": 0})
         )
@@ -1708,6 +1747,7 @@ async def run_decoupled_part_capture_group(
         # CRITICAL ZERO-SKIP INVARIANT: Check EVERY guttered page (`cur_top > 0`, INCLUDING step_iter == 1
         # on Resume AND when transitioning out of `char_track_mode`!). Never save a gapped frame!
         page_backtracked_this_iter = False
+        exited_wrap_via_gutter_skip_line = 0
         if cur_top > 0 and frontier_line > 0 and g_eval["gap_detected"]:
             page_backtracked_this_iter = True
             reposition_count += 1
@@ -1840,7 +1880,8 @@ async def run_decoupled_part_capture_group(
                 vp_hash = compute_editor_viewport_hash(cur_img)
                 caret_pos = str(bt_res.get("caret_pos") or caret_pos)
                 if was_in_wrap_before_gutter_skip:
-                    # Exiting wrap via PageDown overshot into gutter -> tighten wrap overlap & clear wrap mode!
+                    # Preserve wrapped parent line so STEP 4C STILL verifies wrap-exit tail continuity!
+                    exited_wrap_via_gutter_skip_line = int(char_track_line or frontier_line or 0)
                     wrap_pd_overlap_up = min(6, wrap_pd_overlap_up + 1)
                     char_track_mode = False
                     char_track_line = 0
@@ -1886,6 +1927,7 @@ async def run_decoupled_part_capture_group(
             or g_eval["needs_wrap_check"]
             or g_eval["frontier_regressed"]
             or char_track_mode
+            or exited_wrap_via_gutter_skip_line > 0
             or bottom_wrapped_extra >= 1
         ):
             state.dag_state["current_active_node"] = "part_wrap_align"
@@ -1926,7 +1968,7 @@ async def run_decoupled_part_capture_group(
                 stop_reason = "bright_non_editor_0gutter_rejected"
                 break
 
-            prev_ct_line = char_track_line
+            prev_ct_line = char_track_line or exited_wrap_via_gutter_skip_line
             prev_wrap_bottom_anchor = last_bottom_anchor
             prev_wrap_target_top_anchor = last_target_top_anchor
             prev_wrap_anchor_window = list(last_bottom_anchor_window)
