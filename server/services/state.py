@@ -3823,15 +3823,19 @@ def sync_resume_frontier_state(
     max_doc_ln = int(max(document_lines.keys(), default=0)) if document_lines else 0
     if proj_target > 0 and max_doc_ln > proj_target:
         max_doc_ln = proj_target
-    # CRITICAL GUARD: Never let sparse EOF-calibration lines in `document_lines` (e.g. from `init_end`
-    # at L20459) jump `last_bot` across a large uncaptured frame gap (`max_frame_bot = 15629`)!
-    if max_frame_bot > 0 and max_doc_ln > max_frame_bot + 30:
+    # CRITICAL GUARD: Never let sparse EOF-calibration lines (or stale cross-part in-memory
+    # `document_lines` when a fresh part has `max_frame_bot == 0`!) jump `last_bot` across
+    # an uncaptured span!
+    if max_doc_ln > max_frame_bot + 30:
         span_above = max_doc_ln - max_frame_bot
         covered_above = sum(1 for k in document_lines.keys() if max_frame_bot < int(k) <= max_doc_ln)
-        last_bot = max_doc_ln if covered_above >= int(span_above * 0.90) else max_frame_bot
+        last_bot = max_doc_ln if (max_frame_bot > 0 and covered_above >= int(span_above * 0.90)) else max_frame_bot
+    elif max_frame_bot == 0 and len(frontier_pool) == 0:
+        # A brand-new 0-frame part MUST start fresh at Line 1 (never inherit stale lines)!
+        last_bot = 0
     else:
         last_bot = max(max_frame_bot, max_doc_ln)
-    if override_resume_top_line and int(override_resume_top_line) > 1:
+    if override_resume_top_line and int(override_resume_top_line) > 1 and (max_frame_bot > 0 or len(frontier_pool) > 0):
         cand_ov = int(override_resume_top_line) - 1
         last_bot = max(last_bot, min(cand_ov, proj_target) if proj_target > 0 else cand_ov)
 

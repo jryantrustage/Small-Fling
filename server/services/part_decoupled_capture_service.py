@@ -786,8 +786,13 @@ async def run_decoupled_part_capture_group(
         return True
 
     eff_max_pages = max(1, int(max_pages or 2000))
+    declared_part_chars_cap = int(proj.get("declared_part_chars") or proj.get("declared_part_size_bytes") or 0)
+    est_wrap_pages_cap = (declared_part_chars_cap // 1100) + 160 if declared_part_chars_cap > 0 else 0
     if target_total_lines > 0:
-        eff_max_pages = min(eff_max_pages, max(30, int(target_total_lines // 6) + 80))
+        eff_max_pages = min(
+            max(eff_max_pages, est_wrap_pages_cap),
+            max(30, int(target_total_lines // 6) + 80, est_wrap_pages_cap),
+        )
 
     temp_probe_path = state.FRAMES_DIR / "dag_node3_capture_temp.png"
     state.FRAMES_DIR.mkdir(parents=True, exist_ok=True)
@@ -852,6 +857,16 @@ async def run_decoupled_part_capture_group(
     _prev_ar_mono = float(state.orchestration_state.get("auto_resume_aligned_at_mono") or 0.0)
     _recently_auto_aligned = bool(_prev_ar_mono > 0 and (time.monotonic() - _prev_ar_mono) < 30.0)
     if len(existing_frames) > 0 and not is_mock and _recently_auto_aligned:
+        if char_track_mode:
+            # Inherit freshly phase-locked anchors refreshed by `auto_align_viewport_on_resume`
+            if state.orchestration_state.get("top_text_anchor"):
+                last_top_anchor = str(state.orchestration_state.get("top_text_anchor") or "")
+            if state.orchestration_state.get("bottom_text_anchor"):
+                last_bottom_anchor = str(state.orchestration_state.get("bottom_text_anchor") or "")
+            if state.orchestration_state.get("target_top_text_anchor"):
+                last_target_top_anchor = str(state.orchestration_state.get("target_top_text_anchor") or "")
+            if state.orchestration_state.get("bottom_anchor_window"):
+                last_bottom_anchor_window = list(state.orchestration_state.get("bottom_anchor_window") or [])
         resume_navigation_info = {
             "method": "pre_aligned_by_router_skip_duplicate",
             "age_s": round(time.monotonic() - _prev_ar_mono, 2),
@@ -876,11 +891,19 @@ async def run_decoupled_part_capture_group(
                     last_ef_img = cv2.imread(str(last_ef_path), cv2.IMREAD_COLOR)
                     if last_ef_img is not None:
                         last_recorded_img = last_ef_img
-                        if not last_top_anchor and not last_bottom_anchor:
-                            from ocr_engine import detect_line_wrap_state
-                            ws_ref = await asyncio.to_thread(detect_line_wrap_state, last_ef_img, dpi_factor=dpi_factor)
-                            last_top_anchor = str(ws_ref.get("top_text_anchor") or "")[:80]
-                            last_bottom_anchor = str(ws_ref.get("bottom_text_anchor") or "")[:80]
+                        # Always refresh anchors from the lossless PNG on disk using phase-locked
+                        # `detect_line_wrap_state` so historical/sub-pixel-shifted wrap frames never
+                        # carry stale/mangled anchors across a resume!
+                        from ocr_engine import detect_line_wrap_state
+                        ws_ref = await asyncio.to_thread(detect_line_wrap_state, last_ef_img, dpi_factor=dpi_factor)
+                        if ws_ref.get("top_text_anchor"):
+                            last_top_anchor = str(ws_ref.get("top_text_anchor") or "")[:120]
+                        if ws_ref.get("bottom_text_anchor"):
+                            last_bottom_anchor = str(ws_ref.get("bottom_text_anchor") or "")[:120]
+                        if ws_ref.get("target_top_text_anchor"):
+                            last_target_top_anchor = str(ws_ref.get("target_top_text_anchor") or "")[:120]
+                        if ws_ref.get("bottom_anchor_window"):
+                            last_bottom_anchor_window = list(ws_ref.get("bottom_anchor_window") or [])
                 except Exception:
                     pass
 
@@ -980,7 +1003,9 @@ async def run_decoupled_part_capture_group(
                         display_id=valid_disp_id,
                         top_text_anchor=last_top_anchor,
                         bottom_text_anchor=last_bottom_anchor,
-                        overlap_up_arrows=wrap_pd_overlap_up,
+                        target_top_text_anchor=last_target_top_anchor,
+                        bottom_anchor_window=last_bottom_anchor_window,
+                        overlap_up_arrows=max(4, wrap_pd_overlap_up),
                         target_total_lines=target_total_lines,
                         advance_steps_after_lock=1,
                         caller_node="part_wrap_align",
@@ -1310,14 +1335,17 @@ async def run_decoupled_part_capture_group(
             if char_track_mode and wrap_step_mode == "pagedown_safe":
                 # Unified PageDown-aligned wrap step (1x PageDown + overlap pullback) so human & machine
                 # share the exact same `PD` navigation unit with guaranteed 0-gap visual row overlap.
+                # First PD entry into a bottom-wrapped anchor line (`wrap_pd_from_parent == 0`) uses
+                # `>= 5` Up pullback rows so the bottom-edge anchor rows never overshoot off row 0!
+                eff_pd_ov_up = max(wrap_pd_overlap_up, 5) if wrap_pd_from_parent == 0 else max(4, wrap_pd_overlap_up)
                 await dispatch_pagedown_wrap_step(
-                    overlap_up_arrows=wrap_pd_overlap_up,
+                    overlap_up_arrows=eff_pd_ov_up,
                     repeat_pages=1,
                     serial=ser,
                     display_id=valid_disp_id,
                     skip_ime_setting=True,
                 )
-                down_arrows = max(1, visible_visual_rows - wrap_pd_overlap_up)
+                down_arrows = max(1, visible_visual_rows - eff_pd_ov_up)
                 last_step_unit = "PD"
                 planned_flip_was_guttered = False
                 planned_target_top = 0
@@ -2062,7 +2090,9 @@ async def run_decoupled_part_capture_group(
                             display_id=valid_disp_id,
                             top_text_anchor=last_top_anchor,
                             bottom_text_anchor=prev_wrap_bottom_anchor,
-                            overlap_up_arrows=min(6, wrap_pd_overlap_up + 1),
+                            target_top_text_anchor=prev_wrap_target_top_anchor,
+                            bottom_anchor_window=prev_wrap_anchor_window,
+                            overlap_up_arrows=min(6, max(4, wrap_pd_overlap_up + 1)),
                             target_total_lines=target_total_lines,
                             advance_steps_after_lock=1,
                             caller_node="part_gap_backtrack",
@@ -2089,6 +2119,7 @@ async def run_decoupled_part_capture_group(
                         locate_anchor_fn=locate_character_anchor_row,
                         replay_wrap_fn=replay_fn,
                         actions_log=actions_log,
+                        prev_top_anchor=last_top_anchor,
                     )
                     backtrack_up_arrows_total += int(bt_w.get("up_arrows_total") or 0)
 

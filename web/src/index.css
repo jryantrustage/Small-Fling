@@ -584,14 +584,14 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 .panel-resizer.dragging { cursor: col-resize !important; }
 .telemetry-toaster-wrapper {
   position: fixed;
-  bottom: 14px;
-  right: 18px;
-  z-index: 150;
+  bottom: 10px;
+  right: 78px;
+  z-index: 220;
   pointer-events: none;
   font-family: var(--font-mono);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.telemetry-toaster-wrapper.maximized {
+.telemetry-toaster-wrapper.expanded.maximized {
   inset: 14px;
   bottom: 14px;
   right: 14px;
@@ -678,7 +678,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 }
 
 /* Maximized full-fledged window */
-.telemetry-toaster-wrapper.maximized .telemetry-toaster-card {
+.telemetry-toaster-wrapper.expanded.maximized .telemetry-toaster-card {
   width: 100%;
   height: 100%;
   max-width: none;
@@ -686,15 +686,15 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   border-radius: 12px;
   box-shadow: 0 24px 72px rgba(0, 0, 0, 0.95), 0 0 1px rgba(255, 255, 255, 0.2);
 }
-.telemetry-toaster-wrapper.maximized .toaster-body {
+.telemetry-toaster-wrapper.expanded.maximized .toaster-body {
   max-height: none;
   flex: 1;
 }
-.telemetry-toaster-wrapper.maximized .events-log-container {
+.telemetry-toaster-wrapper.expanded.maximized .events-log-container {
   max-height: calc(100vh - 230px);
   height: 100%;
 }
-.telemetry-toaster-wrapper.maximized .telemetry-tiles-grid {
+.telemetry-toaster-wrapper.expanded.maximized .telemetry-tiles-grid {
   grid-template-columns: repeat(4, 1fr);
 }
 
@@ -11354,6 +11354,15 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 .right-rail-nav-btn.accent-purple.active .right-rail-active-bar {
   background: #c084fc;
 }
+.right-rail-nav-btn.accent-amber.active {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.44);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.16);
+}
+.right-rail-nav-btn.accent-amber.active .right-rail-active-bar {
+  background: #fbbf24;
+}
 .right-rail-tool-btn.active {
   color: #38bdf8;
   background: rgba(56, 189, 248, 0.14);
@@ -12784,4 +12793,189 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* ==========================================================================
+   STREAMLINED SYMMETRICAL NAVIGATION, BREADCRUMBS & COMPACT POPOVERS
+   ========================================================================== */
+
+.navbar-breadcrumb-bar {
+  gap: 5px;
+}
+.navbar-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(255, 255, 255, 0.045);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+.navbar-back-btn:hover {
+  color: #f8fafc;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.14);
+}
+.navbar-breadcrumb-chevron {
+  color: rgba(148, 163, 184, 0.5);
+  flex-shrink: 0;
+}
+.navbar-mode-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+/* Streamlined Sidebar Overflow Popover */
+.sidebar-more-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+.sidebar-more-btn {
+  width: 28px;
+  padding: 0 !important;
+  justify-content: center;
+}
+.sidebar-more-popover {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  min-width: 196px;
+  background: #0d1320;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 9px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 120;
+}
+.sidebar-more-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.sidebar-more-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  color: #f8fafc;
+}
+.sidebar-more-item.active {
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+.sidebar-more-item.danger {
+  color: #fca5a5;
+}
+.sidebar-more-item.danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.14);
+  color: #fecaca;
+}
+.sidebar-more-divider {
+  height: 1px;
+  background: rgba(148, 163, 184, 0.16);
+  margin: 3px 4px;
+}
+
+/* DAG Layers Compact Dropdown Popover */
+.cdag-layers-wrap {
+  position: relative;
+}
+.cdag-layers-popover {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  min-width: 210px;
+  background: #0d1320;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 9px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 120;
+}
+.cdag-layers-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cdag-layers-option:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #f8fafc;
+}
+.cdag-layers-option.active {
+  color: #e2e8f0;
+  background: rgba(56, 189, 248, 0.1);
+}
+.cdag-layers-check {
+  margin-left: auto;
+  color: #34d399;
+}
+
+/* Compact Lower-Views Drawer Layout */
+.lower-views-grid.single-col {
+  grid-template-columns: 1fr;
+}
+.lower-views-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lower-views-mini-pill {
+  flex: 1 1 80px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(167, 139, 250, 0.3);
+  background: rgba(167, 139, 250, 0.08);
+  color: #d8b4fe;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.lower-views-mini-pill:hover {
+  background: rgba(167, 139, 250, 0.18);
+  border-color: rgba(167, 139, 250, 0.6);
+  color: #f5f3ff;
+}
+
+/* Compact Halted Loop Strip */
+.loop-attention-banner.compact {
+  padding: 5px 12px;
+  min-height: 36px;
 }

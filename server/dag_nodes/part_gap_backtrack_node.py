@@ -268,17 +268,19 @@ async def execute_wrap_anchor_backtrack(
     locate_anchor_fn: Callable[..., Dict[str, Any]],
     replay_wrap_fn: Optional[Callable[[], Awaitable[Dict[str, Any]]]] = None,
     actions_log: Optional[List[str]] = None,
+    prev_top_anchor: str = "",
 ) -> Dict[str, Any]:
     """
-    Closed-loop zero-skip backtrack for skipped 0-gutter word-wrap reference points
+    Closed-loop bidirectional zero-skip backtrack for skipped 0-gutter word-wrap reference points
     (`bottom_text_anchor + 1` shifted above row 0 or missing after a wrapped page flip).
 
-    Rolls back via Up-Arrows (and optional `navigate_to_wrap_position` replay) until
-    `locate_character_anchor_row` verifies `found=True` and `target_top_row_idx >= 0`.
+    Rolls back via bounded Up-Arrows (reversing Down if an upward leap overshoots past
+    `prev_top_anchor` or puts `target_top_row_idx >= 18`, plus `navigate_to_wrap_position` replay)
+    until `locate_character_anchor_row` verifies `found=True` and `0 <= target_top_row_idx <= 16`.
     """
     t0 = time.perf_counter()
     eff_vr = max(12, int(visible_visual_rows or 22))
-    max_att = max(1, int(max_wrap_attempts or 5))
+    max_att = max(8, int(max_wrap_attempts or 8))
     w_snap, w_img = cur_snap, cur_img
     w_caret = caret_pos or "bottom"
     loc_w = dict(initial_loc or {})
@@ -288,19 +290,49 @@ async def execute_wrap_anchor_backtrack(
     attempts_used = 0
     up_arrows_total = 0
     replayed_wrap = False
+    overshot_upward = False
+    # CRITICAL DIRECTION CHECK BEFORE ATTEMPT 1:
+    # When `not w_found` on the initial frame, NEVER blindly assume downward overshoot!
+    # If `prev_top_anchor` is STILL visible on `w_img` (e.g. row 0..18), then `prev_bottom_anchor`
+    # is BELOW the bottom of the screen (row >= 24) — we UNDERSHOT and must step DOWN, not UP!
+    if (not w_found) and prev_top_anchor and len(prev_top_anchor.strip()) >= 8:
+        loc_top0 = await asyncio.to_thread(
+            locate_anchor_fn,
+            w_img,
+            "",
+            prev_top_anchor,
+            [],
+            dpi_factor=dpi_factor,
+        )
+        if loc_top0 and loc_top0.get("found"):
+            overshot_upward = True
+            if actions_log is not None:
+                actions_log.append(
+                    f"[G3 Gap Backtrack] Initial frame still shows prev_top_anchor at row {loc_top0.get('target_top_row_idx')} — stepping DOWN toward bottom_text+1"
+                )
 
     for att in range(1, max_att + 1):
         attempts_used = att
-        up_rows = (
-            max(3, abs(w_k) + 2)
-            if (w_found and w_k < 0)
-            else max(4, min(12, int(wrap_pd_overlap_up) + 4))
-        )
-        up_trav = (eff_vr - 1) if (att == 1 and w_caret == "bottom") else 0
-        step_up = max(1, min(48, up_rows + up_trav))
-        await dispatch_arrows_fn(-step_up)
-        up_arrows_total += step_up
-        w_caret = "top"
+        if overshot_upward or (w_found and w_k >= 18):
+            # Previous frame is ABOVE `prev_bottom_anchor` (undershot or climbed too high) -> step DOWN!
+            down_rows = max(6, min(14, (w_k - 2) if (w_found and w_k >= 18) else 12))
+            down_trav = (eff_vr - 2) if w_caret != "bottom" else 0
+            step_dn = max(4, min(36, down_rows + down_trav))
+            await dispatch_arrows_fn(step_dn)
+            w_caret = "bottom"
+            overshot_upward = False
+        else:
+            up_rows = (
+                max(3, min(10, abs(w_k) + 2))
+                if (w_found and w_k < 0)
+                else max(4, min(10, int(wrap_pd_overlap_up) + 3))
+            )
+            # Keep initial caret traversal bounded so one leap never jumps clean over the 24-row viewport!
+            up_trav = min(14, max(6, eff_vr - 8)) if (att == 1 and w_caret == "bottom") else 0
+            step_up = max(1, min(24, up_rows + up_trav))
+            await dispatch_arrows_fn(-step_up)
+            up_arrows_total += step_up
+            w_caret = "top"
 
         ws_n, wi_n, _ = await wait_settle_fn(w_img)
         if not ws_n or wi_n is None:
@@ -316,11 +348,23 @@ async def execute_wrap_anchor_backtrack(
         )
         w_found = bool(loc_w.get("found"))
         w_k = int(loc_w.get("target_top_row_idx") or 0) if loc_w.get("target_top_row_idx") is not None else -1
-        if w_found and w_k >= 0:
+        if w_found and 0 <= w_k <= 17:
             w_aligned = True
             break
+        if not w_found and prev_top_anchor and len(prev_top_anchor.strip()) >= 8:
+            # Check if we climbed up into the previous frame's top anchor -> need to step DOWN!
+            loc_top = await asyncio.to_thread(
+                locate_anchor_fn,
+                w_img,
+                "",
+                prev_top_anchor,
+                [],
+                dpi_factor=dpi_factor,
+            )
+            if loc_top and loc_top.get("found"):
+                overshot_upward = True
 
-    # Optional escalation: replay `L<parent_line>+PD<pd_from_parent>` with anchor lock
+    # Optional escalation: replay `L<parent_line>+PD<pd_from_parent>` with full anchor-window lock
     if not w_aligned and replay_wrap_fn is not None and parent_line > 0 and pd_from_parent > 0:
         replayed_wrap = True
         try:
@@ -329,21 +373,37 @@ async def execute_wrap_anchor_backtrack(
             if rep_w and rep_w.get("status") == "ok" and rep_bytes:
                 rep_im = cv2.imdecode(np.frombuffer(rep_bytes, np.uint8), cv2.IMREAD_COLOR)
                 if rep_im is not None:
-                    loc_r = await asyncio.to_thread(
-                        locate_anchor_fn,
-                        rep_im,
-                        prev_bottom_anchor,
-                        prev_target_top_anchor,
-                        prev_anchor_window,
-                        dpi_factor=dpi_factor,
-                    )
-                    if loc_r.get("found") and int(loc_r.get("target_top_row_idx") or 0) >= 0:
-                        w_snap, w_img = rep_bytes, rep_im
-                        loc_w = loc_r
-                        w_found = True
-                        w_k = int(loc_r.get("target_top_row_idx") or 0)
-                        w_aligned = True
-                        w_caret = "bottom"
+                    w_snap, w_img = rep_bytes, rep_im
+                    w_caret = "bottom"
+                    for _post_try in range(5):
+                        loc_r = await asyncio.to_thread(
+                            locate_anchor_fn,
+                            w_img,
+                            prev_bottom_anchor,
+                            prev_target_top_anchor,
+                            prev_anchor_window,
+                            dpi_factor=dpi_factor,
+                        )
+                        r_found = bool(loc_r.get("found"))
+                        r_k = int(loc_r.get("target_top_row_idx") or 0) if loc_r.get("target_top_row_idx") is not None else -1
+                        if r_found and 0 <= r_k <= 17:
+                            loc_w = loc_r
+                            w_found = True
+                            w_k = r_k
+                            w_aligned = True
+                            break
+                        # Gently nudge Up if overshot, or Down if undershot past row 17
+                        nudge = min(12, r_k - 2) if (r_found and r_k >= 18) else -max(6, min(14, abs(r_k) + 4 if r_found else 12))
+                        await dispatch_arrows_fn(nudge)
+                        if nudge < 0:
+                            up_arrows_total += abs(nudge)
+                            w_caret = "top"
+                        else:
+                            w_caret = "bottom"
+                        rs_n, ri_n, _ = await wait_settle_fn(w_img)
+                        if not rs_n or ri_n is None:
+                            break
+                        w_snap, w_img = rs_n, ri_n
         except Exception:
             pass
 

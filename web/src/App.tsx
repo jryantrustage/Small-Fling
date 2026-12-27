@@ -17,7 +17,7 @@ import type {
   RecaptureItem,
   TokenStats,
 } from './types';
-import { ProjectsSidebarPanel } from './components/sidebar/ProjectsSidebarPanel';
+import { ProjectsSidebarPanel, type SelectedBundleMapTarget } from './components/sidebar/ProjectsSidebarPanel';
 import { BundleMapInspectorWorkspace } from './components/map/BundleMapInspectorWorkspace';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
@@ -134,8 +134,9 @@ function AppContent() {
     try { return (localStorage.getItem('mc_live_mode') as 'desktop' | 'phone') || 'desktop'; } catch { return 'desktop'; }
   });
 
-  // Workspace mode, keep-alive, inspector & modal state
+  // Workspace mode, navigation history (for persistent Breadcrumb Back button), keep-alive, inspector & modal state
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('capture_dag');
+  const [navHistory, setNavHistory] = useState<Array<{ workspaceMode: WorkspaceMode; bundleMap: SelectedBundleMapTarget | null }>>([]);
   const [visitedWorkspaces, setVisitedWorkspaces] = useState({ ocr_inspector: false, analyzer_sandbox: false });
   const [pendingInspectorTarget, setPendingInspectorTarget] = useState<CrossSurfaceInspectorTarget | null>(null);
   const [pendingAnalyzerTarget, setPendingAnalyzerTarget] = useState<CrossSurfaceAnalyzerTarget | null>(null);
@@ -662,20 +663,74 @@ function AppContent() {
     if (payload.source !== 'ocr_inspector' && payload.frameId) setSelectedFrameId(payload.frameId);
   }, []);
 
+  const pushCurrentLocationToHistory = useCallback(() => {
+    const curr = { workspaceMode, bundleMap: lifecycle.selectedBundleMap };
+    setNavHistory((prev) => {
+      const top = prev[prev.length - 1];
+      if (
+        top &&
+        top.workspaceMode === curr.workspaceMode &&
+        (top.bundleMap?.bundleId || null) === (curr.bundleMap?.bundleId || null)
+      ) {
+        return prev;
+      }
+      return [...prev.slice(-11), curr];
+    });
+  }, [lifecycle.selectedBundleMap, workspaceMode]);
+
+  const navigateToWorkspace = useCallback((nextMode: WorkspaceMode) => {
+    if (lifecycle.selectedBundleMap || workspaceMode !== nextMode) {
+      pushCurrentLocationToHistory();
+    }
+    lifecycle.setSelectedBundleMap(null);
+    setShowProjectDropdown(false);
+    setWorkspaceMode(nextMode);
+  }, [lifecycle, pushCurrentLocationToHistory, workspaceMode]);
+
+  const openBundleMapWithHistory = useCallback((sel: SelectedBundleMapTarget) => {
+    if (!lifecycle.selectedBundleMap || lifecycle.selectedBundleMap.bundleId !== sel.bundleId) {
+      pushCurrentLocationToHistory();
+    }
+    lifecycle.setSelectedBundleMap(sel);
+    layout.closeAllDrawers();
+    setShowProjectDropdown(false);
+  }, [layout, lifecycle, pushCurrentLocationToHistory]);
+
+  const handleNavigateBack = useCallback(() => {
+    setNavHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1];
+      lifecycle.setSelectedBundleMap(target.bundleMap);
+      setWorkspaceMode(target.workspaceMode);
+      layout.closeAllDrawers();
+      setShowProjectDropdown(false);
+      return prev.slice(0, -1);
+    });
+  }, [layout, lifecycle]);
+
+  const previousViewLabel = useMemo(() => {
+    if (navHistory.length === 0) return null;
+    const prev = navHistory[navHistory.length - 1];
+    if (prev.bundleMap) return 'Bundle Map';
+    if (prev.workspaceMode === 'ocr_inspector') return 'OCR';
+    if (prev.workspaceMode === 'analyzer_sandbox') return 'Sandbox';
+    return 'Capture';
+  }, [navHistory]);
+
   const handleJumpToAnalyzerStable = useCallback((target: CrossSurfaceAnalyzerTarget) => {
     setPendingAnalyzerTarget(target);
-    setWorkspaceMode('analyzer_sandbox');
+    navigateToWorkspace('analyzer_sandbox');
     closeRightFlyout();
-  }, [closeRightFlyout]);
+  }, [closeRightFlyout, navigateToWorkspace]);
 
   const handleInspectSourceGutterStable = useCallback((frameId: string, lineNumber: number, sourceLabel?: string) => {
     if (frameId) setSelectedFrameId(frameId);
     setPendingInspectorTarget({ frameId, lineNumber, sourceLabel });
     lineSyncSeqRef.current += 1;
     setSyncedLineSelection({ seq: lineSyncSeqRef.current, source: 'analyzer_reproduced_md', frameId: frameId || undefined, gutterLine: lineNumber });
-    setWorkspaceMode('ocr_inspector');
+    navigateToWorkspace('ocr_inspector');
     closeRightFlyout();
-  }, [closeRightFlyout]);
+  }, [closeRightFlyout, navigateToWorkspace]);
 
   const handleOpenSidebarFileInAnalyzer = (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
     lifecycle.setSelectedBundleMap(null);
@@ -835,10 +890,10 @@ function AppContent() {
     }
     if (k === 'lower_views') {
       return {
-        title: 'Lower-Level Workspace Views',
-        subtitle: 'Sub-panels, reports, Analyzer views & diagnostics',
+        title: 'Reports, Trace & Tools',
+        subtitle: 'Diagnostics, hardware studio & quick sub-tabs',
         accent: '#a78bfa',
-        badge: 'SUB-VIEWS',
+        badge: 'MORE',
       };
     }
     if (k === 'frame_trace' && traceFrameId) {
@@ -879,7 +934,7 @@ function AppContent() {
 
   const handleOpenActiveBundleMap = useCallback(() => {
     if (!activeBundleId || !activeProject) return;
-    lifecycle.setSelectedBundleMap({
+    openBundleMapWithHistory({
       bundleId: activeBundleId,
       bundleName: activeProject.bundle_name || activeProject.name || activeBundleId,
       mapFileName:
@@ -887,8 +942,7 @@ function AppContent() {
         activeBundleMapSummary?.map_file_name ||
         `${activeProject.bundle_name || activeProject.name}_map.md`,
     });
-    layout.closeAllDrawers();
-  }, [activeBundleId, activeBundleMapSummary?.map_file_name, activeProject, layout, lifecycle, liveMapMeta]);
+  }, [activeBundleId, activeBundleMapSummary?.map_file_name, activeProject, liveMapMeta, openBundleMapWithHistory]);
 
   const handleSidebarSelectFrame = useCallback((f: FrameData) => {
     setSelectedFrameId(f.frame_id);
@@ -951,9 +1005,9 @@ function AppContent() {
       onToggleDesktopMode={deviceActions.handleToggleDesktopMode}
       desktopVerification={desktopVerification}
       onOpenHeadlessTelemetry={() => setIsHeadlessTelemetryOpen(true)}
-      onOpenAnalyzerSurface={(viewMode = 'diff') => { setPendingAnalyzerTarget({ viewMode }); setWorkspaceMode('analyzer_sandbox'); layout.closeRightFlyout(); }}
-      onOpenOcrInspector={() => { lifecycle.setSelectedBundleMap(null); setWorkspaceMode('ocr_inspector'); layout.closeRightFlyout(); }}
-      onOpenBundleMap={(bundleId, bundleName, mapFileName) => { lifecycle.setSelectedBundleMap({ bundleId, bundleName, mapFileName: mapFileName || `${bundleName}_map.md` }); layout.closeAllDrawers(); }}
+      onOpenAnalyzerSurface={(viewMode = 'diff') => { setPendingAnalyzerTarget({ viewMode }); navigateToWorkspace('analyzer_sandbox'); layout.closeRightFlyout(); }}
+      onOpenOcrInspector={() => { navigateToWorkspace('ocr_inspector'); layout.closeRightFlyout(); }}
+      onOpenBundleMap={(bundleId, bundleName, mapFileName) => { openBundleMapWithHistory({ bundleId, bundleName, mapFileName: mapFileName || `${bundleName}_map.md` }); }}
       onOpenLiveViewport={() => { setInspectorMode('live'); layout.openRightFlyout('live_viewport'); }}
       onOpenVerifiedLines={() => layout.openRightFlyout('verified_lines')}
     />
@@ -994,7 +1048,7 @@ function AppContent() {
       onToggleAutoChain={lifecycle.handleToggleAutoChainMultipart}
       onToggleBundleExpanded={lifecycle.toggleBundleExpanded}
       onTogglePartExpanded={lifecycle.togglePartExpanded}
-      onSelectBundleMap={(sel) => { lifecycle.setSelectedBundleMap(sel); layout.closeAllDrawers(); setShowProjectDropdown(false); }}
+      onSelectBundleMap={(sel) => openBundleMapWithHistory(sel)}
       onActivateBundlePart={lifecycle.handleActivateBundlePart}
       onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); setShowProjectDropdown(false); }}
       onExportMarkdown={lifecycle.handleExportMarkdown}
@@ -1045,6 +1099,10 @@ function AppContent() {
         isProjectsOpen={isProjectsPaneActive}
         onToggleProjects={handleToggleProjectsPane}
         workspaceMode={workspaceMode}
+        isBundleMapOpen={Boolean(lifecycle.selectedBundleMap)}
+        bundleMapLabel={lifecycle.selectedBundleMap?.mapFileName || lifecycle.selectedBundleMap?.bundleName}
+        previousViewLabel={previousViewLabel}
+        onNavigateBack={navHistory.length > 0 ? handleNavigateBack : undefined}
         activeProjectName={activeProject?.bundle_name || activeProject?.name}
         activePartLabel={activePartLabel}
         verifiedFilesCount={verifiedFilesCount}
@@ -1366,14 +1424,11 @@ function AppContent() {
           )}
         </div>
 
-        {/* Permanent Right Workspace Sidebar: Primary Navigation (Capture, OCR, Sandbox) + Lower-Level Views Fly-Out Triggers */}
+        {/* Permanent Right Workspace Sidebar: Primary Navigation (Capture, OCR, Sandbox, Map) + Fly-Out Tools */}
         <RightWorkspaceSidebar
           workspaceMode={workspaceMode}
-          onSelectWorkspaceMode={(mode) => {
-            lifecycle.setSelectedBundleMap(null);
-            setShowProjectDropdown(false);
-            setWorkspaceMode(mode);
-          }}
+          isBundleMapOpen={Boolean(lifecycle.selectedBundleMap)}
+          onSelectWorkspaceMode={(mode) => navigateToWorkspace(mode)}
           activeFlyout={layout.rightFlyoutKind}
           onToggleFlyout={(kind) => layout.toggleRightFlyout(kind)}
           framesCount={frames.length}
@@ -1453,9 +1508,9 @@ function AppContent() {
             if (nextK !== 'file_audit') layout.openRightFlyout(nextK);
           }}
           availableKinds={[
-            { kind: 'lower_views', label: 'Sub-Views', available: true },
             { kind: 'live_viewport', label: 'Live Cam', available: true },
             { kind: 'verified_lines', label: 'Lines', available: Boolean(activeProject) },
+            { kind: 'lower_views', label: 'More', available: true },
             { kind: 'frame_trace', label: 'Trace', available: Boolean(traceFrameId && frames.some((fr) => fr.frame_id === traceFrameId)) },
           ]}
         >
@@ -1609,14 +1664,12 @@ function AppContent() {
                 layout.openRightFlyout('live_viewport');
               }}
               onSelectWorkspaceMode={(mode) => {
-                lifecycle.setSelectedBundleMap(null);
-                setWorkspaceMode(mode);
+                navigateToWorkspace(mode);
                 layout.closeRightFlyout();
               }}
               onOpenAnalyzerSubView={(viewMode) => {
-                lifecycle.setSelectedBundleMap(null);
                 setPendingAnalyzerTarget({ viewMode, projectId: activeProject?.id });
-                setWorkspaceMode('analyzer_sandbox');
+                navigateToWorkspace('analyzer_sandbox');
                 layout.closeRightFlyout();
               }}
               onOpenFramesReport={() => {

@@ -203,3 +203,123 @@ def test_passthrough_queue_handler_preserves_uvicorn_access_args():
     )
     prepared = qh.prepare(rec)
     assert prepared.args == ("127.0.0.1:1234", "GET", "/api/health", "1.1", 200)
+
+
+def test_batch7_to_9_ts_and_postman_json_and_jsonc_url_validator():
+    from services.file_type_ocr_tuner import (
+        reconcile_whitespace_encoding_with_map,
+        validate_file_syntax_for_tuning,
+    )
+
+    # TS Batch 7-9 + stack-aware closing delimiter repair
+    ts_cfg = get_ocr_tuning_for_file("src/utils/MapUtils.ts", ".ts")
+    ts_lines = [
+        "const ret: [string, T] I undefined = undefined;",
+        "const cfg = init || (f} as RequestInit);",
+        "const ok = fullName [=- undefined;",
+        "const arr = [['FIELD-1', '123'J];",
+        "const exp = expect.objectContaining({",
+        "    a: 1",
+        "}];",
+        "if (cnt >0)) {",
+        "    return \";",
+        ")else if(a) {",
+        "    fn(corrId, app.\"PaymentsUtils.updateAppFields');",
+        "}",
+    ]
+    fixed, _ = apply_filetype_tuning_rules(ts_lines, list(range(1, len(ts_lines) + 1)), ts_cfg, ext=".ts")
+    assert fixed[0] == "const ret: [string, T] | undefined = undefined;"
+    assert fixed[1] == "const cfg = init || ({} as RequestInit);"
+    assert fixed[2] == "const ok = fullName !== undefined;"
+    assert fixed[3] == "const arr = [['FIELD-1', '123']];"
+    assert fixed[6] == "});"
+    assert fixed[7] == "if (cnt > 0) {"
+    assert fixed[8] == "    return '';"
+    assert fixed[9] == "} else if(a) {"
+    assert fixed[10] == "    fn(corrId, app, 'PaymentsUtils.updateAppFields');"
+
+    # Postman JSON pure tab-indent recovery + escaped newline fixes + URL-safe JSONC validator
+    j_cfg = get_ocr_tuning_for_file("test/Postman/App.postman_collection.json", ".json")
+    j_lines = [
+        "{",
+        '    "info": {',
+        '        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",',
+        '        "raw": "{\\rin    \\"k\\": \\"v\\"\\rΛn}",',
+        '        "exec": [',
+        "            ````",
+        "        ]",
+        "    }",
+        "}",
+    ]
+    jf, _ = apply_filetype_tuning_rules(j_lines, list(range(1, len(j_lines) + 1)), j_cfg, ext=".json")
+    assert jf[3] == '        "raw": "{\\r\\n    \\"k\\": \\"v\\"\\r\\n}",'
+    assert jf[5] == '            ""'
+    # Build expected bytes for pure-tab equivalent of jf
+    tab_equiv = "\n".join(("\t" * ((len(s) - len(s.lstrip(" "))) // 4)) + s.lstrip(" ") for s in jf)
+    mf = {"expected_lines": len(jf), "expected_bytes": len(tab_equiv.encode("utf-8"))}
+    jf_tabs, _ = reconcile_whitespace_encoding_with_map(jf, list(range(1, len(jf) + 1)), mf, j_cfg, ext=".json")
+    assert "\n".join(jf_tabs) == tab_equiv
+
+    # URL `https://` on line 3 must NOT corrupt error line reporting when a real error exists on line 6!
+    broken_json = "\n".join([
+        "{",
+        '  "info": {',
+        '    "schema": "https://schema.getpostman.com/json/collection.json",',
+        '    "ok": true',
+        "  },",
+        '  "bad": [ "a" "b" ]',
+        "}",
+    ])
+    syn_ok, syn_err, err_ln = validate_file_syntax_for_tuning(broken_json, j_cfg, ext=".json")
+    assert syn_ok is False
+    assert err_ln == 6, f"Expected error on line 6, got line {err_ln}: {syn_err}"
+
+
+def test_wrap_anchor_backtrack_steps_down_when_prev_top_anchor_visible():
+    import asyncio
+    import numpy as np
+    from dag_nodes.part_gap_backtrack_node import execute_wrap_anchor_backtrack
+
+    dispatched = []
+    dummy_img = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    async def fake_dispatch(delta: int):
+        dispatched.append(delta)
+
+    async def fake_settle(_prev):
+        return b"png", dummy_img, True
+
+    def fake_locate(_img, bot_anc, tgt_top, win=None, dpi_factor=1.0):
+        # Before stepping down, bottom anchor is off-bottom (not found) while prev_top_anchor IS visible at row 7!
+        if not dispatched:
+            if tgt_top == "PREV_TOP_UNIQUE":
+                return {"found": True, "target_top_row_idx": 7}
+            return {"found": False, "target_top_row_idx": None}
+        # After stepping DOWN (+delta > 0), bottom anchor is now cleanly at row 1!
+        if dispatched[-1] > 0 and tgt_top != "PREV_TOP_UNIQUE":
+            return {"found": True, "target_top_row_idx": 1}
+        return {"found": False, "target_top_row_idx": None}
+
+    res = asyncio.run(
+        execute_wrap_anchor_backtrack(
+            parent_line=10747,
+            pd_from_parent=13,
+            cur_snap=b"png",
+            cur_img=dummy_img,
+            prev_bottom_anchor="BOT_ANC",
+            prev_target_top_anchor="TGT_TOP_UNIQUE",
+            prev_anchor_window=["", "", "", "BOT_ANC", "TGT_TOP_UNIQUE", ""],
+            initial_loc={"found": False, "target_top_row_idx": None},
+            visible_visual_rows=23,
+            caret_pos="top",
+            wrap_pd_overlap_up=4,
+            dpi_factor=1.0,
+            max_wrap_attempts=5,
+            dispatch_arrows_fn=fake_dispatch,
+            wait_settle_fn=fake_settle,
+            locate_anchor_fn=fake_locate,
+            prev_top_anchor="PREV_TOP_UNIQUE",
+        )
+    )
+    assert res["recovered"] is True
+    assert dispatched and dispatched[0] > 0, f"Expected DOWN step on undershoot, got {dispatched}"

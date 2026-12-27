@@ -2,16 +2,18 @@ import React from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
   Camera,
   CheckCircle2,
+  ChevronRight,
   Code2,
   FolderKanban,
   FolderOpen,
+  Layers,
   Maximize2,
   PanelLeft,
   ScanLine,
   Settings,
-  SlidersHorizontal,
   Square,
 } from 'lucide-react';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
@@ -48,6 +50,10 @@ export interface StudioNavbarProps {
   onImportProjectFile: (file: File) => void;
   isCurrentDeviceConnected: boolean;
   workspaceMode: WorkspaceMode;
+  isBundleMapOpen?: boolean;
+  bundleMapLabel?: string;
+  previousViewLabel?: string | null;
+  onNavigateBack?: () => void;
   activeProjectName?: string;
   activePartLabel?: string;
   verifiedFilesCount?: number;
@@ -83,6 +89,10 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onImportProjectFile,
   isCurrentDeviceConnected,
   workspaceMode,
+  isBundleMapOpen = false,
+  bundleMapLabel,
+  previousViewLabel,
+  onNavigateBack,
   activeProjectName,
   activePartLabel,
   verifiedFilesCount = 0,
@@ -99,9 +109,6 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onSessionSwitched,
   onSessionDataCleared,
   framesCount,
-  liveAnalyzerScores,
-  headlessMode,
-  onToggleHeadlessMode,
   globalCurrentLine,
   globalTargetLines,
   globalPercent,
@@ -111,7 +118,14 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   isProjectsOpen = false,
   onToggleProjects,
 }) => {
-  const wsMeta = WORKSPACE_META[workspaceMode];
+  const wsMeta = isBundleMapOpen
+    ? {
+        label: bundleMapLabel ? `Bundle Map · ${bundleMapLabel}` : 'Bundle Map',
+        shortLabel: 'Bundle Map',
+        accent: '#f59e0b',
+        icon: <Layers size={12} color="#f59e0b" />,
+      }
+    : WORKSPACE_META[workspaceMode];
   const allFilesVerified = totalFilesCount > 0 && verifiedFilesCount >= totalFilesCount;
 
   return (
@@ -154,9 +168,21 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
       </div>
     </div>
 
-    {/* Redesigned Top Mid-Section: Clean Active Project & Live Workspace Status Strip
-        (Main navigation buttons moved to the permanent Right Workspace Sidebar) */}
-    <div className="navbar-center navbar-center-status-strip" data-testid="navbar-center-status-strip">
+    {/* Persistent Symmetrical Breadcrumb & Return Navigation Bar across all views */}
+    <nav className="navbar-center navbar-center-status-strip navbar-breadcrumb-bar" data-testid="navbar-center-status-strip" aria-label="Workspace Breadcrumbs">
+      {previousViewLabel && onNavigateBack && (
+        <button
+          type="button"
+          className="navbar-back-btn"
+          data-testid="navbar-back-btn"
+          onClick={onNavigateBack}
+          title={`Return to ${previousViewLabel}`}
+        >
+          <ArrowLeft size={12} />
+          <span>{previousViewLabel}</span>
+        </button>
+      )}
+
       {activeProjectName ? (
         <button
           type="button"
@@ -173,7 +199,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
         <span className="navbar-idle-hint">Ready · Click New or select a project</span>
       )}
 
-      <span className="navbar-status-sep" />
+      <ChevronRight size={12} className="navbar-breadcrumb-chevron" aria-hidden="true" />
 
       <button
         type="button"
@@ -181,11 +207,10 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
         data-testid="navbar-active-workspace-pill"
         style={{ ['--ws-accent' as any]: wsMeta.accent }}
         onClick={onOpenLowerViewsFlyout}
-        title={`Active workspace: ${wsMeta.label} — Switch workspaces on the Right Sidebar or click here for Sub-Views fly-out`}
+        title={`Current view: ${wsMeta.label} — Click for reports & tools`}
       >
         {wsMeta.icon}
-        <span>{wsMeta.label}</span>
-        <SlidersHorizontal size={10} style={{ opacity: 0.7 }} />
+        <span className="navbar-mode-label">{wsMeta.shortLabel}</span>
       </button>
 
       {totalFilesCount > 0 && (
@@ -195,38 +220,13 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           title={`${verifiedFilesCount} of ${totalFilesCount} file(s) verified against _map.md attributes${framesCount > 0 ? ` · ${framesCount} captured frame(s)` : ''}`}
         >
           {allFilesVerified && <CheckCircle2 size={11} />}
-          <span>{verifiedFilesCount}/{totalFilesCount} files</span>
+          <span>{verifiedFilesCount}/{totalFilesCount}</span>
         </span>
       )}
-
-      {liveAnalyzerScores && (
-        <span
-          className="navbar-score-chip"
-          title={`Analyzer correction accuracy: ${liveAnalyzerScores.correction_score_pct.toFixed(1)}%`}
-        >
-          {Math.round(liveAnalyzerScores.correction_score_pct)}% AST
-        </span>
-      )}
-    </div>
+    </nav>
 
     <div className="navbar-right">
       <DeviceMonitorPill apiBase={apiBase} />
-      <div className="exec-mode-toggle" title="Switch between Headless Speed and Live Monitor">
-        <button
-          type="button"
-          className={`exec-mode-btn headless ${headlessMode ? 'active' : ''}`}
-          onClick={() => { if (!headlessMode) onToggleHeadlessMode(); }}
-        >
-          <span>Headless</span>
-        </button>
-        <button
-          type="button"
-          className={`exec-mode-btn live ${!headlessMode ? 'active' : ''}`}
-          onClick={() => { if (headlessMode) onToggleHeadlessMode(); }}
-        >
-          <span>Live</span>
-        </button>
-      </div>
 
       <div
         className="global-progress-pill"

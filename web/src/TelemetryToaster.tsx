@@ -433,15 +433,22 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
   const capLatency = cap?.last_latency_ms || 0;
   const capBusy = cap?.status === 'capturing' || isGrabbingNode3;
 
+  const isStandbyPhase = (telemetry.phase || 'STANDBY').toUpperCase() === 'STANDBY';
+
   return (
     <div
-      className={`telemetry-toaster-wrapper ${isExpanded ? 'expanded' : 'collapsed'} ${isMaximized ? 'maximized' : ''}`}
+      className={`telemetry-toaster-wrapper ${isExpanded ? 'expanded' : 'collapsed'} ${isExpanded && isMaximized ? 'maximized' : ''}`}
       data-testid="telemetry-toaster"
     >
       {!isExpanded ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', pointerEvents: 'auto' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', pointerEvents: 'none' }}>
           {isAlignmentDismissed && !isAligned && onReturnAlignmentOverlay && (
-            <button type="button" className="telemetry-toaster-alert-pill" onClick={(e) => { e.stopPropagation(); onReturnAlignmentOverlay(); }}>
+            <button
+              type="button"
+              className="telemetry-toaster-alert-pill"
+              style={{ pointerEvents: 'auto' }}
+              onClick={(e) => { e.stopPropagation(); onReturnAlignmentOverlay(); }}
+            >
               <AlertTriangle size={13} color="#fca5a5" /><span>NOT ALIGNED (Show Overlay ↗)</span>
             </button>
           )}
@@ -458,14 +465,14 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             <span className="pill-divider">|</span>
             <span className="pill-stat" style={{ color: phaseStyle.text, fontWeight: 700 }}>{telemetry.phase || 'STANDBY'}</span>
 
-            {selectedNodeId && isNodeTracingActive ? (
+            {selectedNodeId && isNodeTracingActive && !isStandbyPhase ? (
               <>
                 <span className="pill-divider">|</span>
                 <span className="ui-pill ui-pill-info" style={{ fontSize: '9px', padding: '1px 6px' }}>
                   Tracing: Node {NODE_LABELS[selectedNodeId]?.step || selectedNodeId}
                 </span>
               </>
-            ) : currentDag !== 'all' ? (
+            ) : currentDag !== 'all' && !isStandbyPhase ? (
               <>
                 <span className="pill-divider">|</span>
                 <span className={`ui-pill ${currentDag === 'initialize' ? 'ui-pill-info' : 'ui-pill-primary'}`} style={{ fontSize: '9px', padding: '1px 5px' }}>
@@ -476,8 +483,12 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
 
             <span className="pill-divider">|</span>
             <span className="pill-stat">{latencyMs > 0 ? `${latencyMs}ms` : '<10ms'}</span>
-            <span className="pill-divider">|</span>
-            <span className="pill-stat">{totalTokens.toLocaleString()} tok</span>
+            {totalTokens > 0 && (
+              <>
+                <span className="pill-divider">|</span>
+                <span className="pill-stat">{totalTokens.toLocaleString()} tok</span>
+              </>
+            )}
 
             <div className="minimized-bar-actions" style={{ display: 'flex', alignItems: 'center', gap: '3px', marginLeft: '4px' }}>
               <button type="button" className="minimized-action-btn" onClick={(e) => { e.stopPropagation(); toggleExpanded(); }} title="Restore window">

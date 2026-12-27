@@ -606,7 +606,6 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   };
 
   const [isResumingLoop, setIsResumingLoop] = useState<boolean>(false);
-  const [isAbortingScan, setIsAbortingScan] = useState<boolean>(false);
 
   const handleResumeLoopFromBanner = async (healFirst = false) => {
     setIsResumingLoop(true);
@@ -634,28 +633,6 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       onRefresh?.();
     } catch {} finally {
       setIsResumingLoop(false);
-    }
-  };
-
-  const handleAbortScanFromBanner = async (detachProject: boolean = true) => {
-    setIsAbortingScan(true);
-    try {
-      await fetch(`${apiBase}/api/dag/abort-scan`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          detach_project: detachProject,
-          reason: 'Scan aborted by user from Loop Halted banner',
-        }),
-      });
-      setRunningNodeId(null);
-      setRunningPhase(null);
-      await fetchDagStatus();
-      onRefresh?.();
-    } catch (e) {
-      console.error('[FlowDag] Failed to abort scan:', e);
-    } finally {
-      setIsAbortingScan(false);
     }
   };
 
@@ -1254,6 +1231,63 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       }
       data-testid="interactive-dag-ribbon"
     >
+      {/* Compact Single-Row Halted Loop Strip (top-of-canvas alert slot, clear of bottom-right Telemetry dock) */}
+      {showAttentionBanner && loopDiag && (
+        <div className="loop-attention-banner compact" data-testid="loop-attention-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 }}>
+            <AlertTriangle size={14} color="var(--color-danger)" style={{ flexShrink: 0 }} />
+            <span className="ui-pill ui-pill-danger" style={{ fontSize: '9.5px', flexShrink: 0 }}>
+              {isTroubleshootLockout
+                ? 'AUTH LOCKED'
+                : isLoopStalled
+                ? 'STALLED'
+                : 'PAUSED'}
+            </span>
+            <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-main)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+              Ln {loopDiag.frontier_line.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} ({loopDiag.completion_percent}%)
+            </span>
+            <span
+              style={{
+                fontSize: '11px',
+                color: 'var(--text-secondary)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                minWidth: 0,
+              }}
+              title={loopDiag.halt_reason || loopDiag.recommended_action}
+            >
+              — {loopDiag.halt_reason || 'Capture paused before EOF.'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => handleClickStep('troubleshoot_recovery', 'details')}
+              style={{ padding: '3px 9px', fontSize: '11px', borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }}
+              title="Open Troubleshooting & PIN Lockout Guard (Node R)"
+            >
+              <Wrench size={11} />
+              <span>Troubleshoot</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => handleResumeLoopFromBanner(true)}
+              disabled={isResumingLoop}
+              data-testid="resume-capture-loop-btn"
+              style={{ padding: '3px 10px', fontSize: '11px' }}
+              title="Heal viewport & resume capture loop at next frontier line"
+            >
+              <Play size={11} />
+              <span>{isResumingLoop ? 'Resuming...' : `Resume (Ln ${loopDiag.next_expected_top_line})`}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {variant === 'center_canvas' ? (
         <ComprehensiveDagCanvas
           dagStatus={dagStatus}
@@ -1949,94 +1983,6 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 </button>
               </>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Loop Stopped / Manual Attention Required Alert & One-Click Resume Banner */}
-      {showAttentionBanner && loopDiag && (
-        <div className="loop-attention-banner" data-testid="loop-attention-banner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
-            <AlertTriangle size={15} color="var(--color-danger)" style={{ flexShrink: 0 }} />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span className="ui-pill ui-pill-danger" style={{ fontSize: '10px' }}>
-                  {isTroubleshootLockout
-                    ? 'LOCKOUT PROTECTED — MANUAL AUTH CHECK'
-                    : isLoopStalled
-                    ? 'LOOP STALLED — NO PROGRESS'
-                    : 'LOOP HALTED — AUTO-RESUME READY'}
-                </span>
-                <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>
-                  Frontier: Ln {loopDiag.frontier_line.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} ({loopDiag.completion_percent}%) · Next: Ln {loopDiag.next_expected_top_line.toLocaleString()}
-                </span>
-              </div>
-              <div
-                style={{
-                  fontSize: '11px',
-                  color: 'var(--text-secondary)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-                title={loopDiag.halt_reason || loopDiag.recommended_action}
-              >
-                <strong style={{ color: 'var(--text-main)' }}>Diagnosis:</strong> {loopDiag.halt_reason || 'Capture loop paused before reaching target total lines.'}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => void handleAbortScanFromBanner(true)}
-              disabled={isAbortingScan}
-              data-testid="abort-scan-banner-btn"
-              style={{
-                padding: '4px 9px',
-                fontSize: '11px',
-                borderColor: 'rgba(239, 68, 68, 0.65)',
-                background: 'rgba(239, 68, 68, 0.16)',
-                color: '#fca5a5',
-              }}
-              title="Abort this halted scan and detach cleanly without modifying or deleting saved frames (safe to click + New afterward)"
-            >
-              <Square size={10} fill="currentColor" />
-              <span>{isAbortingScan ? 'Aborting...' : 'Abort Scan'}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => handleClickStep('troubleshoot_recovery', 'details')}
-              style={{ padding: '4px 9px', fontSize: '11px', borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }}
-              title="Open Advanced Troubleshooting & Corporate Portal PIN 2992 Lockout Guard (Node T)"
-            >
-              <Wrench size={11} />
-              <span>Troubleshoot (T)</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => handleResumeLoopFromBanner(true)}
-              disabled={isResumingLoop}
-              style={{ padding: '4px 9px', fontSize: '11px' }}
-              title="Dismiss any top notification banners, heal soft keyboard/viewport, and resume capture loop"
-            >
-              <Sparkles size={11} />
-              <span>Heal &amp; Resume</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => handleResumeLoopFromBanner(false)}
-              disabled={isResumingLoop}
-              data-testid="resume-capture-loop-btn"
-              style={{ padding: '4px 10px', fontSize: '11px' }}
-            >
-              <Play size={11} />
-              <span>{isResumingLoop ? 'Resuming...' : `Resume Capture Loop (Ln ${loopDiag.next_expected_top_line})`}</span>
-            </button>
           </div>
         </div>
       )}

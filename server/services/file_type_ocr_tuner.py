@@ -350,13 +350,13 @@ def validate_file_syntax_for_tuning(
         except json.JSONDecodeError as je:
             if cfg.allow_jsonc_comments:
                 try:
-                    no_c = re.sub(r"//[^\n]*", "", code_body)
+                    no_c = re.sub(r"(?m)^\s*//[^\n]*", "", code_body)
                     no_c = re.sub(r"/\*.*?\*/", "", no_c, flags=re.DOTALL)
                     no_c = re.sub(r",\s*([}\]])", r"\1", no_c)
                     json.loads(no_c)
                     return True, "", None
-                except json.JSONDecodeError as je2:
-                    return False, str(je2)[:160], int(getattr(je2, "lineno", 0) or 0) or None
+                except json.JSONDecodeError:
+                    return False, str(je)[:160], int(getattr(je, "lineno", 0) or 0) or None
             return False, str(je)[:160], int(getattr(je, "lineno", 0) or 0) or None
 
     if sv == "python_ast":
@@ -664,6 +664,21 @@ def apply_filetype_tuning_rules(
             if has_spaced_inline_obj and cur_j.lstrip().startswith("{") and ("}" in cur_j):
                 cur_j = re.sub(r',(?="[^"\n]+"\s*:)', ", ", cur_j)
                 cur_j = re.sub(r"(false|true|null|\d)\}(?=[,\s]*$)", r"\1 }", cur_j)
+            # Postman / embedded-JSON escaped newline & variable OCR repairs inside JSON string literals
+            if any(tok in cur_j for tok in ("\\rin", "irin", "\\rΛn", "\\rλn", "Λn", "λn", "<n", "r\\n", "{(", ")}", "rn ", "``")):
+                cur_j = re.sub(r"\\rin\b", lambda _m: "\\r\\n", cur_j)
+                cur_j = re.sub(r'([\{\[\},"\d])(?:irin|rin)(?=\s|\\"|[\}\]])', lambda m: m.group(1) + "\\r\\n", cur_j)
+                cur_j = re.sub(r"\\r[Λλ]n", lambda _m: "\\r\\n", cur_j)
+                cur_j = re.sub(r"[Λλ<]n(?=[-\s|\\\"*])", lambda _m: "\\n", cur_j)
+                cur_j = re.sub(r'([{,\}\]])rn(?=\s+\\")', lambda m: m.group(1) + "\\r\\n", cur_j)
+                cur_j = re.sub(r'(?<!\\)r\\n(?=\s+\\")', lambda _m: "\\r\\n", cur_j)
+                # Postman `{{varName}}` template braces misread as `{(varName}` / `{varName)}`
+                cur_j = re.sub(r'"\{\(([A-Za-z0-9_.-]+)\}"', r'"{{\1}}"', cur_j)
+                cur_j = re.sub(r'\\"\{([A-Za-z0-9_.-]+)\)\}\\"', r'\\"{{\1}}\\"', cur_j)
+                # Empty JSON string `""` in Postman `"exec": [""]` misread as ```` ```` ```` / ```` `` ````
+                cur_j = re.sub(r"^(\s*)`{2,4}(,?)(\s*)$", r'\1""\2\3', cur_j)
+                # Leading `"` of JSON string array element misread as `` `` `` (`  ``   pm.collectionVariables...`)
+                cur_j = re.sub(r'^(\s*)``(\s+.*"(?:,)?\s*)$', r'\1"\2', cur_j)
             if cur_j != txt:
                 _set(idx, cur_j, "JSON_INLINE_OBJ_HYGIENE")
 
@@ -880,9 +895,20 @@ def apply_filetype_tuning_rules(
                     pre_exp = cur2[: m_exp.start(2)]
                     if pre_exp.count("(") == pre_exp.count(")") + 1:
                         cur2 = cur2[: m_exp.start(2)] + ")" + cur2[m_exp.start(2) :]
-            # `.bind(this.` -> `.bind(this, ` and `return **;` -> `return '';`
+            # `.bind(this.` -> `.bind(this, ` and `return **;` / `return ";` -> `return '';`
             cur2 = re.sub(r"\.bind\(this\.(?=[`'\"A-Za-z_$])", ".bind(this, ", cur2)
-            cur2 = re.sub(r"^(\s*return\s+)\*\*(;?)\s*$", r"\1''\2", cur2)
+            cur2 = re.sub(r"(\breturn\s+)(?:\*\*|\")(;?)\s*$", r"\1''\2", cur2)
+            # Closing `}` before `else` misread as `)` (`        )else if(` -> `        } else if (`)
+            cur2 = re.sub(r"^(\s*)\)(\s*else\b)", r"\1} \2", cur2)
+            cur2 = re.sub(r"^(\s*)\}\s+else\b", r"\1} else", cur2)
+            # Call argument separator `, '` misread as `."` (`fn(a, b."Foo')` -> `fn(a, b, 'Foo')`)
+            if cur2.count('"') % 2 == 1 and "'" in cur2:
+                cur2 = re.sub(r'([A-Za-z0-9_$])\."([^"\'\n]+)\'(\s*[),])', r"\1, '\2'\3", cur2)
+            # Express/Jest no-op callback `() => {}` misread as `() => (0)` or `() => (}`
+            cur2 = re.sub(r"\(\s*\)\s*=>\s*\([0oO}]\)", "() => {}", cur2)
+            # Regex alternation `|` inside negative/positive lookahead `(?!a|b[c)` misread as `[` when unclosed
+            if cur2.count("[") > cur2.count("]") and "(?!" in cur2:
+                cur2 = re.sub(r"(\(\?![^)\n]*\|[A-Za-z0-9_-]+)\[([A-Za-z0-9_-]+)\)", r"\1|\2)", cur2)
             # ESM `.js` import extension misread as `.is` (`from '../models/LogData.is':` -> `from '../models/LogData.js';`)
             cur2 = re.sub(r"(\bfrom\s+['\"][^'\"]+?\.)is(['\"])\s*[:;]?\s*$", r"\1js\2;", cur2)
             # Object literal quoted header/string key with dropped/starred opening `'` (`X-TENANT-ID' : '123'` / `*X-SESSION-ID': '123'`)
@@ -1611,9 +1637,41 @@ def reconcile_whitespace_encoding_with_map(
     fixes: List[Dict[str, Any]] = []
 
     # Case A: Literal `\t` tab-stop recovery when LF or CRLF byte count exceeds `_map.md` `expected_bytes`
-    #         (handles mixed 2-space + `\t` files even when raw `lf` happened to sit closer than `crlf`!)
+    #         Supports BOTH:
+    #           (1) Pure tab-indented files (e.g. Postman `.json` collections where Teams renders `\t` as 4 spaces!)
+    #           (2) Mixed 2-space + `\t` files
     if ext in (".ts", ".tsx", ".js", ".jsx", ".json", ".css", ".scss", ".ps1"):
         two_space_lines = sum(1 for s in lines_work if s.startswith("  ") and not s.startswith("   "))
+        pure_4sp_lines = sum(1 for s in lines_work if s.startswith("    ") and (len(s) - len(s.lstrip(" "))) % 4 == 0)
+        if two_space_lines == 0 and pure_4sp_lines >= 4 and (lf_bytes > exp_bytes or crlf_bytes > exp_bytes):
+            cand_all_tabs = list(lines_work)
+            converted_any = False
+            for idx, s in enumerate(cand_all_tabs):
+                if not s.strip():
+                    continue
+                lead = len(s) - len(s.lstrip(" "))
+                if lead >= 4 and lead % 4 == 0:
+                    cand_all_tabs[idx] = ("\t" * (lead // 4)) + s[lead:]
+                    converted_any = True
+            if converted_any:
+                test_body = "\n".join(cand_all_tabs)
+                t_syn, _, _ = validate_file_syntax_for_tuning(test_body, cfg, ext=ext)
+                t_ok, _, t_db, _ = exact_lf_crlf_match(
+                    exp_bytes,
+                    len(test_body.encode("utf-8")),
+                    len(test_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+                )
+                if t_syn is not False and (t_ok or abs(t_db) < abs(cur_db) * 0.25):
+                    for idx in range(len(lines_work)):
+                        if cand_all_tabs[idx] != lines_work[idx]:
+                            fixes.append({
+                                "line_number": line_nums[idx] if idx < len(line_nums) else idx + 1,
+                                "rule_id": "WHITESPACE_PURE_TAB_INDENT_RECOVERY",
+                                "before": lines_work[idx][:80],
+                                "after": cand_all_tabs[idx][:80],
+                            })
+                    return cand_all_tabs, fixes
+
         if two_space_lines >= 2:
             # Try reconciling against CRLF, CRLF+EOF(+2), LF, and LF+EOF(+1); prefer exact 0-byte match!
             for raw_excess in sorted({

@@ -5888,7 +5888,9 @@ async def navigate_to_wrap_position(
     display_id: Optional[int] = None,
     top_text_anchor: str = "",
     bottom_text_anchor: str = "",
-    overlap_up_arrows: int = 2,
+    target_top_text_anchor: str = "",
+    bottom_anchor_window: Optional[List[str]] = None,
+    overlap_up_arrows: int = 3,
     target_total_lines: int = 0,
     max_batch_pd: int = 6,
     advance_steps_after_lock: int = 0,
@@ -6008,41 +6010,106 @@ async def navigate_to_wrap_position(
             acp_cur["last_progress_mono"] = time.monotonic()
         # Brief pause between bursts so Android WebView finishes laying out mega-wrapped text
         await asyncio.sleep(0.22 if remaining > 0 else 0.35)
+        # Early-exit guard: if PageDown burst already exited `eff_parent` into later gutter lines
+        # (e.g. `L10748+`), stop blasting remaining PDs immediately so Stage 3 can step UP cleanly!
+        if remaining > 0 and pd_dispatched >= 4:
+            try:
+                mid_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                if mid_snap and len(mid_snap) >= 1500:
+                    from services.map_ocr_engine import probe_map_gutter_bounds_fast
+                    _tmp_mid = state.FRAMES_DIR / "wrap_replay_mid_probe.png"
+                    _tmp_mid.write_bytes(mid_snap)
+                    _mid_p = await asyncio.to_thread(probe_map_gutter_bounds_fast, str(_tmp_mid), 0, "", "wrap_mid", 0)
+                    _mid_top = int(_mid_p.get("top_line") or 0)
+                    if _mid_top > eff_parent:
+                        actions.append(f"Stage 2 early-stop at PD {pd_dispatched}/{eff_pd}: already exited L{eff_parent} onto Ln {_mid_top}")
+                        break
+            except Exception:
+                pass
 
     actions.append(f"Stage 2 (Wrap Replay): dispatched {pd_dispatched}/{eff_pd} PD steps (ov_up={ov_up})")
 
-    # Stage 3: Capture settle frame & lock onto `top_text_anchor` / `bottom_text_anchor`
+    # Stage 3: Capture settle frame & lock onto `bottom_anchor_window`/`target_top_text_anchor` OR `top_text_anchor`
     # Uses `target_top_row_idx` (both positive Down-Arrow trim AND negative Up-Arrow rollback),
-    # plus a bounded +-2 PageDown search window to absorb WebView layout variance over 200+ PDs!
+    # plus gutter-aware upward walkback if Stage 2 overshot past `eff_parent` into guttered lines!
     latest_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
     anchor_matched = False
+    matched_next_page = False
     anchor_row_idx: Optional[int] = None
     top_anc_clean = str(top_text_anchor or "").strip()
     bot_anc_clean = str(bottom_text_anchor or "").strip()
-    has_anchor = bool(top_anc_clean or bot_anc_clean)
+    tgt_top_clean = str(target_top_text_anchor or "").strip()
+    bot_win_clean = [str(x or "").strip() for x in (bottom_anchor_window or [])]
+    has_next_anchor = bool(tgt_top_clean or any(bot_win_clean) or bot_anc_clean)
+    has_anchor = bool(top_anc_clean or has_next_anchor)
 
     if latest_snap and len(latest_snap) >= 1500 and has_anchor:
         try:
             dpi_factor, _ = await fetch_current_display_dpi_factor(ser, valid_d)
 
-            async def _probe_anchor_on_snap(raw_snap: bytes) -> Optional[Dict[str, Any]]:
+            async def _probe_anchor_on_snap(raw_snap: bytes) -> Tuple[Optional[Dict[str, Any]], bool]:
                 im = cv2.imdecode(np.frombuffer(raw_snap, np.uint8), cv2.IMREAD_COLOR)
                 if im is None:
-                    return None
-                # `locate_character_anchor_row` places `target_top_anchor` at rel=0 (row 0)
-                # and `bottom_anchor` at rel=-1 (row immediately preceding row 0).
-                return await asyncio.to_thread(
-                    locate_character_anchor_row,
-                    im,
-                    bottom_anchor=(bot_anc_clean if not top_anc_clean else ""),
-                    target_top_anchor=(top_anc_clean or bot_anc_clean),
-                    dpi_factor=dpi_factor,
-                )
+                    return None, False
+                # Priority 1: Check full 6-row bottom_anchor_window / target_top_text_anchor (directly locates NEXT page!)
+                if has_next_anchor:
+                    loc_n = await asyncio.to_thread(
+                        locate_character_anchor_row,
+                        im,
+                        bottom_anchor=bot_anc_clean,
+                        target_top_anchor=tgt_top_clean,
+                        bottom_anchor_window=bot_win_clean if bot_win_clean else None,
+                        dpi_factor=dpi_factor,
+                    )
+                    if loc_n and loc_n.get("found") and loc_n.get("target_top_row_idx") is not None:
+                        return loc_n, True
+                # Priority 2: Fallback to previous page's `top_text_anchor`
+                if top_anc_clean:
+                    loc_t = await asyncio.to_thread(
+                        locate_character_anchor_row,
+                        im,
+                        bottom_anchor="",
+                        target_top_anchor=top_anc_clean,
+                        dpi_factor=dpi_factor,
+                    )
+                    if loc_t and loc_t.get("found") and loc_t.get("target_top_row_idx") is not None:
+                        return loc_t, False
+                return None, False
 
-            loc = await _probe_anchor_on_snap(latest_snap)
-            # Bounded +-2 PageDown drift search if initial landing missed the anchor (common after 150-300 PDs)
+            async def _probe_gutter_top(raw_snap: bytes) -> int:
+                try:
+                    from services.map_ocr_engine import probe_map_gutter_bounds_fast
+                    _tp = state.FRAMES_DIR / "wrap_replay_gut_probe.png"
+                    _tp.write_bytes(raw_snap)
+                    _gp = await asyncio.to_thread(probe_map_gutter_bounds_fast, str(_tp), 0, "", "wrap_s3", 0)
+                    return int(_gp.get("top_line") or 0)
+                except Exception:
+                    return 0
+
+            loc, matched_next_page = await _probe_anchor_on_snap(latest_snap)
+            # If Stage 2 overshot past `eff_parent` into gutter lines (e.g. L10773), walk UP cleanly back into `eff_parent`!
+            if not (loc and loc.get("found")):
+                g_top_now = await _probe_gutter_top(latest_snap)
+                if g_top_now > eff_parent:
+                    actions.append(f"Stage 3 (Overshoot Guard): landed past L{eff_parent} at Ln {g_top_now} — stepping UP into tail of L{eff_parent}")
+                    for _up_k in range(10):
+                        await run_adb_shell(f"input -d {valid_d} keyevent 92 >/dev/null 2>&1" if valid_d else "input keyevent 92 >/dev/null 2>&1", ser)
+                        await asyncio.sleep(0.32)
+                        up_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                        if not up_snap or len(up_snap) < 1500:
+                            continue
+                        latest_snap = up_snap
+                        loc, matched_next_page = await _probe_anchor_on_snap(latest_snap)
+                        if loc and loc.get("found") and loc.get("target_top_row_idx") is not None:
+                            actions.append(f"Stage 3 (Overshoot Recovery): locked anchor after {_up_k + 1} PageUp(s)")
+                            break
+                        gt_chk = await _probe_gutter_top(latest_snap)
+                        if 0 < gt_chk < eff_parent:
+                            break
+
+            # Bounded symmetric drift search (step UP first up to -4 PD, then check +1..+2 PD, never stranding past EOF)
             if not (loc and loc.get("found") and loc.get("target_top_row_idx") is not None):
-                drift_probes = [(-1, "up"), (2, "down"), (-3, "up"), (4, "down")]
+                drift_probes = [(-1, "up"), (-1, "up"), (-1, "up"), (4, "down"), (1, "down")]
                 for step_delta, dir_lbl in drift_probes:
                     if dir_lbl == "up":
                         keys_u = " ".join(["92"] * abs(step_delta))
@@ -6060,32 +6127,42 @@ async def navigate_to_wrap_position(
                     if not probe_snap or len(probe_snap) < 1500:
                         continue
                     latest_snap = probe_snap
-                    loc = await _probe_anchor_on_snap(latest_snap)
+                    loc, matched_next_page = await _probe_anchor_on_snap(latest_snap)
                     if loc and loc.get("found") and loc.get("target_top_row_idx") is not None:
-                        actions.append(f"Stage 3 (Drift Recovery): locked anchor after {dir_lbl} {abs(step_delta)} PD probe")
+                        actions.append(f"Stage 3 (Drift Recovery): locked anchor after {dir_lbl} {abs(step_delta)} PD probe (next_page={matched_next_page})")
                         break
+                    if dir_lbl == "down":
+                        gt_d = await _probe_gutter_top(latest_snap)
+                        if gt_d > eff_parent:
+                            break
 
-            for trim_try in range(4):
+            prev_trim_row: Optional[int] = None
+            for trim_try in range(5):
                 if not (loc and loc.get("found") and loc.get("target_top_row_idx") is not None):
                     break
                 anchor_matched = True
                 anchor_row_idx = int(loc["target_top_row_idx"])
-                if -1 <= anchor_row_idx <= 1:
+                if 0 <= anchor_row_idx <= 4:
                     actions.append(
-                        f"Stage 3 (Anchor Lock): locked '{(top_anc_clean or bot_anc_clean)[:28]}' at row {anchor_row_idx}"
+                        f"Stage 3 (Anchor Lock): locked '{(tgt_top_clean or top_anc_clean or bot_anc_clean)[:28]}' at row {anchor_row_idx} (next_page={matched_next_page})"
                     )
                     break
-                if anchor_row_idx > 1:
+                # If the previous trim didn't move the anchor row at all, the caret was traversing
+                # inside the viewport without scrolling -> add viewport height (`+20`) traversal!
+                stalled_caret_boost = 18 if (prev_trim_row is not None and abs(anchor_row_idx - prev_trim_row) <= 1) else 0
+                prev_trim_row = anchor_row_idx
+                if anchor_row_idx > 4:
+                    dn_steps = min(34, max(2, anchor_row_idx - 1) + stalled_caret_boost)
                     await dispatch_accelerated_viewport_step(
-                        delta_lines=anchor_row_idx,
+                        delta_lines=dn_steps,
                         serial=ser,
                         display_id=valid_d,
                         method="arrow_down",
                         skip_ime_setting=True,
                     )
-                    actions.append(f"Stage 3 (Trim {trim_try + 1}): shifted +{anchor_row_idx} Down rows toward anchor")
+                    actions.append(f"Stage 3 (Trim {trim_try + 1}): shifted +{dn_steps} Down rows toward anchor (row {anchor_row_idx})")
                 else:
-                    up_steps = abs(anchor_row_idx)
+                    up_steps = min(34, abs(anchor_row_idx) + 2 + stalled_caret_boost)
                     await dispatch_accelerated_viewport_step(
                         delta_lines=-up_steps,
                         serial=ser,
@@ -6093,23 +6170,28 @@ async def navigate_to_wrap_position(
                         method="arrow_up",
                         skip_ime_setting=True,
                     )
-                    actions.append(f"Stage 3 (Rollback {trim_try + 1}): shifted -{up_steps} Up rows back to anchor")
+                    actions.append(f"Stage 3 (Rollback {trim_try + 1}): shifted -{up_steps} Up rows back to anchor (row {anchor_row_idx})")
                 await asyncio.sleep(0.28)
                 fresh = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
                 if not fresh or len(fresh) < 1500:
                     break
                 latest_snap = fresh
-                loc = await _probe_anchor_on_snap(latest_snap)
+                new_loc, new_is_next = await _probe_anchor_on_snap(latest_snap)
+                if new_loc and new_loc.get("found") and new_loc.get("target_top_row_idx") is not None:
+                    loc = new_loc
+                    matched_next_page = new_is_next
+                else:
+                    break
         except Exception as anc_e:
             actions.append(f"Stage 3 anchor trim note: {anc_e}")
 
-    # Stage 4 (optional resume advance): after landing on the last captured frame (`L<parent>+PD<N>`)
-    # and locking its text anchor, step forward `advance_steps_after_lock` unified PageDown step(s)
-    # so capture resumes directly on the NEXT unsaved continuation frame (`L<parent>+PD<N+1>`).
+    # Stage 4 (optional resume advance): ONLY step forward when we locked `top_text_anchor` (same page)
+    # and NOT when `bottom_anchor_window` already aligned us onto the NEXT page (`matched_next_page=True`)
+    # or when anchor matching failed (never overshoot blindly into later lines!).
     advanced_done = 0
-    if adv_steps > 0 and pd_dispatched == eff_pd:
+    if adv_steps > 0 and not matched_next_page and (anchor_matched or not has_anchor):
         adv_res = await dispatch_pagedown_wrap_step(
-            overlap_up_arrows=ov_up,
+            overlap_up_arrows=min(4, ov_up),
             repeat_pages=adv_steps,
             serial=ser,
             display_id=valid_d,

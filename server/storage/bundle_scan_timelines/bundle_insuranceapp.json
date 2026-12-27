@@ -7,8 +7,8 @@
   "bundle_started_at_iso": "2026-12-26T22:42:35.963",
   "bundle_ended_at_ms": null,
   "bundle_ended_at_iso": null,
-  "updated_at_ms": 1798401505050,
-  "updated_at_iso": "2026-12-27T11:58:25.050",
+  "updated_at_ms": 1798408872859,
+  "updated_at_iso": "2026-12-27T14:01:12.859",
   "parts": {
     "1": {
       "part_number": 1,
@@ -224,6 +224,49 @@
           }
         }
       ]
+    },
+    "6": {
+      "part_number": 6,
+      "file_name": "InsuranceApp_impact_part6.md",
+      "project_id": "proj_1798350086862_8157",
+      "status": "pending",
+      "part_started_at_ms": null,
+      "part_started_at_iso": null,
+      "part_ended_at_ms": null,
+      "part_ended_at_iso": null,
+      "total_active_ms": 0,
+      "total_delay_ms": 73298,
+      "loop_count": 0,
+      "successful_loops": 0,
+      "failed_loops": 0,
+      "slow_loops": 0,
+      "issue_count": 1,
+      "last_line": 0,
+      "target_lines": 0,
+      "sessions": [],
+      "processes": [
+        {
+          "process_name": "PART_TRANSITION_OPEN_NEXT",
+          "part_number": 6,
+          "file_name": "InsuranceApp_impact_part6.md",
+          "project_id": "proj_1798350086862_8157",
+          "started_at_ms": 1798408784556,
+          "started_at_iso": "2026-12-27T13:59:44.556",
+          "ended_at_ms": 1798408872859,
+          "ended_at_iso": "2026-12-27T14:01:12.859",
+          "duration_ms": 88298,
+          "duration_formatted": "1m 28.3s",
+          "expected_ms": 15000,
+          "delay_ms": 73298,
+          "exceeded_expected": true,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "next_part_number": 7,
+            "opened_file_name": "InsuranceApp_impact_part7.md"
+          }
+        }
+      ]
     }
   },
   "dag_loops": [],
@@ -321,6 +364,25 @@
       "delay_ms": 119506,
       "delay_formatted": "1m 59.5s",
       "issue_summary": "PART_TRANSITION_OPEN_NEXT took 134506ms (expected <= 15000ms, +119506ms delay)",
+      "optimization_hint": "Check Teams Back-arrow folder detection, OneDrive scroll lookup, or file load delay."
+    },
+    {
+      "timestamp_ms": 1798408872859,
+      "timestamp_iso": "2026-12-27T14:01:12.859",
+      "bundle_id": "bundle_insuranceapp",
+      "part_number": 6,
+      "file_name": "InsuranceApp_impact_part6.md",
+      "project_id": "proj_1798350086862_8157",
+      "loop_index": null,
+      "process_name": "PART_TRANSITION_OPEN_NEXT",
+      "node_id": null,
+      "category": "slow_process",
+      "severity": "warning",
+      "actual_ms": 88298,
+      "expected_ms": 15000,
+      "delay_ms": 73298,
+      "delay_formatted": "1m 13.3s",
+      "issue_summary": "PART_TRANSITION_OPEN_NEXT took 88298ms (expected <= 15000ms, +73298ms delay)",
       "optimization_hint": "Check Teams Back-arrow folder detection, OneDrive scroll lookup, or file load delay."
     }
   ]

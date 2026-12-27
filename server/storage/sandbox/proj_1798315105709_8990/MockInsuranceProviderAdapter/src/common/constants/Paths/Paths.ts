@@ -1,14 +1,11 @@
+import { ep, pp } from './helpers.ts';
 
 
+                                    CONSTANTS/
+//  / /
 
-
-
-
-
-
-
-
-
+const BASE = '/v1';
+const LIFE_BASE = '/life';
 
 
 

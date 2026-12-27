@@ -67,7 +67,8 @@ storage/bundles/
 storage/exports/
 storage/data/
 storage/reproduced_*.md
-storage/project_diagnostics_trace.json
+project_diagnostics_trace.json
+**/project_diagnostics_trace.json
 
 # Media & Image Files (Avoid Mock Images & False Positives)
 # No PNG/JPG/JPEG stored in project code; all functionality from live view
@@ -145,5 +146,3 @@ desktop.ini
 *.log
 *.tmp
 *.bak
-storage/project_diagnostics_trace.json
-storage/project_diagnostics_trace.json

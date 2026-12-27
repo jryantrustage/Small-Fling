@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Camera,
@@ -9,6 +9,7 @@ import {
   FolderKanban,
   FolderOpen,
   Layers,
+  MoreHorizontal,
   PanelLeftClose,
   Plus,
   Trash2,
@@ -508,6 +509,26 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
 }) => {
   const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
   const [showHierarchyProgress, setShowHierarchyProgress] = useState<boolean>(false);
+  const [showMoreActions, setShowMoreActions] = useState<boolean>(false);
+  const moreActionsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showMoreActions) return;
+    const onDown = (ev: MouseEvent) => {
+      if (moreActionsRef.current && !moreActionsRef.current.contains(ev.target as Node)) {
+        setShowMoreActions(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setShowMoreActions(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [showMoreActions]);
 
   const hierarchyRefreshSignal = `${projectGroups.length}:${activeProject?.id || ''}:${activeProject?.frame_count || 0}:${activeProject?.line_count || 0}:${(telemetry as any)?.current_page || 0}:${(telemetry as any)?.current_bottom_line || 0}`;
 
@@ -573,7 +594,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             data-testid="sidebar-new-project-btn"
             onClick={onOpenNewProject}
             disabled={isAutoCreatingProject || isScanningFolderBundle}
-            title="Auto-detect bundle name, create project without prompting, and run full DAG pipeline (P0 → P1 → P2 → P3)"
+            title="Auto-detect bundle name, create project, and run full DAG pipeline"
           >
             <Plus size={11} /><span>{isAutoCreatingProject ? 'Starting...' : 'New'}</span>
           </button>
@@ -587,48 +608,71 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
           >
             <Upload size={11} /><span>{isImportingProject ? '...' : 'Import'}</span>
           </button>
-          {projectGroups.length > 0 && onDeleteAllSessionProjects && (
+
+          <div className="sidebar-more-wrap" ref={moreActionsRef}>
             <button
               type="button"
-              className="sidebar-pill-btn accent-danger"
-              data-testid="delete-all-session-projects-btn"
-              onClick={onDeleteAllSessionProjects}
-              disabled={isDeletingAllProjects}
-              title="Delete ALL projects and backend project database content for the active session"
+              className={`sidebar-pill-btn sidebar-more-btn ${showMoreActions || showHierarchyProgress ? 'accent-cyan' : ''}`}
+              data-testid="sidebar-more-actions-btn"
+              onClick={() => setShowMoreActions((v) => !v)}
+              title="More project actions: Detect Map, Progress Summary, Auto-Chain, Clear Session"
+              aria-label="More project actions"
+              aria-expanded={showMoreActions}
             >
-              <Trash2 size={11} /><span>{isDeletingAllProjects ? '...' : 'Clear'}</span>
+              <MoreHorizontal size={13} />
             </button>
-          )}
-        </div>
 
-        <div className="sidebar-detect-toolbar">
-          <button
-            type="button"
-            className="sidebar-pill-btn accent-cyan flex-fill"
-            data-testid="scan-folder-bundle-btn"
-            onClick={onBundleDetect}
-            disabled={isScanningFolderBundle}
-            title="Bundle & Map Detect (DAG 0): Capture and parse consolidated _map.md once to hydrate all parts and files"
-          >
-            <Camera size={11} /><span>{isScanningFolderBundle ? 'Detecting...' : 'Detect Map'}</span>
-          </button>
-          <button
-            type="button"
-            className={`sidebar-pill-btn ${showHierarchyProgress ? 'accent-cyan' : ''}`}
-            data-testid="toggle-hierarchy-progress-btn"
-            onClick={() => setShowHierarchyProgress((v) => !v)}
-            title="View progress summary across Overall Project, Parts, and Files by Image Capture, OCR Inspect, and Sandbox IDE"
-          >
-            <Activity size={11} /><span>Progress</span>
-          </button>
-          <button
-            type="button"
-            className={`sidebar-pill-btn ${multipartState.auto_chain_enabled ? 'accent-emerald' : ''}`}
-            onClick={() => onToggleAutoChain(!multipartState.auto_chain_enabled)}
-            title="Auto-chain to the next split markdown part upon 100% EOF"
-          >
-            <span>Chain: {multipartState.auto_chain_enabled ? 'ON' : 'OFF'}</span>
-          </button>
+            {showMoreActions && (
+              <div className="sidebar-more-popover" data-testid="sidebar-more-popover" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sidebar-more-item"
+                  data-testid="scan-folder-bundle-btn"
+                  disabled={isScanningFolderBundle}
+                  onClick={() => { setShowMoreActions(false); onBundleDetect(); }}
+                >
+                  <Camera size={12} color="#38bdf8" />
+                  <span>{isScanningFolderBundle ? 'Detecting Map...' : 'Detect Bundle Map'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`sidebar-more-item ${showHierarchyProgress ? 'active' : ''}`}
+                  data-testid="toggle-hierarchy-progress-btn"
+                  onClick={() => { setShowHierarchyProgress((v) => !v); setShowMoreActions(false); }}
+                >
+                  <Activity size={12} color="#38bdf8" />
+                  <span>{showHierarchyProgress ? 'Hide Progress Summary' : 'Progress Summary'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sidebar-more-item"
+                  onClick={() => { onToggleAutoChain(!multipartState.auto_chain_enabled); setShowMoreActions(false); }}
+                >
+                  <Layers size={12} color={multipartState.auto_chain_enabled ? '#34d399' : '#94a3b8'} />
+                  <span>Auto-Chain Parts: <strong>{multipartState.auto_chain_enabled ? 'ON' : 'OFF'}</strong></span>
+                </button>
+                {projectGroups.length > 0 && onDeleteAllSessionProjects && (
+                  <>
+                    <div className="sidebar-more-divider" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sidebar-more-item danger"
+                      data-testid="delete-all-session-projects-btn"
+                      disabled={isDeletingAllProjects}
+                      onClick={() => { setShowMoreActions(false); onDeleteAllSessionProjects(); }}
+                    >
+                      <Trash2 size={12} />
+                      <span>{isDeletingAllProjects ? 'Clearing...' : 'Clear All Session Projects'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

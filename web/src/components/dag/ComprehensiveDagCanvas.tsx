@@ -3,9 +3,10 @@ import {
   Activity,
   AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Circle,
-  Code2,
   Database,
   Eye,
   GitBranch,
@@ -13,17 +14,14 @@ import {
   Layers,
   Link2,
   Maximize2,
-  Monitor,
   Play,
   RefreshCw,
   RotateCw,
-  ScanLine,
   ShieldAlert,
   ShieldCheck,
   Sliders,
   Smartphone,
   Square,
-  Terminal,
   Wrench,
   XCircle,
   Zap,
@@ -806,7 +804,6 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
   eventsLog = [],
   onOpenLiveViewport,
   onOpenVerifiedLines,
-  onOpenOcrInspector,
   onOpenAnalyzerSurface,
   onOpenBundleMap,
 }) => {
@@ -819,9 +816,31 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
   const [showActions, setShowActions] = useState(true);
   const [showStores, setShowStores] = useState(true);
   const [showLoopbacks, setShowLoopbacks] = useState(true);
+  const [showLayersMenu, setShowLayersMenu] = useState(false);
+  const layersMenuRef = useRef<HTMLDivElement | null>(null);
   const [hoveredStoreId, setHoveredStoreId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const hasAutoFittedRef = useRef(false);
+
+  useEffect(() => {
+    if (!showLayersMenu) return;
+    const onDown = (ev: MouseEvent) => {
+      if (layersMenuRef.current && !layersMenuRef.current.contains(ev.target as Node)) {
+        setShowLayersMenu(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setShowLayersMenu(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [showLayersMenu]);
+
+  const activeLayerCount = [showTriggers, showActions, showStores, showLoopbacks].filter(Boolean).length;
 
   const nodeMap = useMemo(() => {
     const m = new Map<string, NodeCanvasPlacement>();
@@ -1222,7 +1241,7 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
       data-testid="comprehensive-dag-workspace"
       aria-label="Comprehensive Operational DAG Flow Canvas"
     >
-      {/* Top Comprehensive DAG Operational Toolbar */}
+      {/* Streamlined Top Operational Toolbar */}
       <div className="cdag-toolbar" data-testid="cdag-toolbar">
         <div className="cdag-toolbar-left">
           <div className={`cdag-live-pill ${activeRunningNode ? 'running' : ''}`} data-testid="cdag-live-status-pill">
@@ -1230,7 +1249,7 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
             <span className="cdag-live-text">
               {activeRunningNode && activeNodeMeta
                 ? `LIVE: ${activeRunningNode.groupCode}.${activeNodeMeta.step} ${activeNodeMeta.shortName}`
-                : 'ALL-INCLUSIVE PIPELINE DAG · 5 GROUPS · 22 NODES · 7 STORES'}
+                : 'PIPELINE DAG · 22 NODES · 7 STORES'}
             </span>
           </div>
 
@@ -1262,44 +1281,71 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
         </div>
 
         <div className="cdag-toolbar-right">
-          {/* Layer visibility toggles */}
-          <div className="cdag-layer-toggles" aria-label="DAG Layers">
+          {/* Compact Layers Popover (replaces 4 separate toggle buttons) */}
+          <div className="cdag-layers-wrap" ref={layersMenuRef}>
             <button
               type="button"
-              className={`cdag-layer-btn ${showTriggers ? 'active' : ''}`}
-              data-testid="cdag-toggle-triggers"
-              onClick={() => setShowTriggers((v) => !v)}
-              title="Toggle Triggers & Hardware Bus Swimlane"
+              className={`cdag-layer-btn ${showLayersMenu || activeLayerCount < 4 ? 'active' : ''}`}
+              data-testid="cdag-layers-menu-btn"
+              onClick={() => setShowLayersMenu((v) => !v)}
+              title="Toggle DAG Layers (Triggers, Actions, Data Stores, Loopbacks)"
             >
-              <Zap size={10} /><span>Triggers</span>
+              <Layers size={11} />
+              <span>Layers{activeLayerCount < 4 ? ` (${activeLayerCount}/4)` : ''}</span>
+              <ChevronDown size={10} />
             </button>
-            <button
-              type="button"
-              className={`cdag-layer-btn ${showActions ? 'active' : ''}`}
-              data-testid="cdag-toggle-actions"
-              onClick={() => setShowActions((v) => !v)}
-              title="Toggle Underlying Atomic Actions Checklist inside every DAG Node"
-            >
-              <Activity size={10} /><span>Actions</span>
-            </button>
-            <button
-              type="button"
-              className={`cdag-layer-btn ${showStores ? 'active' : ''}`}
-              data-testid="cdag-toggle-stores"
-              onClick={() => setShowStores((v) => !v)}
-              title="Toggle Live SQLite & Disk Data Table Stores Swimlane"
-            >
-              <Database size={10} /><span>Stores</span>
-            </button>
-            <button
-              type="button"
-              className={`cdag-layer-btn ${showLoopbacks ? 'active' : ''}`}
-              data-testid="cdag-toggle-loopbacks"
-              onClick={() => setShowLoopbacks((v) => !v)}
-              title="Toggle Loopback & Detour Edges"
-            >
-              <Link2 size={10} /><span>Loops</span>
-            </button>
+            {showLayersMenu && (
+              <div className="cdag-layers-popover" data-testid="cdag-layers-popover" role="menu">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showTriggers}
+                  className={`cdag-layers-option ${showTriggers ? 'active' : ''}`}
+                  data-testid="cdag-toggle-triggers"
+                  onClick={() => setShowTriggers((v) => !v)}
+                >
+                  <Zap size={11} />
+                  <span>Triggers &amp; Hardware Bus</span>
+                  {showTriggers && <Check size={11} className="cdag-layers-check" />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showActions}
+                  className={`cdag-layers-option ${showActions ? 'active' : ''}`}
+                  data-testid="cdag-toggle-actions"
+                  onClick={() => setShowActions((v) => !v)}
+                >
+                  <Activity size={11} />
+                  <span>Node Atomic Actions</span>
+                  {showActions && <Check size={11} className="cdag-layers-check" />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showStores}
+                  className={`cdag-layers-option ${showStores ? 'active' : ''}`}
+                  data-testid="cdag-toggle-stores"
+                  onClick={() => setShowStores((v) => !v)}
+                >
+                  <Database size={11} />
+                  <span>SQLite &amp; Disk Data Stores</span>
+                  {showStores && <Check size={11} className="cdag-layers-check" />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showLoopbacks}
+                  className={`cdag-layers-option ${showLoopbacks ? 'active' : ''}`}
+                  data-testid="cdag-toggle-loopbacks"
+                  onClick={() => setShowLoopbacks((v) => !v)}
+                >
+                  <Link2 size={11} />
+                  <span>Loopback &amp; Detour Edges</span>
+                  {showLoopbacks && <Check size={11} className="cdag-layers-check" />}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Zoom Controls */}
@@ -1330,52 +1376,6 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
             >
               <Maximize2 size={10} /><span>Fit</span>
             </button>
-          </div>
-
-          {/* Quick Lower-Level Fly-Out Triggers */}
-          <div className="cdag-quick-views">
-            {onOpenLiveViewport && (
-              <button
-                type="button"
-                className="cdag-quick-pill emerald"
-                data-testid="cdag-open-live-viewport"
-                onClick={onOpenLiveViewport}
-                title="Open Live Desktop Mirror & Single Frame Review in Right Fly-Out Drawer"
-              >
-                <Monitor size={11} /><span>Live Cam</span>
-              </button>
-            )}
-            {onOpenVerifiedLines && (
-              <button
-                type="button"
-                className="cdag-quick-pill cyan"
-                data-testid="cdag-open-verified-lines"
-                onClick={onOpenVerifiedLines}
-                title="Open Verified Lines Database Inspector in Right Fly-Out Drawer"
-              >
-                <Terminal size={11} /><span>Lines ({ds.document_lines_count})</span>
-              </button>
-            )}
-            {onOpenOcrInspector && (
-              <button
-                type="button"
-                className="cdag-quick-pill"
-                onClick={onOpenOcrInspector}
-                title="Jump to Full OCR Line Inspector Workspace"
-              >
-                <ScanLine size={11} /><span>OCR</span>
-              </button>
-            )}
-            {onOpenAnalyzerSurface && (
-              <button
-                type="button"
-                className="cdag-quick-pill purple"
-                onClick={() => onOpenAnalyzerSurface('bridge')}
-                title="Jump to Analyzer & Sandbox IDE Workspace"
-              >
-                <Code2 size={11} /><span>IDE</span>
-              </button>
-            )}
           </div>
         </div>
       </div>
@@ -1917,21 +1917,15 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
         </div>
       </div>
 
-      {/* Bottom Live Operations Event Stream Ticker */}
+      {/* Minimal Bottom Live Operations Strip */}
       <div className="cdag-live-ticker" data-testid="cdag-live-ticker">
         <div className="cdag-ticker-badge">
           <Activity size={11} color={activeRunningNode ? '#00ff9d' : '#38bdf8'} />
           <span>LIVE OPS</span>
         </div>
-        <div className="cdag-ticker-legend">
-          <span><i style={{ background: '#34d399' }} />Write</span>
-          <span><i style={{ background: '#38bdf8' }} />Read</span>
-          <span><i style={{ background: '#f59e0b' }} />Trigger / Detour</span>
-          <span><Layers size={10} /> Drag Pan · Scroll Zoom</span>
-        </div>
         <div className="cdag-ticker-events">
           {recentEvents.length > 0 ? (
-            recentEvents.map((ev) => (
+            recentEvents.slice(0, 2).map((ev) => (
               <span key={ev.id} className="cdag-ticker-item" title={ev.message}>
                 <span className="cdag-ticker-time">{ev.timestamp}</span>
                 <span className="cdag-ticker-cat">{ev.category}</span>
@@ -1940,7 +1934,7 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
             ))
           ) : (
             <span className="cdag-ticker-idle">
-              <Camera size={10} /> Hover SQLite Stores to trace R/W edges · Click Nodes for SQL config &amp; isolated run
+              <Camera size={10} /> Drag to pan · Scroll to zoom · Click any node to configure or run
             </span>
           )}
         </div>

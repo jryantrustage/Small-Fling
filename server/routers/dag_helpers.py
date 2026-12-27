@@ -1258,10 +1258,20 @@ async def align_viewport_for_auto_resume(
                 import cv2 as _cv2_ref
                 from ocr_engine import detect_line_wrap_state as _dlws_ref
                 last_ref_img = _cv2_ref.imread(str(last_png_path))
-                if last_ref_img is not None and not resume_top_anc and not resume_bot_anc:
+                if last_ref_img is not None:
                     _ws_ref = await asyncio.to_thread(_dlws_ref, last_ref_img, dpi_factor=dpi_factor)
-                    resume_top_anc = str(_ws_ref.get("top_text_anchor") or "")[:80]
-                    resume_bot_anc = str(_ws_ref.get("bottom_text_anchor") or "")[:80]
+                    if _ws_ref.get("top_text_anchor"):
+                        resume_top_anc = str(_ws_ref.get("top_text_anchor") or "")[:120]
+                    if _ws_ref.get("bottom_text_anchor"):
+                        resume_bot_anc = str(_ws_ref.get("bottom_text_anchor") or "")[:120]
+                    if _ws_ref.get("target_top_text_anchor"):
+                        resume_tgt_top_anc = str(_ws_ref.get("target_top_text_anchor") or "")[:120]
+                    if _ws_ref.get("bottom_anchor_window"):
+                        resume_bot_win = list(_ws_ref.get("bottom_anchor_window") or [])
+                    state.orchestration_state["top_text_anchor"] = resume_top_anc
+                    state.orchestration_state["bottom_text_anchor"] = resume_bot_anc
+                    state.orchestration_state["target_top_text_anchor"] = resume_tgt_top_anc
+                    state.orchestration_state["bottom_anchor_window"] = list(resume_bot_win)
             except Exception:
                 pass
 
@@ -1392,7 +1402,9 @@ async def align_viewport_for_auto_resume(
                 display_id=disp_id,
                 top_text_anchor=resume_top_anc,
                 bottom_text_anchor=resume_bot_anc,
-                overlap_up_arrows=resume_ov_up,
+                target_top_text_anchor=resume_tgt_top_anc,
+                bottom_anchor_window=resume_bot_win,
+                overlap_up_arrows=max(4, resume_ov_up),
                 target_total_lines=target_total_resume,
                 advance_steps_after_lock=1,
                 caller_node="auto_resume",
@@ -5451,6 +5463,8 @@ async def run_decoupled_continuous_part_worker(
                             break
                         active_now = db.get_active_project() or {}
                         part_pid = str(active_now.get("id") or "")
+                        # Switching to a new part MUST clear any prior part's `resume_from_line`!
+                        resume_from_line = None
                         state.update_project_task_context(project_id=part_pid or None, bundle_id=eff_bundle_id or None)
                     elif part_pid:
                         state.update_project_task_context(project_id=part_pid, bundle_id=eff_bundle_id or None)
