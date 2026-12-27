@@ -1,0 +1,1 @@
+export type { ResultInfo, GeneralResponse } from './entity-base-types.ts';

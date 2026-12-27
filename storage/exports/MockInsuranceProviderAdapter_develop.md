@@ -40,7 +40,7 @@ Write-Host "Agent.TempDirectory=$tempDir"
 Write-Host "Listing source directory..."
 Get-ChildItem -Force $sourceDir
 
-# Write-Host "checking npmrc..."
+# Write-Host "Checking npmrc..."
 # Get-Item "$sourceDir/.npmrc"
 
 Write-Host "Copying file..."
@@ -91,7 +91,7 @@ stages:
           inputs:
             workingFile: '$(Agent.TempDirectory)/authenticated.npmrc'
         - script: |
-            echo "##vso[task.setvariable Variable=NPM_CONFIG_USERCONFIGJ$(Agent.TempDirectory)/authenticated.npmrc"
+echo "##vso[task.setvariable variable=NPM_CONFIG_USERCONFIG]$(Agent.TempDirectory)/authenticated.npmrc"
 
             echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG"
 
@@ -198,24 +198,24 @@ export default function format(results) {
       ];
 
       if (message.line > 0) {
-        properties.push('linenumber=$[escapeProperty(message.line}");
+        properties.push(`linenumber=${escapeProperty(message.line)}`);
       }
       if (message.column >= 0) {
         properties.push(`columnnumber=${escapeProperty(message.column)}`);
       }
       if (message.ruleId != null) {
-        properties.push('code=$(escapeProperty(message.ruleId}");
-    }
+        properties.push(`code=${escapeProperty(message.ruleId)}`);
+      }
 
       lines.push(
-        `#Vso[task.lOgiSsue $(Properties. join(';')};J${escapeData(message.message)}`,
+        `##vso[task.logissue $(properties.join(';'));I${escapeData(message.message)}`,
       );
     }
   }
 
   if (hasWarnings && IhasErrors) {
     lines.push(
-      '##vso[task.complete result=SucceededWithIssues;ILint completed with warnings.',
+      '#vso[task.complete result=SucceededwithIssues;JLint completed with warnings.',
     );
   }
 
@@ -238,7 +238,7 @@ import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 // ========================================================================= //
 
 /**
- * Error with status code and message. 'errors' (optional) is sent to the
+ * Error with status code and message. `errors` (optional) is sent to the
  * client alongside the message.
  */
 export class RouteError extends Error {
@@ -247,7 +247,7 @@ export class RouteError extends Error {
 
   public constructor(
     status: HttpStatusCodes,
-    message: string.
+    message: string,
     errors?: unknown[],
   ) {
     super(message);
@@ -285,7 +285,7 @@ type HttpVerb = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 // ========================================================================= //
 
 /**
- * 'ep' stands for "Endpoint"
+ * `ep` stands for "Endpoint"
  */
 export function ep<V extends HttpVerb>(base: string, path: string, verb: V) {
   const template = `${base}${path}`;
@@ -298,7 +298,7 @@ export function ep<V extends HttpVerb>(base: string, path: string, verb: V) {
 }
 
 /**
- * 'pp' stands for path params
+ * `pp` stands for path params
  */
 export function pp(param: string | number | boolean): string {
   return encodeURIComponent(param);
@@ -344,7 +344,7 @@ const DOCUMENTS = BASE + DOCUMENTS_BASE;
 const Paths = {
   PATH: BASE,
   Health: {
-      PATH: *",
+      PATH: '',
       Info: ep(BASE, '/info', 'GET'),
       Health: ep(BASE, '/health', 'GET'),
       Live: ep(BASE, '/live', 'GET'),
@@ -352,26 +352,26 @@ const Paths = {
   Organization: {
       PATH: ORGANIZATION_BASE,
       Get: {
-        ...ep(ORGANIZATION_BASE, "/:contractNumber', 'GET').
-format: (contractNumber: string) =>'${ORGANIZATION_BASE}/organization/${pp(contractNumber)}*
+        ...ep(ORGANIZATION_BASE, '/:contractNumber', 'GET'),
+format: (contractNumber: string) => `${ORGANIZATION_BASE}/organization/${pp(contractNumber)}`
       },
   },
   Life: {
     PATH: LIFE_BASE,
     PostGenerateQuote: ep(LIFE, '/generate-quote', 'POST'),
-    PostcreateApplication: ep(LIFE, '/applications', 'POST'),
+    PostcreateApplication: ep(LIFE, '/applications','POST'),
     GetApplication: {
-      ...ep(LIFE, "/applications/:appId', 'GET'),
-      format: (appId: string) =>`${LIFE}/applications/${pp(appId)}`,
+      ...ep(LIFE, '/applications/:appId', 'GET'),
+      format: (appId: string) => `${LIFE}/applications/${pp(appId)}`,
     },
     UpdateApplication: {
-      ...ep(LIFE, "/applications/:appId', 'PUT').
-      format: (appId: string) =>`${LIFE}/applications/${pp(appId)}`,
+      ...ep(LIFE, '/applications/:appId', 'PUT'),
+      format: (appId: string) => `${LIFE}/applications/${pp(appId)}`,
     },
-    PostStartEApp: ep(LIFE, "/start-eapp', 'POST').
+    PostStartEApp: ep(LIFE, '/start-eapp', 'POST'),
     GetHealthQuestionsRaw: {
       ...ep(LIFE, "/health-questions-raw", 'GET'),
-format: (productCode: string, state: string, additionalCoverage?: boolean) =>`${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}$(additionalCoverage ?&additionalCoverage=${pp(additionalCoverage)}" : `"}",
+format: (productCode: string, state: string, additionalCoverage?: boolean) => `${LIFE}/health-questions-raw?productcode=${pp(productcode)}&state=${pp(state)}$(additionalCoverage ?&additionalCoverage=${pp(additionalCoverage)}" : '"}`,
     },
     PostSubmitApplication: {
       ...ep(LIFE, '/submit-application/:appId', 'POST'),
@@ -381,21 +381,21 @@ format: (productCode: string, state: string, additionalCoverage?: boolean) =>`${
   Documents: {
     PATH: DOCUMENTS_BASE,
     Content: {
-      ...ep(DOCUMENTS, '/:appId/documents/:documentId/content', 'GET').
+      ...ep(DOCUMENTS, '/:appId/documents/:documentId/content', 'GET'),
       format: (appId: string, documentId: string) =>
-        `${DOCUMENTS}/${pp(appId)}/documents/${pp(documentId)}/content`.
+        `${DOCUMENTS}/${pp(appId)}/documents/${pp(documentId)}/content`,
     },
   },
   Agents: {
-      PATH: '",
+      PATH: '',
       LicenseInfoGet: {
           ...ep(BASE, '/agent-license-info/:agentId', 'GET'),
           format: (agentId: string) => `${BASE}/agent-license-info/${pp(agentId)}`,
       },
       LicenseStatesGet: {
-         ...ep(BASE, '/public/agent-license-states/:agentId', 'GET'),
+          ...ep(BASE, '/public/agent-license-states/:agentId', 'GET'),
           format: (agentId: string) =>
-            `${BASE}/public/agent-license-states/${pp(agentId}`,
+            `${BASE}/public/agent-license-states/${pp(agentId)}`,
       },
   },
   Partner: {
@@ -406,21 +406,21 @@ format: (productCode: string, state: string, additionalCoverage?: boolean) =>`${
         `${PARTNER}/financial-institutions/${pp(routingNumber)}`,
     },
     Metadata: {
-      ...ep(PARTNER, '/metadata/:partnercode', 'GET').
+      ...ep(PARTNER, '/metadata/:partnercode', 'GET'),
       format: (partnercode: string) =>
-        `${PARTNER}/metadata/${pp(partnercode}`,
+        `${PARTNER}/metadata/${pp(partnercode)}`,
     },
     Carriers: {
       ...ep(PARTNER, '/carriers', 'GET'),
     }
   },
   VoiceSignatures: {
-  PATH: '',
+    PATH: '',
     Start: ep(BASE, VOICE_SIGNATURE_BASE, 'POST'),
     Session: {
       ...ep(BASE, `${VOICE_SIGNATURE_BASE}/:sessionId`, 'GET'),
       format: (sessionId: string | number) =>
-        `${VOICE_SIGNATURE}/${pp(sessionId)}`,
+        `${VOICE_SIGNATURE}/${(pp(sessionId)}`,
     },
     Status: ep(BASE, '/voice-status/', 'GET'),
   },
@@ -497,7 +497,7 @@ import type { ValueOf } from '../utils/validators.ts';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //
-//  / /
+// ========================================================================= //
 
 /**
  * Hypertext Transfer Protocol (HTTP) response status codes.
@@ -522,7 +522,7 @@ const HttpStatusCodes = {
 
   /**
 * A WebDAV request may contain many sub-requests involving file operations, requiring a longtime to complete the request.
-* This code indicates that the server has received and is processing the request, but noresponse is available yet.
+respohdvaiaattthat theserver hasreceivedand isprocessing the request, butno
    * This prevents the client from timing out and assuming the request was lost.
    */
   PROCESSING: 102,
@@ -578,7 +578,7 @@ const HttpStatusCodes = {
   MULTI_STATUS: 207,
 
   /**
-* The members of a DAV binding have already been enumerated in a preceding part of the(multistatus) response,
+(muitihtammberepnsAvbinding havealready beenenumerated inapreceding partofthe
    * and are not being included again.
    */
   ALREADY_REPORTED: 208,
@@ -621,7 +621,7 @@ const HttpStatusCodes = {
 
   /**
 * Indicates that the resource has not been modified since the version specified by therequest headers If-Modified-Since or If-None-Match.
-* In such case, there is no need to retransmit the resource since the client still has apreviously-downloaded copy.
+previusyowneadeherepysnoned toretranmit theresourcesince the client stihasa
    */
   NOT_MODIFIED: 304,
 
@@ -639,7 +639,7 @@ const HttpStatusCodes = {
 
   /**
    * SINCE HTTP/1.1
-* In this case, the request should be repeated with another URI; however, future requestsshould still use the original URI.
+shuthiithhginahould be reeated with anotherURI;howeverfuture request
 * In contrast to how 302 was historically implemented, the request method is not allowed tobe changed when reissuing the original request.
    * For example, a POST request should be repeated using another POST request.
    */
@@ -647,7 +647,7 @@ const HttpStatusCodes = {
 
   /**
    * The request and all future requests should be repeated using another URI.
-* 307 and 308 parallel the behaviors of 302 and 301, but do not allow the HTTP method tochange.change.
+* 307 and 308 parallel the behaviors of 302 and 301, but do not allow the HTTP method tochange.khange.
 * So, for example, submitting a form to a permanently redirected resource may continuesmoothly.
    */
   PERMANENT_REDIRECT: 308,
@@ -721,7 +721,7 @@ const HttpStatusCodes = {
    * Clients such as search engines should remove the resource from their indices.
 * Most use cases do not require clients and search engines to purge the resource, and a "404Not Found" may be used instead.
    */
-GONE: 410,
+  GONE: 410,
 
   /**
 * The request did not specify the length of its content, which is required by the requestedresource.
@@ -752,7 +752,7 @@ GONE: 410,
   UNSUPPORTED_MEDIA_TYPE: 415,
 
   /**
-* The client has asked for a portion of the file (byte serving), but the server cannot supplythat portion.
+that Pbetient hasasked for aportionof the file(byte serving),but the server cannot supy
 * For example, if the client asked for a part of the file that lies beyond the end of thefile.
    * Called "Requested Range Not Satisfiable" previously.
    */
@@ -925,7 +925,7 @@ export const ISOStringSchema = z.iso
 /**
  * Return the current-date (or a provided date) as an ISOString.
  */
-export function getISostring(date = new Date(): ISostring {
+export function getISostring(date = new Date()): ISostring {
   return date.toISOString() as ISOString;
 }
 
@@ -951,7 +951,7 @@ export const generatePaymentDateOptions = (
 
     options.push({
       date: dateString,
-      bil1Day: optionDate.getDate().
+      bil1Day: optionDate.getDate(),
     });
   }
 
@@ -985,10 +985,10 @@ import livereload from 'livereload';
 export function setupLiveReload(app: Express, watchDirs: string[]): void {
   const server = livereload.createServer();
   server.watch(watchDirs);
-  Il A new process means the backend just restarted; reload once the browser
-  Il reconnects so it picks up the new server code.
+  // A new process means the backend just restarted; reload once the browser
+  // reconnects so it picks up the new server code.
   server.server.once('connection', () => {
-    setTimeout() => server.refresh('/"), 100);
+    setTimeout(() => server.refresh('/'), 100);
   });
   app.use(connectLiveReload());
 }
@@ -1053,7 +1053,7 @@ export type LicenseStatesResponse = {
     result: ResultInfo;
     payload: {
         agentId: string;
-        licensedStates: string[]:
+        licensedStates: string[];
     };
 };
 ```
@@ -1072,7 +1072,7 @@ import type { ISOString } from '#src/common/utils/date.utils.ts';
 // ========================================================================= //
 
 export interface Entity {
-  id: string; 1/ @PK
+  id: string; // @PK
   created: ISOString; // @audit
 };
 
@@ -1142,7 +1142,7 @@ export type InfoResponse = {
         LifeSA: string;
         LifeAuthPwd: string;
         LifeTokenUrl: string;
-        LifeTokenclient: string;
+        LifeTokenClient: string;
         LifeQuoteService: string;
         LifeApplicationService: string;
         PartnerAPI: string;
@@ -1193,16 +1193,16 @@ import type { ResultInfo } from '#src/entities/common/entity-base-types.ts';
 // ========================================================================= //
 
 export type LifeQuoteRequest = {
-serviceProvider?: string; I/ Service Provider to use (optional). Defaults to 'TruStage', theonly option at the moment.
+serviceProvider?: string; // Service Provider to use (optional). Defaults to 'TruStage', theonly option at the moment.
 channel: string; // Channel applied thru (use 'Online' not 'WEB') (required, defaults to'Online').
-  primaryContractNumber: string; I/ Partner 8-digit contract number (field required).
-secondaryContractNumber?: string: // Credit Union 8-digit contract number to attributeapplication to if applicable. Example: 04502863 (Chartway)
-residenceStateAbbr?: string; I/ two letter state abbreviation (required if no zip codeprovided).provided).
+  primaryContractNumber: string; // Partner 8-digit contract number (field required).
+secondaryContractNumber?: string; // Credit Union 8-digit contract number to attributeapplication to if applicable. Example: 04502863 (Chartway)
+residenceStateAbbr?: string; // two letter state abbreviation (required if no zip codeprovided).provided).
   residenceZipCode?: string; // 5 digit zip code (required if no state abbreviation provided).
-  dateofBirth: string; I/ date of birth [YYYY-MM-DD] (required).
-  sexAssignedatBirth: string; I/ sex at birth ['M' for male, 'F' for female] (required).
-  tobaccoUse?: boolean; I/ does the applicant use tobacco products [Yes/No] (optional).
-  billingFrequency?: string; I/ Examples: Monthly, Quarterly, Semiannual, Annual, None
+  dateOfBirth: string; // date of birth [YYYY-MM-DD] (required).
+  sexAssignedatBirth: string; // sex at birth ['M' for male, 'F' for female] (required).
+  tobaccoUse?: boolean; // does the applicant use tobacco products [Yes/No] (optional).
+  billingFrequency?: string; // Examples: Monthly, Quarterly, Semiannual, Annual, None
 billingMethod?: string; // Examples: ACH, AutomaticWithdraw, CheckFree, CouponBilling,CreditCard, DirectBill, FamilyGroup, GovernmentAllotment, ListBill, NotBilled, PAC. StatementByMail
   minPremium?: number; // Optional
   maxPremium?: number; // Optional
@@ -1212,9 +1212,9 @@ productCode: string; //Optional for mocking responses, but not needed for Consum
 
 export type LifeQuoteCoverageOption = {
   billingMethod: string,
-  billingFrequency: string.
+  billingFrequency: string;
   underwritingClassCode: string,
-  underwritingDescription: string.
+  underwritingDescription: string;
   coveragePremiums: {
     coverage: number;
     premium: number;
@@ -1222,7 +1222,7 @@ export type LifeQuoteCoverageOption = {
 }
 
 export type LifeQuoteRider = {
-  productCode: string.
+  productCode: string;
   typoe: string;
   description: string;
   minimumIssueAge?: number;
@@ -1583,7 +1583,7 @@ export type OrganizationInfoResponse = {
     "mailPrimaryLine": "5700 Cleveland St",
     "mailCity": "Virginia Beach",
     "mailStateAbbreviation": "VA",
-    "mai1Zip": "23462-1752",
+    "mailZip": "23462-1752",
     "webAddress": "http://ww.chartway.com",
     "phoneNumber": "7575521000",
     "faxNumber": "7576718705",
@@ -1646,7 +1646,7 @@ export type MetadataResponse = {
 
 export type CarriersResponse = {
   result: ResultInfo;
-I payload: string[];
+  payload: string[];
 };
 ```
 <!-- CODESCAN_FILE_END -->
@@ -1718,7 +1718,7 @@ import path from 'node:path';
 import logger from 'jet-logger';
 
 export const readResponse = async <T>(directory: string, fileName: string): Promise<T> => {
-  logger.info('Reading response from $(path.join(directory, fileName}");
+  logger.info(`Reading response from ${path.join(directory, fileName)}`);
   const response = await fs.readFile(
     path.join(directory, fileName),
     'utf8',
@@ -1730,7 +1730,7 @@ export const replaceTokens = <T>(
   response: T,
   tokens: readonly string[],
   values: readonly string[],
-): T =>{
+): T => {
   if (tokens.length !== values.length) {
     throw new Error('Must provide the same number of tokens and values.');
   }
@@ -1739,7 +1739,7 @@ export const replaceTokens = <T>(
   }
 
   let jsonString = JSON.stringify(response);
-  tokens.forEach(token, index) => {
+  tokens.forEach((token, index) => {
     // escape the token as it appears in serialized JSON; slicing off the surrounding quotes
     const escapedToken = JSON.stringify(token).slice(1, -1);
     const escapedValue = JSON.stringify(values[index]).slice(1, -1);
@@ -1770,7 +1770,7 @@ export const replaceTokens = <T>(
       "licenseStatus": "Active",
       "agentId": "53699",
       "agentName": "BOB R SMITH",
-      "licensestate": "NH",
+      "licenseState": "NH",
       "limitedLicenseAmount": "so.00",
       "licenseNumber": "6377992"
     },
@@ -1792,7 +1792,7 @@ export const replaceTokens = <T>(
 
 ### 32. `MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json`
 
-<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/agent/getLicensestates.json" type=".json" size="293" lines="18" chars="293" startLine="1795" endLine="1816" -->
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json" type=".json" size="293" lines="18" chars="293" startLine="1795" endLine="1816" -->path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json" type=".json" size="293" lines="18" chars="293" startLine="1795" endLine="1816" -->
 ```json
 {
   "result": {
@@ -1854,7 +1854,7 @@ export const replaceTokens = <T>(
     "LifeQuoteService": "https://mock-quote.example.invalid",
     "LifeApplicationService": "https://mock-application.example.invalid",
     "PartnerAPI": "https://mock-partner.example.invalid",
-  "OrganizationAPI": "https://mock-organization.example.invalid",
+    "OrganizationAPI": "https://mock-organization.example.invalid",
     "LifeSubscriptionkey": "mock-life-subscription-key",
     "SigApiService": "https://mock-signature.example.invalid",
     "SigApiSubscriptionkey": "mock-signature-subscription-key",
@@ -1898,7 +1898,7 @@ export const replaceTokens = <T>(
       "subStatus": "InProgress"
     },
     "premium": 6.5,
-    "maxcoverage": 10000,
+    "maxCoverage": 100000,
     "underwriting": {
       "status": "Incomplete"
     },
@@ -1946,7 +1946,7 @@ export const replaceTokens = <T>(
     "applicationId": "{(appId})",
     "application": {
       "status": "InProgress",
-      "subStatus": "InProgress"
+      "substatus": "InProgress"
     },
     "underwriting": {
       "status": "Incomplete"
@@ -1964,7 +1964,7 @@ export const replaceTokens = <T>(
 
 ### 37. `MockInsuranceProviderAdapter/src/responses/life/lifeHealthQuestionsRaw.json`
 
-<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifeHealthQuestionsRaw.json" type=".json" size="15527" lines="415" chars="15525" startLine="1967" endLine="2385" -->
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifeHealthQuestionsRaw.json" type=".json" size="15527" lines="415" chars="15527" startLine="1967" endLine="2385" -->
 ```json
 {
   "result": {
@@ -2036,7 +2036,7 @@ export const replaceTokens = <T>(
         },
         {
             "questionId": "Q_Med_Past5Years_A",
-"description": "Within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized forany of the following:",
+"description": "Within the past 5 years, has a medical professional diagnosed you
             "isRequired": true,
             "condition": "",
             "answerType": "RADIO_OPTION"
@@ -2417,7 +2417,7 @@ export const replaceTokens = <T>(
               {
                 "coverage": 5000,
                 "premium": 4.5
-            },
+              },
               {
                 "coverage": 10000,
                 "premium": 6.5
@@ -2475,13 +2475,13 @@ export const replaceTokens = <T>(
         ],
         "riders": [
           {
-            "productCode": "ISRDADB24",
+            "productcode": "ISRDADB24",
             "type": "ADB",
             "description": "Accidental Death Benefit",
             "minimumIssueAge": 18,
             "maximumIssueAge": 63,
             "minimumCoverageAmount": 5000,
-            "maximumcoverageAmount": 10000,
+            "maximumCoverageAmount": 100000,
             "isEligible": true,
             "coverageOptions": [
               {
@@ -2527,7 +2527,7 @@ export const replaceTokens = <T>(
                     "premium": 6.0
                   },
                   {
-                    "coverage": 10000,
+                    "coverage": 1000,
                     "premium": 12.0
                   }
                 ]
@@ -2585,7 +2585,7 @@ export const replaceTokens = <T>(
         ],
         "isDollarDeviated": false,
         "dollarDeviatedAmount": 0,
-        "perLifeMaxCoverage": 100000,
+        "perLifeMaxCoverage": 1000000,
         "minimumIssueAge": 18,
         "maximumIssueAge": 63,
         "minimumCoverageAmount": 5000,
@@ -2872,7 +2872,7 @@ import AgentService from '#src/services/AgentService.ts';
 // ========================================================================= //
 
 // Shorthand for the path strings
-const  ={
+const P = {
   LICENSE_GET: Paths.Agents.LicenseInfoGet.PATH,
   LICENSE_STATES_GET: Paths.Agents.LicenseStatesGet.PATH,
 } as const;
@@ -2964,7 +2964,7 @@ import DocumentService from '#src/services/DocumentService.ts';
 //                                 CONSTANTS                                 //
 // ========================================================================= //
 
-const = {
+const P = {
   CONTENT: Paths.Documents.Content.PATH,
 } as const;
 
@@ -2977,8 +2977,8 @@ const router = Router();
 router.get<{ appId: string; documentId: string }>(P.CONTENT, async (req, res) => {
   const { appId, documentId } = req.params;
   const content = await DocumentService.getDocumentContent(appId, documentId);
-  >>>
-    .status(HttpStatusCodes.0K)
+  res
+    .status(HttpStatusCodes.OK)
     .type('application/pdf')
     .set('Content-Disposition', 'inline;filename=mockDocument.pdf')
     .send(content);
@@ -3008,7 +3008,7 @@ import HealthService from '#src/services/HealthService.ts';
 //                                 CONSTANTS                                 //
 // ========================================================================= //
 
-const  ={
+const P = {
     INFO: Paths.Health.Info.PATH,
     HEALTH: Paths.Health.Health.PATH,
     LIVE: Paths.Health.Live.PATH,
@@ -3027,13 +3027,13 @@ router.get(P.INFO, async (_, res) => {
 });
 
 // Get health status
-router.get(P.HEALTH, async (-, res) => {
+router.get(P.HEALTH, async (_, res) => {
     const health = await HealthService.getHealth();
     res.status(HttpStatusCodes.OK).type('text/html').send(health);
 });
 
 // Get liveness status
-router.get(P.LIVE, async (-, res) => {
+router.get(P.LIVE, async (_, res) => {
     const live = await HealthService.getHealth();
     res.status(HttpStatusCodes.OK).type('text/html').send(live);
 });
@@ -3064,13 +3064,13 @@ import type { LifeAppCreateRequest, LifeQuoteRequest, LifeStartEAppRequest } fro
 // ========================================================================= //
 
 // Shorthand for the path strings
-const  ={
+const P = {
   PostGenerateQuote: Paths.Life.PostGenerateQuote.PATH,
   PostCreateApplication: Paths.Life.PostCreateApplication.PATH,
   GetApplication: Paths.Life.GetApplication.PATH,
   UpdateApplication: Paths.Life.UpdateApplication.PATH,
-  PostStartEApp: Paths.Life.PostStartEApp.PATH.
-  GetHealthQuestionsRaw: Paths.Life.GetHealthQuestionsRaw.PATH.
+  PostStartEApp: Paths.Life.PostStartEApp.PATH,
+  GetHealthQuestionsRaw: Paths.Life.GetHealthQuestionsRaw.PATH,
   PostSubmitApplication: Paths.Life.PostSubmitApplication.PATH,
 } as const;
 
@@ -3105,7 +3105,7 @@ router.get(P.GetHealthQuestionsRaw, async (req, res) => {
   const healthQuestionsRaw = await LifeService.getHealthQuestionsRaw(
     productCode as string,
     state as string.
-    additionalCoverage === 'true'
+    additionalCcoverage === 'true'
   );
   res.status(HttpStatusCodes.OK).json(healthQuestionsRaw);
 });
@@ -3150,7 +3150,7 @@ import OrganizationService from '#src/services/OrganizationService.ts';
 // ========================================================================= //
 
 // Shorthand for the path strings
-const = {
+const P = {
   GET: Paths.Organization.Get.PATH,
 } as const;
 
@@ -3194,7 +3194,7 @@ import PartnerService from '#src/services/PartnerService.ts';
 //                                 CONSTANTS                                 //
 // ========================================================================= //
 
-const = {
+const P = {
   FINANCIAL_INSTITUTIONS: Paths.Partner.FinancialInstitutions.PATH,
   METADATA: Paths.Partner.Metadata.PATH,
   CARRIERS: Paths.Partner.Carriers.PATH,
@@ -3255,7 +3255,7 @@ import type { GeneralResponse } from '#src/entities/common/index.ts';
 //                                 CONSTANTS                                 //
 // ========================================================================= //
 
-const  ={
+const P = {
   START: Paths.VoiceSignatures.Start.PATH,
   SESSION: Paths.VoiceSignatures.Session.PATH,
   STATUS: Paths.VoiceSignatures.Status.PATH,
@@ -3277,7 +3277,7 @@ router.get(P.SESSION, async (_, res) => {
   res.status(HttpStatusCodes.OK).json(session);
 });
 
-router.get(P.STATUS, async (-, res) => {
+router.get(P.STATUS, async (_, res) => {
   const status: GeneralResponse<VoiceStatusResponse> = await VoiceSignatureService.getStatus();
   res.status(HttpStatusCodes.OK).json(status);
 });
@@ -3391,7 +3391,7 @@ const RESPONSE_DIR = path.join(import.meta.dirname, '../responses/health');
 //                                 FUNCTIONS                                 //
 // ========================================================================= //
 
-/I Get service information
+// Get service information
 function getInfo(): Promise<InfoResponse> {
     return MockRepo.readResponse<InfoResponse>(RESPONSE_DIR, 'info.json');
 }
@@ -3435,7 +3435,7 @@ import type { GeneralResponse } from '#src/entities/common/index.ts';
 import * as MockRepo from '#src/repos/MockRepo.ts';
 import { generatePaymentDateOptions } from '#src/common/utils/date.utils.ts';
 import path from 'node:path';
-import { v4 as uidv4 } from 'uuid';
+import { v4 as uuidv4 } from 'uuid';
 
 // ========================================================================= //
 //                                 CONSTANTS                                 //
@@ -3480,7 +3480,7 @@ return MockRepo.readResponse<LifeAppUpdateResponse>(RESPONSE_DIR, 'lifeApplicati
 }
 
 function startEApp(_startRequest: LifeStartEAppRequest): Promise<GeneralResponse<LifeStartEAppResponse>> {
-  return MockRepo.readResponse(RESPONSE_DIR, 'lifeStartEApp.json');
+  return MockRepo.readResponse(RESPONSE_DIR, 'lifesStartEApp.json');
 }
 
 function getHealthQuestionsRaw(_productCode: string, _state: string, _additionalCoverage?:boolean): Promise<GeneralResponse<LifeHealthQuestionsRawPayload>> {
@@ -3586,7 +3586,7 @@ async function getFinancialInstitution(
 }
 
 async function getMetadata(
-  -partnercode: string,
+  _partnercode: string,
 ): Promise<MetadataResponse> {
   const response = await MockRepo.readResponse<MetadataResponse>(
     RESPONSE_DIR,
@@ -3610,8 +3610,8 @@ async function getCarriers(
 
 export default {
   getFinancialInstitution,
-  getMetadata.
-  getCarriers.
+  getMetadata,
+  getCarriers,
 } as const;
 ```
 <!-- CODESCAN_FILE_END -->
@@ -3657,7 +3657,7 @@ function getSession(): Promise<GeneralResponse<SessionResponse>> {
 }
 
 function getStatus(): Promise<GeneralResponse<VoiceStatusResponse>> {
-  return MockRepo.readResponse<GeneralResponse<VoiceStatusResponse>>(
+  return MockRepo.readResponse<GeneralResponse<VoicestatusResponse>(
     RESPONSE_DIR,
     'status_successful.json',
   );
@@ -3718,7 +3718,7 @@ server.listen(Env.PORT, (err) => {
 import express, {
   type NextFunction,
   type Request,
-  type Response.
+  type Response,
 } from 'express';
 import helmet from 'helmet';
 import logger from 'jet-logger';
@@ -3739,7 +3739,7 @@ const app = express();
 
 // Basic middleware
 app.use(express.json());
-app.use(express.urlencoded(t extended: true ));
+app.use(express.urlencoded({ extended: true }));
 
 // Security
 if (Env.NODE_ENV === NodeEnvs.PRODUCTION) {
@@ -3747,22 +3747,22 @@ if (Env.NODE_ENV === NodeEnvs.PRODUCTION) {
 }
 
 app.use((req: Request, res: Response, next: NextFunction) => {
-    logger.imp(`${req.method} request to ${req.url}`);
+	logger.imp(`${req.method} request to ${req.url}`);
 
-    const startTime = Date.now();
+	const startTime = Date.now();
 
-    // Listen for the response to finish sending to the client
-    res.on('finish', () => {
-        const duration = Date.now() - startTime;
+	// Listen for the response to finish sending to the client
+	res.on('finish', () => {
+		const duration = Date.now() - startTime;
 const logMessage = `${req.method} request to ${req.originalUrl} ${res.statusCode} - ${duration}ms`;
 
-        // Log based on HTTP status code severity
-        if (res.statusCode >= HttpStatusCodes.INTERNAL_SERVER_ERROR) {
-            logger.err(logMessage);
-        } else if (res.statusCode >= HttpStatusCodes.BAD_REQUEST) {
-            logger.warn(logMessage);
-        else{
-            logger.info(logMessage);
+		// Log based on HTTP status code severity
+		if (res.statusCode >= HttpStatusCodes.INTERNAL_SERVER_ERROR) {
+			logger.err(logMessage);
+		} else if (res.statusCode >= HttpStatusCodes.BAD_REQUEST) {
+			logger.warn(logMessage);
+		} else {
+			logger.info(logMessage);
         }
     });
 
@@ -3777,18 +3777,18 @@ app.use(Paths.PATH, BaseRouter);
 app.use((err: Error, _: Request, res: Response, _next: NextFunction) => {
   if (err instanceof RouteError) {
     return res
-      .status(err.status)
-      .json({ error: err.message, errors: err.errors });
+  	.status(err.status)
+  	.json({ error: err.message, errors: err.errors });
   }
   // Body-parser errors are client errors; don't expose the rejected body.
   if ('type' in err) {
     if (err.type === 'entity.parse.failed') {
-      return res
+  	return res
         .status(HttpStatusCodes.BAD_REQUEST)
         .json({ error: 'Invalid JSON' });
     }
     if (err.type === 'entity.too.large') {
-      return res
+  	return res
         .status(HttpStatusCodes.PAYLOAD_TOO_LARGE)
         .json({ error: 'Request body too large' });
     }
@@ -3877,7 +3877,7 @@ import tseslint from 'typescript-eslint';
 
 export default defineConfig([
   // global ignores
-  globalIgnores([**/public/**/lib/**']),
+  globalIgnores(['**/public/**/lib/**']),
   // linting rules (code quality only)
   {
     files: ['**/*.{ts,tsx}'],
@@ -3892,13 +3892,13 @@ export default defineConfig([
       },
     },
     plugins: {
-      >,
+      n,
     },
     rules: {
       '@typescript-eslint/no-explicit-any': 0,
       // code quality / correctness
       '@typescript-eslint/no-unused-vars': [
-        "warn',
+        'warn',
         {
           argsIgnorePattern: '^_',
           caughtErrorsIgnorePattern: '^_',
@@ -3909,7 +3909,7 @@ export default defineConfig([
       '@typescript-eslint/no-use-before-define': 'warn',
       // node:test's 'describe'/'it' return promises the runner already tracks
       '@typescript-eslint/no-floating-promises': [
-        'error'.
+        'error',
         {
           allowForKnownSafeCalls: [
             { from: 'package', name: ['describe', 'it'], package: 'node:test' },
@@ -3922,12 +3922,12 @@ export default defineConfig([
       // node correctness
       'n/no-extraneous-import': 'error',
       "arrow-parens": 0,
-      "comma-dangle": ["error", "only-multiline"],
+      "comma-dangle": ["error", "only-multiline"].
       "dot-notation": 0,
       "function-paren-newline": 0,
       "implicit-arrow-linebreak": 0,
       "import/no-extraneous-dependencies": 0,
-      "indent": 0,
+      "indent": O.
       "no-plusplus": 0,
       "no-shadow": 0,
       "no-undef": 0,
@@ -3966,27 +3966,27 @@ export default defineConfig([
   "type": "module",
   "scripts": {
 "install:clean": "node -e \"fs.rmSync('node_modules', { recursive: true, force: true });fs.rmSync('package-lock.json', { force: true })\" && npm i",
-	"dev": "node --env-file=config/.env.development --watch src/main.ts",
-	"lint": "eslint .",
-	"lint:vso": "eslint . --format ./scripts/eslint-vso-formatter.js",
-	"lint:fix": "eslint . --fix",
-	"build": "tsc --resolveJsonModule",
-	"format": "prettier --write .",
-	"start": "node --env-file-if-exists=config/.env.local src/main.ts",
-	"typecheck": "tsc -b --noEmit"
+    "dev": "node --env-file=config/.env.development --watch src/main.ts",
+    "lint": "eslint .",
+    "lint:vso": "eslint . --format ./scripts/eslint-vso-formatter.js",
+    "lint:fix": "eslint . --fix",
+    "build": "tsc --resolveJsonModule",
+    "format": "prettier --write .",
+    "start": "node --env-file-if-exists=config/.env.local src/main.ts",
+    "typecheck": "tsc -b --noEmit"
   },
   "imports": {
-	"#src/*": "./src/*"
+    "#src/*": "./src/*"
   },
   "engines": {
-	"node": "^22.18.0 || ^24.0.0 || >=26.0.0"
+    "node": "^22.18.0 |↓ ^24.0.0 || >=26.0.0"
   },
   "dependencies": {
-	"express": "^5.3.0",
-	"express-zod-safe": "^3.2.1",
-	"helmet": "^8.3.0",
-	"jet-logger": "3.0.0",
-	"uuid": "^14.0.3",
+    "express": "^5.3.0",
+    "express-zod-safe": "^3.2.1",
+    "helmet": "^8.3.0",
+    "jet-logger": "3.0.0",
+    "uuid": "^14.0.3",
     "zod": "^4.6.5"
   },
   "devDependencies": {
