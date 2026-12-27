@@ -360,8 +360,8 @@ class PartWrapAlignNode(BaseDagNode):
     default_config = {
         "enable_word_wrap_tracking": True,
         "wrap_step_mode": "pagedown_safe",
-        "wrap_pagedown_overlap_up_arrows": 2,
-        "wrap_visual_row_stride": 20,
+        "wrap_pagedown_overlap_up_arrows": 5,
+        "wrap_visual_row_stride": 18,
         "max_dark_mode_luminance": 110.0,
         "min_wrapped_content_rows": 3,
         "require_visual_forward_progress": True,

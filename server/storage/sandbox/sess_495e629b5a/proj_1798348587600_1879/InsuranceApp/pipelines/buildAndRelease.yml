@@ -49,3 +49,4 @@ stages:
           promoteDockerImage: true
           submitRFC: true
           stageCondition: or(startsWith(variables['Build.SourceBranch'], 'refs/heads/release/').startsWith(variables['Build.SourceBranch'], 'refs/heads/hotfix/'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+  

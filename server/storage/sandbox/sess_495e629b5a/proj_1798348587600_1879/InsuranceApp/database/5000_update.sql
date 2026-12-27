@@ -3,7 +3,7 @@ USE ficus_insurance_apps;
 IF NOT EXISTS (SELECT
     * FROM sys.columns
     WHERE object_id = OBJECT_ID(N'SCHEMAREPLACEMENTTOKEN.Insurance_Application_tb')
-    AND [NAME] = 'Encrypted_IP_Address'】
+    AND [NAME] = 'Encrypted_IP_Address')
 BEGIN
     ALTER TABLE [SCHEMAREPLACEMENTTOKEN] [Insurance_Application_tb]
         ADD Encrypted_IP_Address NVARCHAR(100) NULL
@@ -25,13 +25,13 @@ IF NOT EXISTS (SELECT
     WHERE object_id = OBJECT_ID(N'SCHEMAREPLACEMENTTOKEN.Insurance_Form_Reference_tb')
     AND [NAME] = 'Form_Template_Type'】
 BEGIN
-    ALTER TABLE [SCHEMAREPLACEMENTTOKEN].[Insurance_Form_Reference_tb]
+    ALTER TABLE [SCHEMAREPLACEMENTTOKEN] .[Insurance_Form_Reference_tb]
         ADD Form_Template_Type NVARCHAR(50) NULL
 END
 
 IF COL_LENGTH('[SCHEMAREPLACEMENTTOKEN].Insurance_Application_tb', 'Partner_Contract_Number') ISNOT NULL
 BEGIN;
-  EXEC sp_rename '[SCHEMAREPLACEMENTTOKENI.Insurance_Application_tb.Partner_Contract_Number',
+  EXEC sp_rename '[SCHEMAREPLACEMENTTOKENI.Insurance_Application_tb.Partner_Contract_Number', 'CoBrand_Contract_Number', 'COLUMN';
 END;
 
 IF COL_LENGTH('[SCHEMAREPLACEMENTTOKEN].Insurance_Application_tb', 'Partner_Display_Name') IS NOT NULL

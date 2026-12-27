@@ -512,7 +512,7 @@ def find_wrapped_page_row_overlap(
     prev_rows: List[str],
     next_rows: List[str],
     *,
-    max_overlap: int = 10,
+    max_overlap: int = 24,
 ) -> Dict[str, Any]:
     """
     Deterministically aligns the LAST visual row(s) of Image N (`prev_rows`) to the FIRST visual
@@ -717,16 +717,22 @@ def stitch_wrapped_page_chunks(
     total_overlap_rows = 0
     total_flat_deduped = 0
 
+    def _norm_vrow(raw_r: Any, keep_lead: bool = False) -> str:
+        s_r = str(raw_r or "")
+        had_trail_sp = s_r.endswith(" ")
+        base_r = s_r.rstrip() if keep_lead else s_r.strip()
+        return (base_r + " ") if (had_trail_sp and base_r) else base_r
+
     if all_have_rows:
         raw_first = [str(r) for r in ordered[0]["visual_rows"] if str(r).strip()]
         stitched_rows: List[str] = [
-            (r.rstrip() if i_r == 0 else r.strip()) for i_r, r in enumerate(raw_first)
+            _norm_vrow(r, keep_lead=(i_r == 0)) for i_r, r in enumerate(raw_first)
         ]
         for i in range(1, len(ordered)):
             prev_e = ordered[i - 1]
             cur_e = ordered[i]
-            cur_rows = [str(r).strip() for r in cur_e["visual_rows"] if str(r).strip()]
-            ov = find_wrapped_page_row_overlap(stitched_rows, cur_rows, max_overlap=10)
+            cur_rows = [_norm_vrow(r, keep_lead=False) for r in cur_e["visual_rows"] if str(r).strip()]
+            ov = find_wrapped_page_row_overlap(stitched_rows, cur_rows, max_overlap=24)
             k = int(ov["overlap_rows"])
             if k > 0:
                 # Replace the last k rows of previous page (often close to bottom Offline badge)
@@ -761,7 +767,7 @@ def stitch_wrapped_page_chunks(
     acc_rows: List[str] = []
     for i, cur_e in enumerate(ordered):
         raw_cur_rows = [str(r) for r in (cur_e.get("visual_rows") or []) if str(r).strip()]
-        cur_rows = [(r.rstrip() if (i == 0 and i_r == 0) else r.strip()) for i_r, r in enumerate(raw_cur_rows)]
+        cur_rows = [_norm_vrow(r, keep_lead=(i == 0 and i_r == 0)) for i_r, r in enumerate(raw_cur_rows)]
         raw_e_txt = str(cur_e.get("text") or "")
         # Prefer `cur_e["text"]` when available (preserves exact leading spaces & word-wrap spacing!)
         cur_txt = raw_e_txt.rstrip() if raw_e_txt.strip() else (join_wrapped_row_slices(cur_rows) if cur_rows else "")
@@ -773,7 +779,7 @@ def stitch_wrapped_page_chunks(
             continue
 
         if acc_rows and cur_rows:
-            ov = find_wrapped_page_row_overlap(acc_rows, cur_rows, max_overlap=10)
+            ov = find_wrapped_page_row_overlap(acc_rows, cur_rows, max_overlap=24)
             k = int(ov["overlap_rows"])
             if k > 0:
                 acc_rows = acc_rows[:-k] + cur_rows

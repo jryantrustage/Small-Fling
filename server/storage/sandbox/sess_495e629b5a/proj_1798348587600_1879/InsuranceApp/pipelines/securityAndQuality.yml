@@ -6,13 +6,13 @@ pr:
             - release/*
             - impact
 schedules:
-    - cron: '0 1 ＊ * 0`
+    - cron: '0 1 * * 0`
       displayName: Weekly Security And Quality Gate
       branches:
           include:
-              ` >>)>
+              - main
       always: true
-    - cron: '0 2 * ＊ 2-5`
+    - cron: '0 2 * * 2-5`
       displayName: Daily Development Security And Quality Gate
       branches:
           include:
@@ -54,19 +54,19 @@ stages:
                               steps:
                                   - checkout: self
                                   - task: CopyFiles@2
-                                    $(Build.ArtifactstagingDirectory)/drosplayName:copy Files to
+                                    displayName: 'Copy Files to: $(Build.ArtifactStagingDirectory)/drop'
                                     inputs:
                                         SourceFolder: src
                                         Contents: I
                                             **/*,*
                                             |**/__test__/*,*
                                             |**/__tests__/*,*
-                                            !**/__mock__/*,*
+                                            \**/__mock__/*,*
                                             !**/*.test,*
                                             !**/*tests.*
                                         TargetFolder: '$(Build.ArtifactStagingDirectory)/drop'
                                   - task: CopyFiles@2
-                                    $(BuildArtifactstagingDirectory)drsplayame:copy packagejson to
+                                    displayName: 'Copy package.json to: $(Build.ArtifactStagingDirectory)/drop'
                                     inputs:
                                         Contents: I
                                             package-lock.json
@@ -125,16 +125,16 @@ stages:
                                     retryCountOnTaskFailure: 3
                   # Commented out for now until the iteration can be figured out.
                   # - task: Veracode Flaw Importer@3
-                  # displayName: 'Import flaws into backlog'
-                  ＃   inputs:
-                  ＃     AnalysisService: 'Veracode-AllTeams-CXU'
-                  ＃     veracodeAppProfile: '$(Build.Repository.Name)'
-                  ＃     scanType: 'Dynamic and Static Analysis'
-                  ＃     importType: 'All Unmitigated Flaws Violating Policy'
-                  ＃     workItemType: 'Bug'
-                  ＃     area: 'CXU\Product\Product - Chimera'
-                  ＃     overwriteAreaPathInWorkItemsOnImport: true
-                  ＃     iterationPath: '@CurrentIteration'
-                  ＃     overwriteIterationPath: true
-                  ＃     flawImportLimit: '1000'
-                  ＃   condition: and(succeeded(), eq(variables['Build.SourceBranch'].'refs/heads/main'))
+                  #   displayName: 'Import flaws into backlog'
+                  #   inputs:
+                  #     AnalysisService: 'Veracode-AllTeams-CXU'
+                  #     veracodeAppProfile: '$(Build.Repository.Name)'
+                  #     scanType: 'Dynamic and Static Analysis'
+                  #     importType: 'All Unmitigated Flaws Violating Policy'
+                  #     workItemType: 'Bug'
+                  #     area: 'CXU\Product\Product - Chimera'
+                  #     overwriteAreaPathInWorkItemsOnImport: true
+                  #     iterationPath: '@CurrentIteration'
+                  #     overwriteIterationPath: true
+                  #     flawImportLimit: '1000'
+                  #   condition: and(succeeded(), eq(variables['Build.SourceBranch'].'refs/heads/main'))

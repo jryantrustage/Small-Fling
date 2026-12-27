@@ -947,7 +947,10 @@ def append_wrapped_continuation_line(
     clean_chunk = str(chunk_text or "")
     raw_vrows = [str(r) for r in (visual_rows or []) if str(r).strip()]
     clean_rows = [
-        (r.rstrip() if (idx_r == 0 and is_root_chunk) else r.strip())
+        (
+            (r.rstrip() if (idx_r == 0 and is_root_chunk) else r.strip())
+            + (" " if r.endswith(" ") else "")
+        )
         for idx_r, r in enumerate(raw_vrows)
     ]
     wt = wrap_telemetry if isinstance(wrap_telemetry, dict) else {}
@@ -3820,7 +3823,14 @@ def sync_resume_frontier_state(
     max_doc_ln = int(max(document_lines.keys(), default=0)) if document_lines else 0
     if proj_target > 0 and max_doc_ln > proj_target:
         max_doc_ln = proj_target
-    last_bot = max(max_frame_bot, max_doc_ln)
+    # CRITICAL GUARD: Never let sparse EOF-calibration lines in `document_lines` (e.g. from `init_end`
+    # at L20459) jump `last_bot` across a large uncaptured frame gap (`max_frame_bot = 15629`)!
+    if max_frame_bot > 0 and max_doc_ln > max_frame_bot + 30:
+        span_above = max_doc_ln - max_frame_bot
+        covered_above = sum(1 for k in document_lines.keys() if max_frame_bot < int(k) <= max_doc_ln)
+        last_bot = max_doc_ln if covered_above >= int(span_above * 0.90) else max_frame_bot
+    else:
+        last_bot = max(max_frame_bot, max_doc_ln)
     if override_resume_top_line and int(override_resume_top_line) > 1:
         cand_ov = int(override_resume_top_line) - 1
         last_bot = max(last_bot, min(cand_ov, proj_target) if proj_target > 0 else cand_ov)
@@ -4523,10 +4533,15 @@ def reconcile_eof_total_lines_and_complete_project(
     )
 
     if corrected_total > 0:
+        # Guard against prematurely marking a project `completed` when `init_end` placed lines at EOF
+        # (`max_doc_ln == corrected_total`) but the body still has uncaptured gaps!
+        actual_doc_cnt = len(document_lines) if document_lines else 0
+        has_near_full_coverage = bool(actual_doc_cnt >= max(1, corrected_total - 4))
         if pid:
             try:
                 db.update_project_target_lines(pid, corrected_total)
-                db.update_project_status(pid, "completed")
+                if has_near_full_coverage:
+                    db.update_project_status(pid, "completed")
             except Exception as dbe:
                 print(f"[reconcile_eof_total_lines_and_complete_project] DB update note: {dbe}")
 
@@ -4687,7 +4702,10 @@ def get_loop_diagnosis() -> Dict[str, Any]:
     is_running = bool(getattr(sys.modules[__name__], "capture_loop_running", False))
     max_doc_ln = max(document_lines.keys(), default=0) if document_lines else 0
     max_frame_bot = max(((f.get("bottom_line", 0) or 0) for f in captured_frames.values()), default=0)
-    frontier_line = max(max_doc_ln, max_frame_bot)
+    # Never let sparse init_end EOF document_lines (e.g. 20 lines around L20,459 while frames only
+    # cover L1..15,629) falsely jump frontier_line to EOF or mask open frame gaps!
+    doc_is_dense = bool(document_lines and max_doc_ln > 0 and len(document_lines) >= max(1, max_doc_ln - 50))
+    frontier_line = max(max_doc_ln, max_frame_bot) if doc_is_dense else (max_frame_bot or max_doc_ln)
     next_expected_top = (frontier_line + 1) if frontier_line > 0 else 1
 
     proj = db.get_active_project() or {}
@@ -4742,7 +4760,9 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         if (captured_frames and gap_check_end > 0)
         else (0, 0, [])
     )
-    has_uncovered_frame_gaps = bool(uncovered_gap_count > 0 and len(document_lines) == 0)
+    has_uncovered_frame_gaps = bool(
+        uncovered_gap_count > 0 and len(document_lines) < max(1, gap_check_end - 4)
+    )
 
     proj_status_completed = (
         (proj_status_raw == "completed")
@@ -5832,18 +5852,20 @@ async def activate_or_create_bundle_part_project(
         or ""
     ).strip()
 
-    # 1. If the currently active project is a DIFFERENT part that has reached its calibrated EOF target, mark it completed
+    # 1. If the currently active project is a DIFFERENT part that has genuinely captured its full target
+    #    (measured by actual `line_count`, NOT `max_line`, which `init_end` populates at EOF on page 0!),
+    #    mark it completed; if marked completed prematurely with missing lines, revert it to `active`!
     active_pid = active_proj.get("id")
     active_pnum = int(active_proj.get("part_number") or 0)
-    active_lines = max(int(active_proj.get("max_line") or 0), int(active_proj.get("line_count") or 0))
+    active_line_cnt = int(active_proj.get("line_count") or 0)
     active_frames = int(active_proj.get("frame_count") or 0)
     active_target = int(active_proj.get("target_total_lines") or 0)
-    if active_pid and active_pnum != target_part and active_lines > 0 and active_target > 0 and active_lines >= active_target - 4:
+    if active_pid and active_pnum != target_part and active_line_cnt > 0 and active_target > 0 and active_line_cnt >= active_target - 4:
         try:
             db.update_project_status(active_pid, "completed")
         except Exception:
             pass
-    elif active_pid and active_proj.get("status") == "completed" and active_target > 0 and active_lines < active_target - 4:
+    elif active_pid and active_proj.get("status") == "completed" and active_target > 0 and active_line_cnt < active_target - 4:
         try:
             db.update_project_status(active_pid, "active")
         except Exception:

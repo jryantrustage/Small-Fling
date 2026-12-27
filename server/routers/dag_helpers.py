@@ -4343,13 +4343,28 @@ async def _execute_dag_group_initialize_impl(
         # (`markdown_file_change` + triggered `part_metadata_scan`). Phase I reuses any
         # Phase 0 part metadata already persisted on the active project to reconcile EOF lines.
         phase0_declared_lines = int(active_proj_cur.get("declared_part_lines") or 0)
+        phase0_idx_list = active_proj_cur.get("codescan_index") if isinstance(active_proj_cur.get("codescan_index"), list) else []
+        phase0_max_idx_end = max(
+            (int(e.get("end_line") or e.get("endLine") or 0) for e in phase0_idx_list if isinstance(e, dict)),
+            default=0,
+        )
+        phase0_part_hdr = active_proj_cur.get("part_header") if isinstance(active_proj_cur.get("part_header"), dict) else {}
+        phase0_exp_md = int(phase0_part_hdr.get("expected_markdown_lines") or 0)
 
         state.captured_frames.clear()
         state.document_lines.clear()
         state.orchestration_state["page"] = 1
         state.orchestration_state["last_arrow_count"] = 0
         state.orchestration_state["cursor_line"] = 1
-        if phase0_declared_lines > 0 and (total_lines <= 0 or abs(total_lines - phase0_declared_lines) <= 15):
+        if phase0_max_idx_end > 0 and (total_lines <= 0 or total_lines > phase0_max_idx_end + 15 or total_lines < phase0_max_idx_end):
+            total_lines = (
+                phase0_exp_md
+                if (phase0_max_idx_end <= phase0_exp_md <= phase0_max_idx_end + 15)
+                else (phase0_max_idx_end + 3)
+            )
+            state.latest_telemetry["target_total_lines"] = total_lines
+            state.dag_state["nodes"]["init_end"]["total_lines"] = total_lines
+        elif phase0_declared_lines > 0 and (total_lines <= 0 or abs(total_lines - phase0_declared_lines) <= 15):
             total_lines = phase0_declared_lines
             state.latest_telemetry["target_total_lines"] = total_lines
             state.dag_state["nodes"]["init_end"]["total_lines"] = total_lines
@@ -5324,6 +5339,13 @@ async def run_decoupled_continuous_part_worker(
                         *range(1, declared_total_parts + 1),
                     }
                 )
+                # When resuming on an active part already open in Teams (e.g. Part 4 at L15629),
+                # start from that active part first before wrapping to any earlier uncaptured parts
+                # so we never waste a Teams navigation round-trip away from the currently open file!
+                init_active_pno = int(active_proj_init.get("part_number") or 0)
+                if init_active_pno in ordered_part_nums:
+                    idx_ap = ordered_part_nums.index(init_active_pno)
+                    ordered_part_nums = ordered_part_nums[idx_ap:] + ordered_part_nums[:idx_ap]
                 capture_stage_results: List[Dict[str, Any]] = []
                 capture_stage_failed = False
                 visited_capture_parts: set[int] = set()

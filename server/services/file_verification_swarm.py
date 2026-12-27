@@ -156,23 +156,65 @@ def _extract_file_code_body(
     if has_start and start_idx >= 0:
         stop_at = end_idx if (has_end and end_idx > start_idx) else n
         raw_pairs = ordered_lines[start_idx + 1 : stop_at]
+
+        # Strip any leaked wrapped continuation tail of `<!-- CODESCAN_FILE_START ... -->`
+        # (e.g. `="2851" lines="64" chars="2851" startLine="6587" endLine="6654" -->`) that was
+        # assigned the line right after START instead of merging onto START.
+        while raw_pairs:
+            head_s = raw_pairs[0][1].strip()
+            if (
+                "-->" in head_s
+                and ("startLine=" in head_s or "endLine=" in head_s or 'lines="' in head_s or 'chars="' in head_s)
+                and not head_s.startswith("```")
+            ):
+                raw_pairs = raw_pairs[1:]
+            else:
+                break
+
+        _BARE_FENCE_LANG_RE = re.compile(
+            r"""^(?:`{1,4}|["'\u2018\u2019\u201c\u201d\u2032.,~^\\>\]\[|]{0,5})"""
+            r"""(?:typescript|tsx|ts|mts|cts|javascript|jsx|js|mjs|cjs|jsonc|json|css|scss|sass|less|"""
+            r"""html|htm|xml|svg|markdown|mdx|md|yaml|yml|sql|sh|bash|zsh|shell|powershell|pwsh|ps1|"""
+            r"""bat|cmd|python|py|text|plaintext|txt|env|dotenv|ini|toml|cfg|conf|properties|"""
+            r"""ignore|gitignore|prettierignore|dockerignore|dockerfile|makefile|vue|svelte|graphql|gql)$""",
+            re.IGNORECASE,
+        )
+
         fence_open = -1
         fence_close = -1
         if is_embedded_md:
             # For embedded `.md` files, ONLY the very first line after START and very last line before END are outer fences!
-            if raw_pairs and raw_pairs[0][1].strip().startswith("```"):
+            if raw_pairs and (raw_pairs[0][1].strip().startswith("```") or _BARE_FENCE_LANG_RE.match(raw_pairs[0][1].strip())):
                 fence_open = 0
             if len(raw_pairs) >= 2 and raw_pairs[-1][1].strip().startswith("```"):
                 fence_close = len(raw_pairs) - 1
         else:
-            for idx_s, (_, line_s) in enumerate(raw_pairs):
-                if line_s.strip().startswith("```"):
-                    if fence_open < 0:
-                        fence_open = idx_s
-                    else:
-                        fence_close = idx_s
+            # 1. Search ONLY the top 2 lines after START for the opening fence (prevents the closing ```
+            #    at the bottom of the file from EVER being mis-identified as `fence_open` and returning 0 lines!)
+            top_scan_limit = min(len(raw_pairs) - 1, 2) if len(raw_pairs) >= 2 else len(raw_pairs)
+            for idx_s in range(top_scan_limit):
+                s_top = raw_pairs[idx_s][1].strip()
+                if s_top.startswith("```") or _BARE_FENCE_LANG_RE.match(s_top):
+                    fence_open = idx_s
+                    break
+            # 2. Search ONLY the bottom 3 lines before END for the closing fence (from bottom up)
+            bot_scan_start = max(fence_open + 1, len(raw_pairs) - 3)
+            for idx_s in range(len(raw_pairs) - 1, bot_scan_start - 1, -1):
+                s_bot = raw_pairs[idx_s][1].strip()
+                if s_bot.startswith("```") or s_bot in ("'''", '"""', "```ts", "```json"):
+                    fence_close = idx_s
+                    break
+            # 3. Structural `_map.md` fallback when OCR completely garbled opening fence (e.g. `>>]` on line start+1)
+            if fence_open < 0 and fence_close > 0 and raw_pairs:
+                cand_first = raw_pairs[0][1].strip()
+                # If dropping row 0 produces the exact `_map.md` line count (or row 0 is a short <=6-char garbled fence)
+                if (exp_lines > 0 and (fence_close - 1) == exp_lines) or (len(cand_first) <= 6 and not re.search(r"[A-Za-z0-9_]{4,}", cand_first)):
+                    fence_open = 0
+
         if fence_open >= 0 and fence_close > fence_open:
             body_pairs = raw_pairs[fence_open + 1 : fence_close]
+        elif fence_close > 0:
+            body_pairs = raw_pairs[:fence_close]
         elif fence_open >= 0:
             body_pairs = raw_pairs[fence_open + 1 :]
             if exp_lines <= 0 or len(body_pairs) > exp_lines:
@@ -217,6 +259,7 @@ def _run_file_ocr_agent_sync(
     *,
     session_id: str,
     run_rapidocr_on_missing: bool = True,
+    force_rescan_frames: bool = False,
     part_map_files: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
@@ -323,7 +366,14 @@ def _run_file_ocr_agent_sync(
         if fid and img_path.exists():
             frames_by_id[fid] = str(img_path)
     expected_span = max(0, (end_ln - start_ln + 1)) if (start_ln > 0 and end_ln >= start_ln) else 0
-    if run_rapidocr_on_missing and covering_frames and (expected_span == 0 or len(line_map) < expected_span):
+    if force_rescan_frames:
+        line_map.clear()
+        line_diagnostics.clear()
+        # Clear stale wrapped chunks in `state.document_lines` for this file's span so multi-page
+        # wrapped lines rebuild cleanly from scratch in strict ascending page order!
+        for _clr_ln in range(lo, hi + 1):
+            state.document_lines.pop(_clr_ln, None)
+    if run_rapidocr_on_missing and covering_frames and (force_rescan_frames or expected_span == 0 or len(line_map) < expected_span):
         try:
             from services.part_fast_ocr_engine import scan_part_frame_fast
         except Exception as imp_exc:
@@ -360,23 +410,22 @@ def _run_file_ocr_agent_sync(
                     if isinstance(lead_cont, dict) and lead_cont.get("line_number") and lead_cont.get("text"):
                         lc_ln = int(lead_cont["line_number"])
                         lc_txt = str(lead_cont["text"]).strip()
-                        if lo <= lc_ln <= hi and lc_ln in line_map and lc_txt:
-                            prev_lc = line_map[lc_ln].rstrip()
-                            if lc_txt not in prev_lc:
-                                sep_lc = "" if prev_lc.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`")) else " "
-                                line_map[lc_ln] = f"{prev_lc}{sep_lc}{lc_txt}"
-                                state.document_lines[lc_ln] = state.MasterLine(
-                                    line_map[lc_ln],
-                                    line_number=lc_ln,
-                                    gutter_number=lc_ln,
-                                    confidence=0.98,
-                                    frame_id=fid,
-                                    status="verified",
-                                    is_wrapped=True,
-                                )
+                        lc_vrows = lead_cont.get("visual_row_texts") if isinstance(lead_cont.get("visual_row_texts"), list) else None
+                        if lo <= lc_ln <= hi and lc_txt:
+                            stitched_lc = state.append_wrapped_continuation_line(
+                                lc_ln,
+                                fid,
+                                lc_txt,
+                                is_root_chunk=False,
+                                page_index=cf.get("page_index"),
+                                visual_rows=lc_vrows,
+                            )
+                            new_lc_txt = str((stitched_lc or {}).get("text") or _doc_line_text(state.document_lines.get(lc_ln)))
+                            if new_lc_txt:
+                                line_map[lc_ln] = new_lc_txt
                                 if project_id:
                                     try:
-                                        db.save_document_line(project_id, lc_ln, line_map[lc_ln], confidence=1.0, frame_id=fid, verified=True)
+                                        db.save_document_line(project_id, lc_ln, new_lc_txt, confidence=1.0, frame_id=fid, verified=True)
                                     except Exception:
                                         pass
                     for item in extracted:
@@ -386,16 +435,74 @@ def _run_file_ocr_agent_sync(
                         txt_i = str(item.get("text") or "")
                         yb_i = int(item.get("y_bottom") or 0)
                         is_occ = bool(item.get("in_offline_pill_zone") or (yb_i > 0 and yb_i >= img_h_eff - 138))
+                        is_wrap_cont_i = bool(item.get("is_wrapped_continuation"))
+                        is_wrap_i = bool(item.get("is_wrapped"))
+                        vrows_i = item.get("visual_row_texts") if isinstance(item.get("visual_row_texts"), list) else None
+                        if ln_i > 0 and is_wrap_cont_i and txt_i.strip():
+                            stitched_w = state.append_wrapped_continuation_line(
+                                ln_i,
+                                fid,
+                                txt_i,
+                                is_root_chunk=False,
+                                page_index=cf.get("page_index"),
+                                visual_rows=vrows_i,
+                                wrap_telemetry=(cf.get("wrap_telemetry") if isinstance(cf.get("wrap_telemetry"), dict) else (ocr_out or {}).get("wrap_stamp")),
+                            )
+                            new_w_txt = str((stitched_w or {}).get("text") or _doc_line_text(state.document_lines.get(ln_i)))
+                            if lo <= ln_i <= hi and new_w_txt:
+                                line_map[ln_i] = new_w_txt
+                                line_occluded[ln_i] = False
+                            if project_id and new_w_txt:
+                                try:
+                                    db.save_document_line(project_id, ln_i, new_w_txt, confidence=1.0, frame_id=fid, verified=True)
+                                except Exception:
+                                    pass
+                            continue
                         if ln_i > 0:
-                            # Prefer clean (non-offline-pill-occluded) overlap readings from sibling frames!
+                            # Prefer clean (non-offline-pill-occluded) overlap readings AND full multi-row wrapped lines
+                            # over truncated 1-row bottom-of-screen peeks!
                             prev_occ = line_occluded.get(ln_i, False)
+                            prev_len = len(line_map.get(ln_i, ""))
+                            prev_is_wrap = bool(
+                                ln_i in state.document_lines
+                                and hasattr(state.document_lines[ln_i], "meta")
+                                and state.document_lines[ln_i].meta.get("is_wrapped")
+                            )
+                            is_richer_wrap = bool(is_wrap_i and len(txt_i) > prev_len + 12)
+                            would_truncate_wrap = bool(prev_is_wrap and (not is_wrap_i) and prev_len > len(txt_i) + 4)
                             should_take = (
-                                ln_i not in line_map
-                                or (prev_occ and not is_occ)
-                                or (not is_occ and not line_map[ln_i].strip() and txt_i.strip())
+                                not would_truncate_wrap
+                                and (
+                                    ln_i not in line_map
+                                    or (prev_occ and not is_occ)
+                                    or is_richer_wrap
+                                    or (not is_occ and not line_map[ln_i].strip() and txt_i.strip())
+                                )
                             )
                             if lo <= ln_i <= hi and should_take:
-                                line_map[ln_i] = txt_i
+                                if is_wrap_i:
+                                    stitched_root = state.append_wrapped_continuation_line(
+                                        ln_i,
+                                        fid,
+                                        txt_i,
+                                        is_root_chunk=True,
+                                        page_index=cf.get("page_index"),
+                                        visual_rows=vrows_i,
+                                        confidence=float(item.get("confidence", 0.98) or 0.98),
+                                        in_offline_pill_zone=is_occ,
+                                    )
+                                    eff_txt_w = str((stitched_root or {}).get("text") or txt_i)
+                                else:
+                                    eff_txt_w = txt_i
+                                    state.document_lines[ln_i] = state.MasterLine(
+                                        txt_i,
+                                        line_number=ln_i,
+                                        gutter_number=ln_i,
+                                        confidence=float(item.get("confidence", 0.98) or 0.98),
+                                        frame_id=fid,
+                                        status="verified",
+                                    )
+                                line_map[ln_i] = eff_txt_w
                                 line_occluded[ln_i] = is_occ
                                 line_diagnostics[ln_i] = {
                                     "frame_id": fid,
@@ -405,7 +512,12 @@ def _run_file_ocr_agent_sync(
                                     "est_monospace_chars": item.get("est_monospace_chars"),
                                     "in_offline_pill_zone": is_occ,
                                 }
-                            if (ln_i not in state.document_lines) or (prev_occ and not is_occ):
+                                if project_id:
+                                    try:
+                                        db.save_document_line(project_id, ln_i, eff_txt_w, confidence=1.0, frame_id=fid, verified=True)
+                                    except Exception:
+                                        pass
+                            elif (ln_i not in state.document_lines) and not would_truncate_wrap:
                                 state.document_lines[ln_i] = state.MasterLine(
                                     txt_i,
                                     line_number=ln_i,
@@ -1227,6 +1339,51 @@ class FileVerificationSwarmCoordinator:
                     ocr_res,
                     sbx_res,
                 )
+
+                # Closed-Loop Stale-Line Escalation: if initial verification from cached SQLite `document_lines`
+                # failed (`not map_accurate`) and we did NOT freshly scan this file's covering frames in this pass
+                # (so `y_top`/`y_bottom`/`est_monospace_chars` were missing), automatically rescan the covering
+                # frames with our latest `_map.md`-guided dark-mode monospace OCR + closed-loop targeted re-OCR!
+                if (
+                    run_rapidocr_on_missing
+                    and not cmp_res.get("map_accurate")
+                    and not ocr_res.get("frames_ocr_ran")
+                    and ocr_res.get("covering_frame_ids")
+                    and len(ocr_res.get("covering_frame_ids") or []) <= 120
+                ):
+                    ocr_res_fresh = await asyncio.to_thread(
+                        _run_file_ocr_agent_sync,
+                        project_id,
+                        map_file,
+                        session_id=sid,
+                        run_rapidocr_on_missing=True,
+                        force_rescan_frames=True,
+                        part_map_files=part_map_files_all,
+                    )
+                    spec_fresh = await asyncio.to_thread(
+                        _run_filetype_specialist_agent_sync,
+                        project_id,
+                        map_file,
+                        ocr_res_fresh,
+                    )
+                    sbx_fresh = await asyncio.to_thread(
+                        _run_sandbox_recreation_agent_sync,
+                        project_id,
+                        map_file,
+                        ocr_res_fresh,
+                        session_id=sid,
+                    )
+                    cmp_fresh = await asyncio.to_thread(
+                        _run_attribute_comparison_agent_sync,
+                        map_file,
+                        ocr_res_fresh,
+                        sbx_fresh,
+                    )
+                    # Accept the fresh rescan whenever it matches or improves accuracy / byte delta
+                    old_d = abs(int(cmp_res.get("chosen_bytes", 0)) - int(map_file.get("expected_bytes") or 0))
+                    new_d = abs(int(cmp_fresh.get("chosen_bytes", 0)) - int(map_file.get("expected_bytes") or 0))
+                    if cmp_fresh.get("map_accurate") or (cmp_fresh.get("accuracy_pct", 0) >= cmp_res.get("accuracy_pct", 0) and new_d <= old_d):
+                        ocr_res, specialist_res, sbx_res, cmp_res = ocr_res_fresh, spec_fresh, sbx_fresh, cmp_fresh
 
             dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
             awaiting_ocr = bool(sbx_res.get("skipped_empty_ocr"))

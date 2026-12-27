@@ -182,7 +182,7 @@ FILE_TYPE_OCR_TUNING_PROFILES: Dict[str, FileTypeOcrTuningConfig] = {
         profile_id="shell_devops",
         label="PowerShell / Shell / DevOps Variable & Delimiter Tuner",
         verify_delimiters_cc=True,
-        verify_brace_from_f_t=False,
+        verify_brace_from_f_t=True,
         verify_exclamation_vs_I=True,
         verify_letter_case=True,
         verify_underscores=True,
@@ -842,7 +842,7 @@ def apply_filetype_tuning_rules(
                 pre_call = cur2.split(">(", 1)[0]
                 if pre_call.count("<") == pre_call.count(">") + 2:
                     cur2 = cur2.replace(">(", ">>(", 1)
-            cur2 = re.sub(r"^(\s*)-json\(", r"\1.json(", cur2)
+            cur2 = re.sub(r"^(\s*)-(json|get|post|put|patch|delete|then|catch|finally|map|filter|forEach)\b", r"\1.\2", cur2)
             # Standalone unused parameter `_` misread as `-`: `async (-, res) =>` / `(-, res) =>` -> `(_, res) =>`
             cur2 = re.sub(r"\(\s*-\s*,\s*([A-Za-z_$])", r"(_, \1", cur2)
             # Parameter name with leading `_` misread as `-` (e.g. `  -partnercode: string,`)
@@ -852,7 +852,11 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"([A-Za-z0-9_>])\[[lI1](?=[;,):\s|&])", r"\1[]", cur2)
             cur2 = re.sub(r"\[([A-Za-z_$][A-Za-z0-9_$]*)l(?=[.,;)\s])", r"[\1]", cur2)
             cur2 = re.sub(r"\[Y{2,3}-MM-DD\]", "[YYYY-MM-DD]", cur2)
-            cur2 = re.sub(r"\.then\(([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>", r".then((\1) =>", cur2)
+            cur2 = re.sub(r"\.(then|catch)\(([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>\s*\(\{", r".\1((\2) => {", cur2)
+            cur2 = re.sub(r"\.(then|catch)\(([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>", r".\1((\2) =>", cur2)
+            # Inside backtick template literal: `$(JSON.stringify(x)` -> `${JSON.stringify(x)}`
+            if "`" in cur2 and "$(" in cur2:
+                cur2 = re.sub(r"\$\(([A-Za-z_$][A-Za-z0-9_$.]*\([^()`\n]+\))(?!\})", r"${\1}", cur2)
             cur2 = re.sub(r"\.(forEach|map|filter|reduce|some|every|find)\(([A-Za-z_$][A-Za-z0-9_$]*,\s*[A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>", r".\1((\2) =>", cur2)
             cur2 = re.sub(r"\b(setTimeout|setInterval)\(\)\s*=>", r"\1(() =>", cur2)
             cur2 = re.sub(r"String\(([^()\n]+\(\))\.(pad[A-Za-z]+\()", r"String(\1).\2", cur2)
@@ -1017,9 +1021,12 @@ def apply_filetype_tuning_rules(
                     _set(idx, f"{enclosing_if_lead}}} else {{", "TS_ELSE_BRACES")
                     cur = lines_work[idx]
 
-            # Standalone `  }];` -> `  });` and `  ] {` -> `  ) {` (closing `)` misread as `]`)
+            # Standalone `  }];` -> `  });`, `  }]` -> `  })` (closing `)` of `.then`/`.catch`/call misread as `]`), and `  ] {` -> `  ) {`
             if re.match(r"^(\s*)\}\];\s*$", cur):
                 _set(idx, re.sub(r"\}\];(\s*)$", r"});\1", cur), "TS_CLOSE_BRACE_BRACKET_TO_PAREN")
+                cur = lines_work[idx]
+            elif re.match(r"^(\s*)\}\]\s*$", cur) and nxt.startswith((".", ";", "catch", "then", "finally")):
+                _set(idx, re.sub(r"\}\](\s*)$", r"})\1", cur), "TS_CLOSE_CHAIN_BRACKET_TO_PAREN")
                 cur = lines_work[idx]
             elif re.match(r"^(\s*)\]\s*\{\s*$", cur):
                 prev_non_p = next((lines_work[k].strip() for k in range(idx - 1, -1, -1) if lines_work[k].strip()), "")
@@ -1081,15 +1088,23 @@ def apply_filetype_tuning_rules(
             # Multiline block scalar `script: I` -> `script: |` and shell `1s -1 ` -> `ls -l `
             cur2 = re.sub(r"^(\s*(?:-\s+)?script:\s*)[Il]\s*$", r"\1|", cur2)
             cur2 = re.sub(r"^(\s*)1s\s+-1(\s+)", r"\1ls -l\2", cur2)
-            # Azure Pipelines `${{ expr }}` garbled as `${t expr J)` / `$tf expr 1}` / `${{ expr J}` / `$↑↑ expr 11`
+            # Azure Pipelines `${{ expr }}` garbled as `${t expr J)` / `$tf expr 1}` / `${{ expr J}` / `$↑↑ expr 11` / `$tt variables[""..."] }}`
             cur2 = re.sub(
-                r"\$(?:\{\{|\{[tfI1l]|[tf]{2}|↑↑|\[\[)\s+([A-Za-z0-9_.\s-]+?)\s+(?:[J\]}1l]{2}|[J\]}]\))",
-                lambda m: "${{ " + m.group(1).strip().replace(" ", "_") + " }}",
+                r"\$(?:\{\{|\{[tfI1l]|[tf]{2}|↑↑|\[\[)\s+([A-Za-z0-9_.\s\[\]'\"-]+?)\s+(?:[J\]}1l]{2}|[J\]}]\)|\};)",
+                lambda m: "${{ " + m.group(1).strip() + " }}",
                 cur2,
             )
-            # Single-quoted scalar with `*` / `-` quote corruption (`ScriptArguments: *"..." "..."-` or `default: '22.x*`)
-            cur2 = re.sub(r"(:\s*)'([^'\n]+)\*\s*$", r"\1'\2'", cur2)
-            cur2 = re.sub(r'(:\s*)\*("[^"\n]+(?:\s+"[^"\n]+)*")-\s*$', r"\1'\2'", cur2)
+            cur2 = re.sub(r"\$\{\{\s*([A-Za-z0-9_.\[\]'\"-]+)\s*\};", r"${{ \1 }}", cur2)
+            cur2 = re.sub(r"\$\{\{\s*([A-Za-z0-9_.]+)\s*\}(?!\})", r"${{ \1 }}", cur2)
+            cur2 = re.sub(r'\[\s*""([^"\'\]]+)[\'"]"\s*\]', r"['\1']", cur2)
+            if "http" in cur2:
+                cur2 = re.sub(r"\b(https?):\s+//", r"\1://", cur2)
+            # Missing space after YAML key colon before quote (`CCPAPPID:'...'` -> `CCPAPPID: '...'`)
+            cur2 = re.sub(r"^(\s*[A-Za-z_][A-Za-z0-9_-]*):(['\"])", r"\1: \2", cur2)
+            # Single-quoted scalar with `*` / `"` / `:` / `-` quote corruption
+            cur2 = re.sub(r"(:\s*)'([^'\n]+)[*\":]\s*$", r"\1'\2'", cur2)
+            cur2 = re.sub(r'(:\s*)\*("[^"\n]+(?:\s+"[^"\n]+)*")[-*]\s*$', r"\1'\2'", cur2)
+            cur2 = re.sub(r'(:\s*)\*("[^\n]+")\*(\s*)$', r"\1'\2'\3", cur2)
             # Stray trailing `.` after YAML mapping key (`inputs:.` -> `inputs:`)
             cur2 = re.sub(r"^(\s*[A-Za-z_][A-Za-z0-9_-]*:)\.\s*$", r"\1", cur2)
             # Azure Pipelines `##vso[task.setvariable Variable=NAMEJ$(...)` -> closing `]` misread as `J` before `$(`
@@ -1124,13 +1139,51 @@ def apply_filetype_tuning_rules(
         )
         for idx, txt in enumerate(lines_work):
             cur = txt
+            nxt_ps = next((lines_work[k] for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
+            # PowerShell hashtable opener `@{` whose `{` was dropped or misread (`@`, `@?`, `@(`, `@t`, `@f`) before an indented key-value line
+            if re.search(r"@[\?\(\[tf]?\s*$", cur) and nxt_ps and ("=" in nxt_ps) and (len(nxt_ps) - len(nxt_ps.lstrip(" "))) > (len(cur) - len(cur.lstrip(" "))):
+                cur = re.sub(r"@[\?\(\[tf]?(\s*)$", r"@{\1", cur)
+            # PowerShell pipeline operator `|` misread as `I` / `l` before `Verb-Noun` cmdlet (`} I ConvertTo-Json`)
+            cur = re.sub(r"([}\])A-Za-z0-9_\"']\s+)[Il](\s+[A-Z][a-z]+-[A-Z][A-Za-z]+)", r"\1|\2", cur)
+            # Doubled leading quote on hashtable key (`""$schema" =` -> `"$schema" =`)
+            cur = re.sub(r'^(\s*)""(\$?[A-Za-z_][A-Za-z0-9_.-]*"\s*=)', r'\1"\2', cur)
+            # Repair doubled initial W (`Wwrite-Host` -> `Write-Host`) and Azure Pipelines `##vso[task.` logging
+            cur = re.sub(r"\bWwrite-Host\b", "Write-Host", cur)
+            # PowerShell `Write-Host ===... $var ===...` missing surrounding quotes & `` `n `` escape
+            if "Write-Host" in cur:
+                cur = re.sub(r'(\bWrite-Host\s+)(={5,}[^"\n]+={5,})\s*$', r'\1"\2"', cur)
+                cur = re.sub(r"(={5,})['\\](n\")", r"\1`\2", cur)
+            if "#vso[task." in cur:
+                cur = re.sub(r"""(['"])#vso\[task\.""", r"\1##vso[task.", cur)
+                cur = re.sub(r"(##vso\[[^\]]+?);\s*[JI](?=\$|[A-Za-z])", r"\1;]", cur)
             for vname in declared_vars:
-                cur = re.sub(rf'(?<=["\'\s=(])s({re.escape(vname)})(?=[/"\'\s),;]|$)', r"$\1", cur)
+                cur = re.sub(rf'(?<=["\'\s=(])[sS]({re.escape(vname)})(?=[/"\'\s),;]|$)', r"$\1", cur)
             # Standard PowerShell cmdlet capitalization (e.g. `write-Host` -> `Write-Host`)
             for low_cmd, canon_cmd in _PS1_KNOWN_CMDLETS.items():
                 cur = re.sub(rf"\b{re.escape(low_cmd)}\b", canon_cmd, cur, flags=re.IGNORECASE)
             if cur != txt:
                 _set(idx, cur, "PS1_VAR_AND_CMDLET")
+
+    # 5B. SQL DDL/DML specialist repairs (single-quote `*` OCR glitches, trailing `:` -> `;`, `=` vs `-`)
+    if cfg.repair_sql_keywords and ext in (".sql",):
+        for idx, txt in enumerate(lines_work):
+            cur = txt
+            if cur.lstrip().startswith("--"):
+                continue
+            # Repair single-quoted SQL string literal whose closing `'` was misread as `*` (e.g. `= 'RX-AUTHORIZATION*` -> `= 'RX-AUTHORIZATION'`)
+            cur2 = re.sub(r"(=\s*'[^'\n]+)\*(\s*(?:[,;)]|\bAND\b|\bOR\b|$))", r"\1'\2", cur)
+            # Repair opening `'` misread as `*` (`= *CA,CT,DC'` -> `= 'CA,CT,DC'`) and `= ***` -> `= '*'`
+            cur2 = re.sub(r"(=\s*)\*([^'\n]+')(\s*(?:[,;)]|$))", r"\1'\2\3", cur2)
+            cur2 = re.sub(r"(=\s*)\*{3}(\s*(?:[,;)]|$))", r"\1'*'\2", cur2)
+            # Repair `AND Col - 'VAL'` / `WHERE Col - 'VAL'` (`=` misread as `-` before SQL string literal)
+            cur2 = re.sub(r"\b(WHERE|AND|OR|SET)\s+([A-Za-z0-9_.\[\]]+)\s+-\s+('[^'\n]*')", r"\1 \2 = \3", cur2, flags=re.IGNORECASE)
+            # Repair `+NCHAR(` / `+CHAR(` missing space after `+` in SQL string concatenation
+            cur2 = re.sub(r"\+(N?CHAR\s*\()", r"+ \1", cur2)
+            # Repair trailing `:` -> `;` on SQL DECLARE / SET / EXEC / GO-less statements (`GETUTCDATE():` -> `GETUTCDATE();`)
+            if cur2.rstrip().endswith(":") and re.match(r"^\s*(?:DECLARE|SET|SELECT|UPDATE|INSERT|DELETE|EXEC|PRINT|RETURN|END)\b", cur2, flags=re.IGNORECASE):
+                cur2 = re.sub(r":(\s*)$", r";\1", cur2)
+            if cur2 != cur:
+                _set(idx, cur2, "SQL_QUOTE_AND_SYNTAX")
 
     # 6. Ignore-dotfile specialist repairs
     if cfg.repair_ignore_negation:
@@ -1580,7 +1633,9 @@ def run_closed_loop_targeted_reocr(
         y1 = int(sus.get("y_top") or 0)
         y2 = int(sus.get("y_bottom") or 0)
         img_path_str = frames_by_id.get(fid, "")
-        if not img_path_str or y2 <= y1 + 6 or ln not in ln_to_idx:
+        # CRITICAL GUARD: Never run single-line `rec_fn` on a multi-row wrapped line (`y2 - y1 > 44px`),
+        # which would squash a 10+ row paragraph down to 48px height and destroy 1,000+ chars!
+        if not img_path_str or y2 <= y1 + 6 or (y2 - y1) > 44 or ln not in ln_to_idx:
             continue
 
         if img_path_str not in img_cache:
@@ -1665,6 +1720,9 @@ def run_closed_loop_targeted_reocr(
                 cand_s = _verify_brace_vs_paren_in_segment(cand_s, sub_diff, char_pitch_x=cpitch)
             cand_full = lead_ws + cand_s
             if cand_full == cur_txt:
+                continue
+            # Guard against catastrophic truncation by single-line recognizer (never drop >25% of a long line!)
+            if len(cur_txt.strip()) >= 16 and len(cand_s) < int(len(cur_txt.strip()) * 0.72):
                 continue
 
             # Test with specialist rules applied on this file

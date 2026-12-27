@@ -40,7 +40,14 @@ CRASH_LOG_PATH = LOGS_DIR / "backend_crash.log"
 _initialized = False
 _crash_file_handle = None
 _log_queue_listener: Optional[QueueListener] = None
-_uvicorn_queue_listener: Optional[QueueListener] = None
+_uvicorn_queue_listeners: List[QueueListener] = []
+
+
+class _PassthroughQueueHandler(QueueHandler):
+    """QueueHandler that preserves `record.args` so Uvicorn AccessFormatter can unpack them on the listener thread."""
+
+    def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
+        return record
 _start_time = time.time()
 
 # In-memory bounded diagnostic ring buffers (never grow unbounded)
@@ -194,7 +201,7 @@ def setup_backend_logging() -> logging.Logger:
             )
         except Exception:
             pass
-        for lst in (_uvicorn_queue_listener, _log_queue_listener):
+        for lst in (*_uvicorn_queue_listeners, _log_queue_listener):
             try:
                 if lst is not None:
                     lst.stop()
@@ -244,42 +251,32 @@ def setup_backend_logging() -> logging.Logger:
 def offload_uvicorn_loggers_to_queue() -> None:
     """
     Moves Uvicorn's synchronous StreamHandlers (`uvicorn`, `uvicorn.error`, `uvicorn.access`)
-    onto a background `QueueListener` thread after `uvicorn.Config.configure_logging()` runs.
-    Prevents Windows ConPTY/IDE console backpressure during `logging.StreamHandler.emit()`
-    from stalling the FastAPI asyncio event loop (which otherwise triggers keep-alive FIN races).
+    onto per-logger background `QueueListener` threads after `uvicorn.Config.configure_logging()` runs.
+    Keeping each logger's handlers isolated (and preserving `record.args` via `_PassthroughQueueHandler`)
+    prevents `uvicorn.access`'s `AccessFormatter` from ever receiving `uvicorn.error` records or `args=None`.
     """
-    global _uvicorn_queue_listener
-    if _uvicorn_queue_listener is not None:
+    global _uvicorn_queue_listeners
+    if _uvicorn_queue_listeners:
         return
     try:
-        wrapped_handlers: List[logging.Handler] = []
-        target_loggers: List[Tuple[logging.Logger, List[logging.Handler]]] = []
         for lname in ("uvicorn.access", "uvicorn.error", "uvicorn"):
             lg = logging.getLogger(lname)
             sync_handlers = [
                 h for h in list(lg.handlers)
                 if isinstance(h, logging.StreamHandler) and not isinstance(h, QueueHandler)
             ]
-            if sync_handlers:
-                target_loggers.append((lg, sync_handlers))
-                for h in sync_handlers:
-                    if h not in wrapped_handlers:
-                        wrapped_handlers.append(h)
-
-        if not wrapped_handlers:
-            return
-
-        uv_q: queue.SimpleQueue = queue.SimpleQueue()
-        uv_qh = QueueHandler(uv_q)
-        uv_qh.setLevel(logging.DEBUG)
-        for lg, sync_handlers in target_loggers:
+            if not sync_handlers:
+                continue
+            uv_q: queue.SimpleQueue = queue.SimpleQueue()
+            uv_qh = _PassthroughQueueHandler(uv_q)
+            uv_qh.setLevel(logging.DEBUG)
             for h in sync_handlers:
                 lg.removeHandler(h)
             if not any(isinstance(h, QueueHandler) for h in lg.handlers):
                 lg.addHandler(uv_qh)
-
-        _uvicorn_queue_listener = QueueListener(uv_q, *wrapped_handlers, respect_handler_level=True)
-        _uvicorn_queue_listener.start()
+            listener = QueueListener(uv_q, *sync_handlers, respect_handler_level=True)
+            listener.start()
+            _uvicorn_queue_listeners.append(listener)
     except Exception:
         pass
 

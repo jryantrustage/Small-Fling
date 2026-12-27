@@ -7,8 +7,8 @@ BEGIN TRAN
 
     ALTER TABLE SCHEMAREPLACEMENTTOKEN.Insurance_Application_Template_tb
     ADD CONSTRAINT FK_Insurance_App_Template_InsuranceForm FOREIGN KEY (Insurance_Form_ID)
-        REFERENCES [SCHEMAREPLACEMENTTOKENJ.Insurance_Form_Reference_tb (Insurance_Form_ID) ON
-    TE CASCADE
+        REFERENCES [SCHEMAREPLACEMENTTOKEN].Insurance_Form_Reference_tb (Insurance_Form_ID) ON
+
 COMMIT
 
 

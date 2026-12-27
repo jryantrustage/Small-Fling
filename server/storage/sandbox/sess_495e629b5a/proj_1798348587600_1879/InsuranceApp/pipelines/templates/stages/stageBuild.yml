@@ -157,7 +157,7 @@ stages:
                 azureSubscriptionEndpoint: '${{ variables.AZURE_SUBSCRIPTION }}'
                 azureContainerRegistry: ${{ parameters.azureRegistry }}
                 command: 'Build an image'
-                imageName: 'insuranceapp:$(Build.BuildNumber):
+                imageName: 'insuranceapp:$(Build.BuildNumber)'
                 qualifyImageName: false
             - task: Docker@1
               displayName: 'Tag image to Project ACR'
@@ -165,11 +165,11 @@ stages:
                 azureSubscriptionEndpoint: '${{ variables.AZURE_SUBSCRIPTION }}'
                 azureContainerRegistry: ${{ parameters.azureRegistry }}
                 command: 'Tag image'
-                imageName: 'insuranceapp:$(Build.BuildNumber):
+                imageName: 'insuranceapp:$(Build.BuildNumber)'
             - task: Docker@1
               displayName: 'Push to Project ACR'
               inputs:
                 azureSubscriptionEndpoint: '${{ variables.AZURE_SUBSCRIPTION }}'
                 azureContainerRegistry: ${{ parameters.azureRegistry }}
                 command: 'Push an image'
-                imageName: 'insuranceapp:$(Build.BuildNumber):
+                imageName: 'insuranceapp:$(Build.BuildNumber)'

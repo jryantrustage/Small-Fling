@@ -277,7 +277,7 @@ IF NOT EXISTS (SELECT 1
     Segment_JSON                        NVARCHAR(MAX)     NOT NULL,
     Confirmation_Exposition_JSON        NVARCHAR(MAX).
 
-    Create_Date                         DATETIME2(3)      NOT NULL CONSTRAINT
+    Create_Date                         DATETIME2(3)      NOT NULL CONSTRAINT DF_Segment_Template_Create_Date DEFAULT SYSUTCDATETIME(),
     Last_Updated_Date                   DATETIME2(3)      NOT NULL CONSTRAINT DF_Segment_Template_Last_Updated_Date DEFAULT SYSUTCDATETIME(),
     Created_By                          NVARCHAR(50),     -- defaults to NULL
     Updated_By                          NVARCHAR(50),     -- defaults to NULL

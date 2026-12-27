@@ -5,7 +5,7 @@ pool:
 resources:
   repositories:
     - repository: self
-
+    
 parameters:
 - name: FileName
   displayName: FileName
@@ -16,7 +16,7 @@ variables:
     value: 'database/adhoc'
   - name : DBArtifactName
     value : AdhocSQLScript
-
+    
 stages:
   - stage: Build
     displayName: Rename Adhoc file
@@ -25,12 +25,12 @@ stages:
         steps:
         - checkout: self
         - task: Bash@3
-          displayName: Rename $(FolderName)/${{ parameters.FileName }} to Adhoc.sql
+          displayName: Rename $(FolderName)/${{ parameters.FileName }}} to Adhoc.sql
           inputs:
             targetType: 'inline'
             script: 1
               # Use the 'mv' command to move/rename the file
-              mv $(System.DefaultWorkingDirectory)/$(FolderName)/${{ parameters.FileName }} $(Build.ArtifactStagingDirectory)/Adhoc.sql
+              mv $(System.DefaultWorkingDirectory)/$(FolderName)/${{ parameters.FileName }}} $(Build.ArtifactStagingDirectory)/Adhoc.sql
         - task: PublishBuildArtifacts@1
           displayName: 'Publish Artifact: drop'
           inputs:

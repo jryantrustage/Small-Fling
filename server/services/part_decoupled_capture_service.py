@@ -271,8 +271,8 @@ async def run_decoupled_part_capture_group(
     enforce_frontier = bool(pga_cfg.get("enforce_monotonic_frontier", True))
     wrap_enabled = bool(pwa_cfg.get("enable_word_wrap_tracking", True))
     wrap_step_mode = str(pwa_cfg.get("wrap_step_mode") or "pagedown_safe").strip().lower()
-    wrap_pd_overlap_up = max(0, min(6, int(pwa_cfg.get("wrap_pagedown_overlap_up_arrows", 2) or 2)))
-    wrap_stride = max(8, int(pwa_cfg.get("wrap_visual_row_stride", 20) or 20))
+    wrap_pd_overlap_up = max(0, min(8, int(pwa_cfg.get("wrap_pagedown_overlap_up_arrows", 5) or 5)))
+    wrap_stride = max(8, int(pwa_cfg.get("wrap_visual_row_stride", 18) or 18))
     max_dark_lum = float(pwa_cfg.get("max_dark_mode_luminance", 110.0) or 110.0)
     min_wrap_rows = max(1, int(pwa_cfg.get("min_wrapped_content_rows", 3) or 3))
     req_wrap_prog = bool(pwa_cfg.get("require_visual_forward_progress", True))
@@ -294,15 +294,32 @@ async def run_decoupled_part_capture_group(
         (int(e.get("end_line") or e.get("endLine") or 0) for e in proj_idx_list if isinstance(e, dict)),
         default=0,
     )
+    exp_md_hdr = int(part_hdr_cap.get("expected_markdown_lines") or 0)
     target_total_lines = int(
         proj.get("target_total_lines")
-        or part_hdr_cap.get("expected_markdown_lines")
+        or exp_md_hdr
         or proj.get("declared_part_lines")
         or max_idx_end
         or state.latest_telemetry.get("target_total_lines")
         or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines")
         or 0
     )
+    # Authoritative `_map.md` sanity guard: never let a stale/corrupted init_end `target_total_lines`
+    # wildly exceed `_map.md`'s last file `endLine` (`max_idx_end`, e.g. 20,459 vs true EOF 18,198).
+    if max_idx_end > 0 and target_total_lines > max_idx_end + 15:
+        reconciled_t = exp_md_hdr if (max_idx_end <= exp_md_hdr <= max_idx_end + 15) else (max_idx_end + 3)
+        print(
+            f"[G3 Capture] Reconciling inflated target_total_lines={target_total_lines} -> {reconciled_t} "
+            f"(authoritative _map.md max_idx_end={max_idx_end})"
+        )
+        target_total_lines = reconciled_t
+        proj["target_total_lines"] = reconciled_t
+        state.latest_telemetry["target_total_lines"] = reconciled_t
+        if pid:
+            try:
+                db.update_project_target_lines(pid, reconciled_t)
+            except Exception:
+                pass
 
     skip_completed = bool(grp_cfg.get("skip_completed_parts", True))
     assure_target = bool(grp_cfg.get("assure_target_lines_before_complete", True))
@@ -2638,6 +2655,24 @@ async def run_decoupled_part_capture_group(
 
     all_part_frames = ((await asyncio.to_thread(db.get_frames, pid)) if pid else list(state.captured_frames.values())) or captured_records
     _get_live_project_and_index()
+    if (
+        eof_reached
+        and max_idx_end > 0
+        and frontier_line >= max_idx_end
+        and target_total_lines > max(frontier_line, max_idx_end) + 4
+    ):
+        reconciled_eof = max(frontier_line, max_idx_end)
+        actions_log.append(
+            f"[G3 Verify Gate] Reconciled inflated target_total_lines {target_total_lines:,} -> real EOF L{reconciled_eof:,} (max_idx_end=L{max_idx_end:,})"
+        )
+        target_total_lines = reconciled_eof
+        proj["target_total_lines"] = reconciled_eof
+        state.latest_telemetry["target_total_lines"] = reconciled_eof
+        if pid:
+            try:
+                db.update_project_target_lines(pid, reconciled_eof)
+            except Exception:
+                pass
     eff_eof = max(target_total_lines, frontier_line, max(covered_lines, default=0))
     gap_audit = audit_part_frames_zero_gap(
         all_part_frames,
@@ -2674,12 +2709,15 @@ async def run_decoupled_part_capture_group(
                     f"[G3 Verify Gate] Deferring large trailing gap L{g_lo}..L{g_hi} ({g_hi - g_lo + 1} lines) to auto-resume loop"
                 )
                 continue
-            # If the ONLY missing lines are the final <= 3 lines at EOF occluded by Offline/Cloud-Sync
-            # icon (and past the last `_map.md` file's `endLine`), no surgical scroll can uncover them.
+            # If the ONLY missing lines are the final <= 4 lines at EOF occluded by Offline/Cloud-Sync
+            # icon OR any trailing blank/separator lines past the last `_map.md` file's `endLine`,
+            # no surgical scroll can uncover them — accept EOF immediately!
             if (
                 eof_reached
-                and g_lo >= max(1, eff_eof - 3)
-                and (offline_overlay_detected or (max_idx_end > 0 and frontier_line >= max_idx_end))
+                and (
+                    (g_lo >= max(1, eff_eof - 4) and (offline_overlay_detected or (max_idx_end > 0 and frontier_line >= max_idx_end)))
+                    or (max_idx_end > 0 and g_lo > max_idx_end and frontier_line >= max_idx_end)
+                )
             ):
                 offline_overlay_detected = True
                 state.orchestration_state["offline_overlay_detected"] = True

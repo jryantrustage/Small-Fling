@@ -48,7 +48,7 @@ foreach ($filename in Get-ChildItem -path .Iscripts -filter "*.sql")
         Write-Output "##vso[task.logissue type=error]Error executing script: {0}: {1}" -f $filename.fullname, $PSItem.ToString()
     }
 }
-
+    
 if($hasError -eq $true) {
-    Write-Output "##vso[task.complete result=Failed;JErrors during script execution. Check log for details."
+    Write-Output "##vso[task.complete result=Failed;]Errors during script execution. Check log for details."
 }

@@ -1485,20 +1485,15 @@ async def _sequential_rescan_all_frames_task_impl(
                 t0_f = time.perf_counter()
                 try:
                     fb_top_i = int(finfo_i.get("top_line") or 0)
-                    is_wrap_hint = bool(
-                        isinstance(finfo_i.get("wrap_telemetry"), dict)
-                        and finfo_i["wrap_telemetry"].get("is_wrapped_continuation")
-                    ) or ("_wrap" in str(img_p.name).lower())
-                    if is_wrap_hint:
+                    res_f = await asyncio.to_thread(
+                        scan_part_frame_fast,
+                        str(img_p),
+                        fallback_top_line=fb_top_i,
+                        map_files=part_map_files_for_ocr,
+                        use_cache=False,
+                    )
+                    if not isinstance(res_f, dict) or res_f.get("status") != "success":
                         res_f = await asyncio.to_thread(worker_scan_image, str(img_p))
-                    else:
-                        res_f = await asyncio.to_thread(
-                            scan_part_frame_fast,
-                            str(img_p),
-                            fallback_top_line=fb_top_i,
-                            map_files=part_map_files_for_ocr,
-                            use_cache=False,
-                        )
                     ocr_scanned_counter += 1
                     pm_now = time.monotonic()
                     state.sequential_rescan_progress["ocr_scanned_count"] = ocr_scanned_counter
@@ -1628,6 +1623,7 @@ async def _sequential_rescan_all_frames_task_impl(
                         lead_cont["text"],
                         is_root_chunk=False,
                         page_index=finfo.get("page_index"),
+                        visual_rows=(lead_cont.get("visual_row_texts") if isinstance(lead_cont.get("visual_row_texts"), list) else None),
                     )
 
                 eff_wt_for_stitch = (

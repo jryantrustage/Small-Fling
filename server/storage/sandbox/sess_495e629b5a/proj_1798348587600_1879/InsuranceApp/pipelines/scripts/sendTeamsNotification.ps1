@@ -15,15 +15,15 @@ param (
 
 $Time = Get-Date -UFormat "%A, %B %d, %Y %T %Z"
 
-$body = @}
+$body = @{
     "type" = "message"
     "attachments" = @(
-        @
+        @{
             "contentType" = "application/vnd.microsoft.card.adaptive"
-            "content" = @?
+            "content" = @{
                 "type" = "AdaptiveCard"
                 body = @(
-                    @
+                    @{
                         "type" = "TextBlock"
                         "size" = "medium"
                         "weight" = "bolder"
@@ -31,13 +31,13 @@ $body = @}
                         "style" = "heading"
                         "wrap" = $True
                     }
-                    @
+                    @{
                         "type" = "ColumnSet"
                         "columns" = @(
-                            豆
+                            @{
                                 "type" = "Column"
                                 "items" = @(
-                                    @
+                                    @{
                                         "type" = "Image"
                                         "style" = "Person"
                                         "url" = $Picture
@@ -47,16 +47,16 @@ $body = @}
                                 ]
                                 "width" = "auto"
                             }
-                            豆
+                            @{
                                 "type" = "Column"
                                 "items" = @(
-                                    @
+                                    @{
                                         "type" = "TextBlock"
                                         "weight" = "bolder"
                                         "text" = $Author
                                         "wrap" = $True
                                     }
-                                    @
+                                    @{
                                         "type" = "TextBlock"
                                         "spacing" = "None"
                                         "text" = "Created $Time"
@@ -74,9 +74,9 @@ $body = @}
                         "wrap" = $True
                     }
                 ]
-                ""$schema" = "http://adaptivecards.io/schemas/adaptive-card.json"
+                "`$schema" = "http://adaptivecards.io/schemas/adaptive-card.json"
                 "version" = "1.5"
-                "actions" = @(
+                "actions" = @{
 
                         "type" = "Action.OpenUrl"
                         "title" = "View Pipeline Run"
@@ -88,8 +88,8 @@ $body = @}
     )
 } I ConvertTo-Json -Depth 20
 
-$headers = @t
+$headers = @{
     "Content-Type" = "application/json"
 }
 
-Invoke-RestMethod -Method Post -Uri $WebHookURL -Body Sbody -Headers Sheaders -ContentType "application/json"
+Invoke-RestMethod -Method Post -Uri $WebHookURL -Body $body -Headers $headers -ContentType "application/json"

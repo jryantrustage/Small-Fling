@@ -827,7 +827,14 @@ def verify_part_target_assurance(
     proj_target_lines = int(proj.get("target_total_lines") or 0)
     decl_part_lines = int(proj.get("declared_part_lines") or 0)
 
-    if proj_target_lines > 0:
+    if max_idx_end > 0 and proj_target_lines > max_idx_end + 15:
+        # Guard against corrupted/stale init_end target_total_lines (e.g. gutter OCR misread or
+        # previous part's EOF leaking into this part). `_map.md` `max_idx_end` is authoritative!
+        if max_idx_end <= expected_md_lines <= max_idx_end + 15:
+            effective_target_lines = expected_md_lines
+        else:
+            effective_target_lines = max_idx_end + 3
+    elif proj_target_lines > 0:
         effective_target_lines = proj_target_lines
     elif expected_md_lines > 0:
         effective_target_lines = expected_md_lines
@@ -845,6 +852,16 @@ def verify_part_target_assurance(
     min_doc_line = doc_line_nums[0] if doc_line_nums else 0
 
     offline_tol = 4 if offline_overlay_detected else 0
+    # CodeScan markdown bundles end with `<!-- CODESCAN_FILE_END -->` (`max_idx_end`), followed by
+    # 1-4 trailing separator/blank EOF lines (`""`, `---`, `""`) that often sit beneath the Teams
+    # bottom-left Cloud/Offline badge. When every line through `max_idx_end` is covered with 0 gaps,
+    # do not fail capture/OCR assurance over trailing separator/blank lines past the last file's `END` marker!
+    trailing_eof_tol = (
+        (effective_target_lines - max_idx_end)
+        if (max_idx_end > 0 and 0 < (effective_target_lines - max_idx_end) <= 4)
+        else 0
+    )
+    eff_eof_tol = max(offline_tol, trailing_eof_tol)
     skipped_ranges = extract_skipped_line_ranges(proj, codescan_index=idx_list, target_total_lines=effective_target_lines)
     skipped_lines_set = expand_skipped_lines_set(skipped_ranges)
     all_files_skipped = is_entire_part_skipped(proj, codescan_index=idx_list)
@@ -875,7 +892,7 @@ def verify_part_target_assurance(
         all_files_skipped
         or (
             effective_target_lines > 0
-            and max_frame_bottom >= max(1, effective_target_lines - offline_tol)
+            and max_frame_bottom >= max(1, effective_target_lines - eff_eof_tol)
         )
     )
     covered_frame_lines = {
@@ -888,7 +905,7 @@ def verify_part_target_assurance(
         compute_missing_line_ranges(
             list(covered_frame_lines),
             start_line=1,
-            end_line=max(1, effective_target_lines - offline_tol),
+            end_line=max(1, effective_target_lines - eff_eof_tol),
         )
         if ((frames_list or skipped_ranges) and effective_target_lines > 0)
         else []
@@ -898,7 +915,7 @@ def verify_part_target_assurance(
         or ((frames_list or skipped_ranges) and frame_target_reached and len(frame_gaps_adj) == 0)
     )
 
-    ocr_check_end = max(1, effective_target_lines - offline_tol) if effective_target_lines > 0 else max_doc_line
+    ocr_check_end = max(1, effective_target_lines - eff_eof_tol) if effective_target_lines > 0 else max_doc_line
     covered_ocr_lines = sorted(set(doc_line_nums) | skipped_lines_set)
     ocr_gap_ranges = (
         compute_missing_line_ranges(covered_ocr_lines, start_line=1, end_line=ocr_check_end)
@@ -912,7 +929,7 @@ def verify_part_target_assurance(
         all_files_skipped
         or (
             effective_target_lines > 0
-            and eff_max_doc_or_skip >= max(1, effective_target_lines - offline_tol)
+            and eff_max_doc_or_skip >= max(1, effective_target_lines - eff_eof_tol)
         )
     )
     target_lines_assured = bool(

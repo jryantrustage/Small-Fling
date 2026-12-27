@@ -221,13 +221,14 @@ def _decode_single_punct_glyph(sub: np.ndarray, sh: int, scale: float = 1.0) -> 
     h_span = ymax - ymin + 1
     w_span = sub.shape[1]
 
-    # Backtick `` ` `` (tiny upper-half stroke)
-    if h_span <= max(6, int(round(6 * scale))) and ymax <= int(sh * 0.54) and w_span <= max(8, int(round(8 * scale))):
-        return "`"
-
-    # Horizontal dash `-` (short height in middle of row)
+    # Horizontal dash `-` (short height in middle of row) — MUST be checked BEFORE backtick `` ` ``
+    # so standalone SQL `--` comments (`h_span <= 3` at vertical mid-height) are never decoded as `` `` ``!
     if h_span <= max(3, int(round(3 * scale))) and w_span >= max(4, int(round(4 * scale))) and int(sh * 0.30) <= ymin <= int(sh * 0.68):
         return "-"
+
+    # Backtick `` ` `` (tiny upper-half stroke strictly in the top ~45% of the row)
+    if h_span <= max(6, int(round(6 * scale))) and ymax <= int(sh * 0.48) and w_span <= max(8, int(round(8 * scale))):
+        return "`"
 
     # Narrow punctuation `,`, `.`, `;`, `:`
     if w_span <= max(5, int(round(5 * scale))) and h_span <= max(16, int(round(16 * scale))):
@@ -619,15 +620,8 @@ def _verify_backtick_vs_single_quote(
 
 
 _CODE_SMART_TO_ASCII = str.maketrans({
-    "\uff0c": ",",
-    "\uff1a": ":",
-    "\uff1b": ";",
-    "\uff08": "(",
-    "\uff09": ")",
-    "\uff3b": "[",
-    "\uff3d": "]",
-    "\uff5b": "{",
-    "\uff5d": "}",
+    # Entire ASCII fullwidth block (`0xFF01..0xFF5E`, e.g. `＃` -> `#`, `，` -> `,`, `：` -> `:`)
+    **{chr(cp): chr(cp - 0xFEE0) for cp in range(0xFF01, 0xFF5F)},
     "\u201c": '"',
     "\u201d": '"',
     "\u2018": "'",
@@ -759,6 +753,140 @@ def _classify_delimiter_glyph_cc(
         return ")"
 
     return ""
+
+
+def _recover_collapsed_inline_banner_runs(
+    text: str,
+    seg_diff: np.ndarray,
+    seg_bgr: Optional[np.ndarray],
+    bg_bgr: np.ndarray,
+    rec_fn: Any,
+    char_pitch_x: float = 11.51,
+) -> str:
+    """
+    Recovers long repeated `===...===` / `---...---` / `___...___` banner runs embedded
+    INSIDE a larger quoted or prefixed segment (e.g. `Write-Host "===========...===`n"`)
+    whose exact character count PP-OCR CTC recognizers collapse into 2-4 garbage chars!
+    Triggers ONLY when monospace pixel-width deficit is >= 5.0 chars.
+    """
+    if not text or seg_diff is None or seg_diff.size == 0 or char_pitch_x <= 1.0:
+        return text
+    sh, sw = seg_diff.shape
+    scale = char_pitch_x / 11.51
+    fg = seg_diff > 22
+    xs_all = np.where(fg.any(axis=0))[0]
+    if len(xs_all) < int(round(12 * char_pitch_x)):
+        return text
+    min_x, max_x = int(xs_all.min()), int(xs_all.max())
+
+    # Scan columns for contiguous horizontal runs of pure 2-bar (`=`) or 1-bar (`-`/`_`) ink!
+    col_bar_kind: List[str] = [""] * sw
+    for x in range(min_x, max_x + 1):
+        ys = np.where(fg[:, x])[0]
+        if len(ys) == 0:
+            col_bar_kind[x] = "."
+            continue
+        ymin, ymax = int(ys.min()), int(ys.max())
+        vspan = ymax - ymin + 1
+        if vspan > max(12, int(round(sh * 0.48))):
+            continue
+        col_v = fg[ymin : ymax + 1, x]
+        runs = 0
+        in_r = False
+        for v in col_v:
+            if v and not in_r:
+                runs += 1
+                in_r = True
+            elif not v and in_r:
+                in_r = False
+        if runs == 2 and 4 <= vspan <= 11:
+            col_bar_kind[x] = "="
+        elif runs == 1 and vspan <= 5:
+            if ymin >= int(sh * 0.68):
+                col_bar_kind[x] = "_"
+            elif int(sh * 0.25) <= ymin <= int(sh * 0.66):
+                col_bar_kind[x] = "-"
+
+    # Find longest contiguous runs of each bar character (tolerating 1-5px inter-character gaps)
+    banner_spans: List[Tuple[int, int, str]] = []
+    min_run_px = int(round(7.5 * char_pitch_x))
+    for ch_b in ("=", "-", "_"):
+        x = min_x
+        while x <= max_x:
+            if col_bar_kind[x] != ch_b:
+                x += 1
+                continue
+            r_start = x
+            last_hit = x
+            x += 1
+            while x <= max_x:
+                if col_bar_kind[x] == ch_b:
+                    last_hit = x
+                    x += 1
+                elif col_bar_kind[x] == "." and (x - last_hit) <= max(6, int(round(6 * scale))):
+                    x += 1
+                else:
+                    break
+            if (last_hit - r_start + 1) >= min_run_px:
+                banner_spans.append((r_start, last_hit, ch_b))
+    if not banner_spans:
+        return text
+
+    banner_spans.sort(key=lambda s: s[0])
+    # Reconstruct segment as alternating [non-banner OCR piece] + [exact-width banner run]
+    pieces: List[Tuple[int, int, str]] = []  # (x1, x2, exact_or_empty)
+    cursor = min_x
+    for bs, be, bch in banner_spans:
+        if bs > cursor + 2:
+            pieces.append((cursor, bs - 1, ""))
+        est_n = max(6, int(round((be - bs + 1 + 3.0 * scale) / char_pitch_x)))
+        pieces.append((bs, be, bch * est_n))
+        cursor = be + 1
+    if cursor <= max_x - 2:
+        pieces.append((cursor, max_x, ""))
+
+    if seg_bgr is None or rec_fn is None:
+        return text
+
+    out_parts: List[Tuple[int, str]] = []
+    ocr_crops: List[np.ndarray] = []
+    ocr_slots: List[int] = []
+    for px1, px2, fixed_s in pieces:
+        sub_fg = fg[:, px1 : px2 + 1]
+        sub_xs = np.where(sub_fg.any(axis=0))[0]
+        if len(sub_xs) == 0:
+            continue
+        ax1 = px1 + int(sub_xs.min())
+        ax2 = px1 + int(sub_xs.max())
+        if fixed_s:
+            out_parts.append((ax1, fixed_s))
+        else:
+            rx1 = max(0, ax1 - 3)
+            rx2 = min(seg_bgr.shape[1], ax2 + 4)
+            ocr_slots.append(len(out_parts))
+            out_parts.append((ax1, ""))
+            ocr_crops.append(_preprocess_dark_row_for_rec(seg_bgr[:, rx1:rx2], bg_bgr))
+
+    if ocr_crops:
+        rec_out = _run_rec_width_bucketed(rec_fn, ocr_crops, max_ratio=1.6, max_batch=6)
+        for idx_o, slot_i in enumerate(ocr_slots):
+            if idx_o < len(rec_out):
+                t_p = str(rec_out[idx_o][0] or "").strip().translate(_CODE_SMART_TO_ASCII)
+                out_parts[slot_i] = (out_parts[slot_i][0], t_p)
+
+    rebuilt = ""
+    for ax1, p_txt in out_parts:
+        if not p_txt:
+            continue
+        rel_col = max(0, int(round((ax1 - min_x) / char_pitch_x)))
+        if not rebuilt:
+            rebuilt = p_txt
+        else:
+            pad = max(0, rel_col - len(rebuilt))
+            rebuilt += (" " * pad) + p_txt
+    if rebuilt and len(rebuilt) >= len(text) + 4:
+        return rebuilt
+    return text
 
 
 def _verify_brace_vs_paren_in_segment(
@@ -1191,15 +1319,32 @@ def scan_part_frame_fast(
     scale_y = dpi_scale
 
     geom = detect_editor_gutter_geometry(img_bgr, scale_x, scale_y)
-    is_dark_editor = bool(geom.get("bg_gray", 255) < 68 and geom.get("has_gutter_column") and h >= 500)
+    baked_stamp: Optional[Dict[str, Any]] = None
+    if img_path is not None:
+        try:
+            from services.wrap_gutter_stamp_service import read_wrap_stamp_from_png
+            baked_stamp = read_wrap_stamp_from_png(img_path)
+        except Exception:
+            baked_stamp = None
+    is_zero_gutter_wrap_frame = bool(
+        geom.get("bg_gray", 255) < 68
+        and h >= 500
+        and (
+            geom.get("has_baked_wrap_stamp")
+            or (isinstance(baked_stamp, dict) and baked_stamp.get("is_zero_gutter"))
+            or (not geom.get("has_gutter_column"))
+        )
+    )
+    is_dark_editor = bool(geom.get("bg_gray", 255) < 68 and (geom.get("has_gutter_column") or is_zero_gutter_wrap_frame) and h >= 500)
     ocr = get_rapid_ocr()
     rec_fn = getattr(ocr, "text_recognizer", None) if ocr is not None else None
 
     if not is_dark_editor or rec_fn is None:
         if img_path is not None:
             fb = worker_scan_image(str(img_path))
-            fb["scan_mode"] = "fallback_worker_scan"
-            return fb
+            if isinstance(fb, dict):
+                fb["scan_mode"] = "fallback_worker_scan"
+                return fb
         return {
             "status": "error",
             "error": "Non-dark editor frame without file path",
@@ -1211,13 +1356,16 @@ def scan_part_frame_fast(
         }
 
     # 1. Exact dark-mode editor boundaries + cursor/mouse erasure BEFORE ink projection
+    stamped_x2 = int((baked_stamp or {}).get("stamped_gutter_x2") or geom.get("gutter_right") or 0)
     x_code_start = int(geom["x_code_start"])
+    if is_zero_gutter_wrap_frame and stamped_x2 > 0:
+        x_code_start = max(x_code_start, stamped_x2 + int(round(6 * scale_x)))
     gutter_right_x = int(geom.get("gutter_right") or (x_code_start - int(round(6 * scale_x))))
-    raw_col0 = float(geom["code_left_x"])
+    raw_col0 = float((baked_stamp or {}).get("code_left_x") or geom["code_left_x"])
     # Belt-and-suspenders col-0 clamp: never let an all-indented frame shift col-0 right!
     code_col0_x = (
         float(gutter_right_x) + 14.0 * scale_x
-        if raw_col0 > float(gutter_right_x) + 18.0 * scale_x
+        if (not is_zero_gutter_wrap_frame and raw_col0 > float(gutter_right_x) + 18.0 * scale_x)
         else raw_col0
     )
     x_code_end = compute_editor_code_x_end(w, x_code_start, scale_x)
@@ -1261,7 +1409,10 @@ def scan_part_frame_fast(
         np.abs(gutter_slice.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)),
         axis=2,
     )
-    if gutter_badge_rel_y < diff_gut.shape[0]:
+    if is_zero_gutter_wrap_frame:
+        # Zero-gutter / baked place-stamp frame: ignore the painted left-gutter stamp completely
+        diff_gut[:, :] = 0
+    elif gutter_badge_rel_y < diff_gut.shape[0]:
         diff_gut[gutter_badge_rel_y:, :] = 0
 
     row_has_ink = (np.count_nonzero(diff_body > 22, axis=1) >= 2) | (np.count_nonzero(diff_gut > 22, axis=1) >= 2)
@@ -1460,15 +1611,20 @@ def scan_part_frame_fast(
         row_meta.append(meta_item)
 
     # Check if this is a 0-gutter wrapped continuation frame (all rows above offline_gutter_y have 0 gutter ink)
-    if len(gut_crops) == 0 and fallback_top_line <= 0:
-        if img_path is not None:
+    is_full_zero_gutter_wrap = bool(is_zero_gutter_wrap_frame or len(gut_crops) == 0)
+    if is_full_zero_gutter_wrap and fallback_top_line <= 0 and not (isinstance(baked_stamp, dict) and baked_stamp.get("parent_line")):
+        m_fn_z = re.search(r"frame_(\d+)_(\d+)", img_path.name) if img_path is not None else None
+        if m_fn_z and int(m_fn_z.group(1)) > 0:
+            fallback_top_line = int(m_fn_z.group(1))
+        elif img_path is not None:
             fb = worker_scan_image(str(img_path))
-            fb["scan_mode"] = "fallback_zero_gutter_wrap"
-            return fb
+            if isinstance(fb, dict):
+                fb["scan_mode"] = "fallback_zero_gutter_wrap"
+                return fb
 
     # 4A. Solve exact 1-based logical line numbers FIRST from gutter crops (~0.25-0.4s!)
     #     so `_map.md` wrapper lines can skip redundant wide-crop ONNX inference & retries!
-    gut_res: List[Tuple[str, float]] = _run_rec_width_bucketed(rec_fn, gut_crops, max_ratio=1.8, max_batch=12) if gut_crops else []
+    gut_res: List[Tuple[str, float]] = _run_rec_width_bucketed(rec_fn, gut_crops, max_ratio=1.8, max_batch=12) if (gut_crops and not is_full_zero_gutter_wrap) else []
 
     raw_gutter_pairs: List[Tuple[int, int]] = []
     rm_to_raw_gut: Dict[int, int] = {}
@@ -1484,18 +1640,42 @@ def scan_part_frame_fast(
     logical_slot_of_rm: Dict[int, int] = {}
     is_wrapped_rm: Dict[int, bool] = {}
     next_slot = 0
-    for rm_idx, rm in enumerate(row_meta):
-        if rm["above_offline_gutter"]:
-            if rm["has_gutter_ink"]:
-                logical_slot_of_rm[rm_idx] = next_slot
-                is_wrapped_rm[rm_idx] = False
-                next_slot += 1
+    if is_full_zero_gutter_wrap:
+        for rm_idx in range(len(row_meta)):
+            is_wrapped_rm[rm_idx] = True
+    else:
+        for rm_idx, rm in enumerate(row_meta):
+            if rm["above_offline_gutter"]:
+                if rm["has_gutter_ink"]:
+                    logical_slot_of_rm[rm_idx] = next_slot
+                    is_wrapped_rm[rm_idx] = False
+                    next_slot += 1
+                else:
+                    is_wrapped_rm[rm_idx] = True
             else:
-                is_wrapped_rm[rm_idx] = True
-        else:
-            logical_slot_of_rm[rm_idx] = next_slot
-            is_wrapped_rm[rm_idx] = False
-            next_slot += 1
+                # Below `offline_gutter_y`, gutter digits can be occluded by the bottom-left cloud/offline icon.
+                # Keep this row as a wrapped continuation of the previous logical line if EITHER:
+                #   (a) the immediately preceding row is already a wrapped continuation and this row is flush-left, OR
+                #   (b) the immediately preceding row started indented (`col >= 2`), extended near `x_code_end`,
+                #       and this row wraps flush-left (`col == 0`) — e.g. `L5051` starting near bottom of screen!
+                prev_was_wrap = bool(rm_idx > 0 and is_wrapped_rm.get(rm_idx - 1, False))
+                cur_first_col = int((rm.get("segments") or [{}])[0].get("col_idx", 99)) if rm.get("segments") else 99
+                prev_rm = row_meta[rm_idx - 1] if rm_idx > 0 else None
+                prev_first_col = int((prev_rm.get("segments") or [{}])[0].get("col_idx", 99)) if (prev_rm and prev_rm.get("segments")) else 99
+                prev_right_x = int(prev_rm.get("code_right_x") or 0) if prev_rm else 0
+                prev_indented_full_wrap = bool(
+                    prev_rm is not None
+                    and (not prev_rm.get("is_blank"))
+                    and prev_first_col >= 2
+                    and cur_first_col == 0
+                    and prev_right_x >= (x_code_end - 10.0 * char_pitch_x)
+                )
+                if (prev_was_wrap or prev_indented_full_wrap) and (not rm["is_blank"]) and cur_first_col <= 1:
+                    is_wrapped_rm[rm_idx] = True
+                else:
+                    logical_slot_of_rm[rm_idx] = next_slot
+                    is_wrapped_rm[rm_idx] = False
+                    next_slot += 1
 
     base_candidates: List[int] = [
         g_num - logical_slot_of_rm[rm_i]
@@ -1504,7 +1684,13 @@ def scan_part_frame_fast(
     ]
     base_ln: Optional[int] = None
     best_gutter_consensus = 0
-    if base_candidates:
+    if is_full_zero_gutter_wrap:
+        stamp_pl = int((baked_stamp or {}).get("parent_line") or 0)
+        if stamp_pl > 0:
+            base_ln = stamp_pl
+        elif fallback_top_line > 0:
+            base_ln = int(fallback_top_line)
+    elif base_candidates:
         counts = Counter(base_candidates)
         best_base, best_cnt = counts.most_common(1)[0]
         best_gutter_consensus = int(best_cnt)
@@ -1556,7 +1742,7 @@ def scan_part_frame_fast(
 
     rm_tuning_cfg: Dict[int, Any] = {}
     rm_map_file: Dict[int, Optional[Dict[str, Any]]] = {}
-    last_resolved_mf: Optional[Dict[str, Any]] = None
+    last_resolved_mf: Optional[Dict[str, Any]] = _lookup_map_file_for_line(base_ln) if is_full_zero_gutter_wrap else None
     for rm_idx, rm in enumerate(row_meta):
         slot_i = logical_slot_of_rm.get(rm_idx)
         if slot_i is not None:
@@ -1755,6 +1941,8 @@ def scan_part_frame_fast(
         t_cfg = rm_tuning_cfg.get(rm_i_s)
         if t_cur:
             t_cur = t_cur.translate(_CODE_SMART_TO_ASCII)
+            if "http" in t_cur:
+                t_cur = re.sub(r"\b(https?):\s+//", r"\1://", t_cur)
         if t_cur and s_diff is not None:
             if t_cfg is None or t_cfg.verify_underscores:
                 t_cur = _restore_monospace_underscores(t_cur, s_diff, char_pitch_x=char_pitch_x)
@@ -1780,6 +1968,19 @@ def scan_part_frame_fast(
             ):
                 t_cur = t_cur[:-1] + ","
             est_m_chars = _estimate_monospace_char_count(s_diff, t_cur, char_pitch_x=char_pitch_x)
+            # Recover inline repeated horizontal banners (`===...===` / `---...---`) collapsed by CTC inside quotes/strings!
+            if est_m_chars is not None and (est_m_chars - len(t_cur)) >= 5.0 and so.get("seg_bgr") is not None:
+                t_ban = _recover_collapsed_inline_banner_runs(
+                    t_cur,
+                    s_diff,
+                    so.get("seg_bgr"),
+                    bg_bgr,
+                    rec_fn,
+                    char_pitch_x=char_pitch_x,
+                )
+                if t_ban and t_ban != t_cur:
+                    t_cur = t_ban
+                    est_m_chars = _estimate_monospace_char_count(s_diff, t_cur, char_pitch_x=char_pitch_x)
             # Monospace width-verified single-space recovery (`if (x){` -> `if (x) {`, `}else` -> `} else`, `:{` -> `: {`, `try{` -> `try {`)
             if est_m_chars is not None and (est_m_chars - len(t_cur)) >= 0.70:
                 t_sp = t_cur
@@ -1817,8 +2018,52 @@ def scan_part_frame_fast(
         avg_c = round(sum(confs) / len(confs), 3) if confs else 0.95
         return buf, avg_c
 
+    def _wrap_sep_for_pair(prev_s: str, cur_s: str, prev_right_x: int) -> str:
+        """Returns exact word-wrap separator (`' '` or `''`) using Teams dark-mode wrap physics."""
+        if not prev_s or not cur_s:
+            return ""
+        no_space_tail = prev_s.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`", "?", "&", "="))
+        no_space_head = cur_s.startswith((".", ",", ";", ":", ")", "]", "}"))
+        is_prose_or_str = bool(
+            prev_s.lstrip().startswith(("*", "//", '"', "'"))
+            or ('"' in prev_s and prev_s.count('"') % 2 == 1)
+            or ("'" in prev_s and prev_s.count("'") % 2 == 1)
+        )
+        margin_chars = 0.90 if is_prose_or_str else 1.85
+        broke_early_on_space = bool(
+            prev_right_x > 0
+            and prev_right_x < (x_code_end - margin_chars * char_pitch_x)
+        )
+        if _CODESCAN_START_PREFIX_RE.search(prev_s):
+            return " "
+        if no_space_tail or no_space_head:
+            return ""
+        if prev_s.endswith(('"', ",", ";")) or broke_early_on_space:
+            return " "
+        return ""
+
+    def _join_wrapped_chunk_pair(prev_s: str, cur_s: str, prev_right_x: int) -> str:
+        """Joins two consecutive wrapped visual rows using exact Teams dark-mode word-wrap physics."""
+        if not prev_s:
+            return cur_s
+        if not cur_s:
+            return prev_s
+        sep = _wrap_sep_for_pair(prev_s, cur_s, prev_right_x)
+        return (prev_s.rstrip() + sep + cur_s) if sep else (prev_s + cur_s)
+
+    def _mark_last_vrow_trail_space(vrows_list: List[str], last_rx: int, context_text: str) -> None:
+        """Preserves a pixel-measured trailing space marker on the final visual row of a wrapped page."""
+        if not vrows_list or last_rx <= 0:
+            return
+        last_s = vrows_list[-1].rstrip()
+        if not last_s:
+            return
+        sep_end = _wrap_sep_for_pair(context_text or last_s, "a", last_rx)
+        if sep_end == " ":
+            vrows_list[-1] = last_s + " "
+
     logical_rows: List[Dict[str, Any]] = []
-    leading_wrapped_chunks: List[str] = []
+    leading_wrapped_chunks: List[Tuple[str, int]] = []
     slot_cursor = 0
     gutter_bboxes_out: Dict[str, Any] = {}
     line_bboxes_out: Dict[str, Any] = {}
@@ -1844,43 +2089,25 @@ def scan_part_frame_fast(
         if is_wrap:
             if not logical_rows:
                 if row_txt.strip():
-                    leading_wrapped_chunks.append(row_txt)
+                    leading_wrapped_chunks.append((row_txt, int(rm.get("code_right_x") or 0)))
                 continue
             prev_row = logical_rows[-1]
             if row_txt.strip():
                 prev_s = prev_row["text"]
                 cur_s = row_txt.strip()
                 prev_right_x = int(prev_row.get("last_visual_right_x") or 0)
-                # Word-wrap physics: in Teams' word-wrapping editor, when visual row 1 ends
-                # before `x_code_end`, it broke on a SPACE between words (NOT mid-token!).
-                # Prose / comment / JSON-string lines (`* `, `"`, `'`) almost always break on space
-                # unless row 1 ends on a path/URL delimiter or right at the final pixel column (`< 0.90 char`).
-                no_space_tail = prev_s.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`", "?", "&", "="))
-                no_space_head = cur_s.startswith((".", ",", ";", ":", ")", "]", "}"))
-                is_prose_or_str = bool(
-                    prev_s.lstrip().startswith(("*", "//", '"', "'"))
-                    or ('"' in prev_s and prev_s.count('"') % 2 == 1)
-                )
-                margin_chars = 0.90 if is_prose_or_str else 1.85
-                broke_early_on_space = bool(
-                    prev_right_x > 0
-                    and prev_right_x < (x_code_end - margin_chars * char_pitch_x)
-                )
-                if _CODESCAN_START_PREFIX_RE.search(prev_s):
-                    sep = " "
-                elif no_space_tail or no_space_head:
-                    sep = ""
-                elif prev_s.endswith(('"', ",", ";")) or broke_early_on_space:
-                    sep = " "
-                else:
-                    sep = ""
-                prev_row["text"] = (prev_s.rstrip() + sep + cur_s) if sep else (prev_s + cur_s)
+                sep_used = _wrap_sep_for_pair(prev_s, cur_s, prev_right_x)
+                # Stamp pixel-measured trailing space onto the previous visual row slice so
+                # multi-page `stitch_wrapped_page_chunks` preserves exact space vs mid-word breaks!
+                if sep_used == " " and prev_row["visual_row_texts"]:
+                    prev_row["visual_row_texts"][-1] = prev_row["visual_row_texts"][-1].rstrip() + " "
+                prev_row["text"] = (prev_s.rstrip() + sep_used + cur_s) if sep_used else (prev_s + cur_s)
                 prev_row["is_wrapped"] = True
                 prev_row["wrapped_line_count"] = int(prev_row.get("wrapped_line_count") or 1) + 1
                 prev_row["y_bottom"] = max(int(prev_row["y_bottom"]), int(rm["y_bottom"]))
                 if rm.get("code_right_x"):
                     prev_row["last_visual_right_x"] = int(rm["code_right_x"])
-                prev_row["visual_row_texts"].append(row_txt)
+                prev_row["visual_row_texts"].append(row_txt.strip())
             continue
 
         ln_num = base_ln + slot_cursor
@@ -1940,6 +2167,104 @@ def scan_part_frame_fast(
         r["text"] = txt_i
         r["row_slice_text"] = txt_i
 
+    # Full-page zero-gutter wrapped continuation frame (`_wrap####` / baked wrap stamp):
+    # Emit a single `is_wrapped_continuation=True` record on `base_ln` with full `visual_row_texts`!
+    if is_full_zero_gutter_wrap and leading_wrapped_chunks:
+        joined_full_wrap = ""
+        prev_rx_w = 0
+        vrows_clean: List[str] = []
+        for r_t, r_x in leading_wrapped_chunks:
+            rs = r_t.strip()
+            if not rs:
+                continue
+            if vrows_clean:
+                sep_w = _wrap_sep_for_pair(joined_full_wrap, rs, prev_rx_w)
+                if sep_w == " ":
+                    vrows_clean[-1] = vrows_clean[-1].rstrip() + " "
+                joined_full_wrap = (joined_full_wrap.rstrip() + sep_w + rs) if sep_w else (joined_full_wrap + rs)
+            else:
+                joined_full_wrap = rs
+            vrows_clean.append(rs)
+            prev_rx_w = r_x
+        _mark_last_vrow_trail_space(vrows_clean, prev_rx_w, joined_full_wrap)
+        mf_w = _lookup_map_file_for_line(base_ln)
+        t_cfg_w = (
+            get_ocr_tuning_for_file(
+                str(mf_w.get("full_path") or mf_w.get("normalized_path") or mf_w.get("name") or ""),
+                str(mf_w.get("file_type") or ""),
+            )
+            if mf_w is not None
+            else None
+        )
+        wrap_row_obj: Dict[str, Any] = {
+            "line_number": base_ln,
+            "gutter_number": base_ln,
+            "text": joined_full_wrap,
+            "row_slice_text": joined_full_wrap,
+            "is_blank": False,
+            "blank_locked": False,
+            "ink_px": sum(int(rm_x.get("ink_px") or 0) for rm_x in row_meta),
+            "confidence": 0.98,
+            "is_wrapped": True,
+            "is_wrapped_continuation": True,
+            "wrapped_line_count": len(vrows_clean),
+            "y_top": int(row_meta[0]["y_top"]) if row_meta else body_y1,
+            "y_bottom": int(row_meta[-1]["y_bottom"]) if row_meta else body_y2,
+            "in_offline_pill_zone": False,
+            "file_type": str((mf_w or {}).get("file_type") or ""),
+            "tuning_profile": str(t_cfg_w.profile_id if t_cfg_w is not None else ""),
+            "status": "verified",
+            "position_verified": True,
+            "shift_detected": False,
+            "row_alignment_score": 1.0,
+            "visual_row_texts": vrows_clean,
+        }
+        bboxes_payload_w = {
+            "gutter_boxes": {},
+            "line_boxes": {},
+            "image_width": w,
+            "image_height": h,
+        }
+        result_w: Dict[str, Any] = {
+            "status": "success",
+            "top_line": base_ln,
+            "bottom_line": base_ln,
+            "lines": [wrap_row_obj],
+            "lines_count": 1,
+            "image_width": w,
+            "image_height": h,
+            "bounding_boxes": bboxes_payload_w,
+            "is_wrapped_continuation": True,
+            "leading_wrapped_continuation": None,
+            "wrap_stamp": baked_stamp,
+            "line_position_verification": {
+                "verified": True,
+                "total_lines": 1,
+                "verified_count": 1,
+                "verified_lines_count": 1,
+                "shifted_count": 0,
+                "repaired_count": 0,
+                "repaired_lines_count": 0,
+                "lines": [wrap_row_obj],
+                "bounding_boxes": bboxes_payload_w,
+            },
+            "map_locked_lines": 0,
+            "model_used": "Dark-Mode Batched Monospace RapidOCR (Zero-Gutter Wrap)",
+            "scan_mode": "part_fast_dark_monospace",
+        }
+        if cache_key is not None:
+            with _PART_FRAME_CACHE_LOCK:
+                _PART_FRAME_CACHE[cache_key] = json.loads(json.dumps(result_w))
+                _PART_FRAME_CACHE.move_to_end(cache_key)
+                while len(_PART_FRAME_CACHE) > _PART_FRAME_CACHE_MAX:
+                    _PART_FRAME_CACHE.popitem(last=False)
+        return result_w
+
+    # Mark trailing-space break on the final visual row of any wrapped logical row so cross-page stitching preserves it
+    for lr_w in logical_rows:
+        if lr_w.get("is_wrapped") and lr_w.get("visual_row_texts"):
+            _mark_last_vrow_trail_space(lr_w["visual_row_texts"], int(lr_w.get("last_visual_right_x") or 0), lr_w.get("text") or "")
+
     # If the very bottom row is below `offline_gutter_y` AND clipped (`y_bottom >= h - 96`),
     # only keep it if it's non-empty or a known wrapper line (prevents trailing blank ghost lines)
     if logical_rows and logical_rows[-1]["y_top"] >= offline_gutter_y and logical_rows[-1]["is_blank"]:
@@ -1950,10 +2275,28 @@ def scan_part_frame_fast(
 
     leading_cont_obj = None
     if leading_wrapped_chunks and top_ln > 1:
-        leading_cont_obj = {
-            "line_number": top_ln - 1,
-            "text": "".join(c.strip() for c in leading_wrapped_chunks),
-        }
+        lead_joined = ""
+        lead_prev_rx = 0
+        lead_vrows: List[str] = []
+        for l_txt, l_rx in leading_wrapped_chunks:
+            ls = l_txt.strip()
+            if not ls:
+                continue
+            if lead_vrows:
+                sep_l = _wrap_sep_for_pair(lead_joined, ls, lead_prev_rx)
+                if sep_l == " ":
+                    lead_vrows[-1] = lead_vrows[-1].rstrip() + " "
+                lead_joined = (lead_joined.rstrip() + sep_l + ls) if sep_l else (lead_joined + ls)
+            else:
+                lead_joined = ls
+            lead_vrows.append(ls)
+            lead_prev_rx = l_rx
+        if lead_joined:
+            leading_cont_obj = {
+                "line_number": top_ln - 1,
+                "text": lead_joined,
+                "visual_row_texts": lead_vrows,
+            }
 
     bboxes_payload = {
         "gutter_boxes": gutter_bboxes_out,

@@ -10,5 +10,5 @@ foreach($file in $files) {
    $fileName = $file.name
     Write-Host ============================= $fileName ============================
     Get-Content $file.FullName
-    Write-Host "m'n"
+    Write-Host "============================================================== 'n"
 }

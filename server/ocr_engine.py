@@ -1599,24 +1599,30 @@ def worker_verify_first_line(image_path: str, dpi_factor: float = 1.0) -> Tuple[
 def join_wrapped_row_slices(row_texts: List[str]) -> str:
     """
     Stitches visual row slices belonging to a single wrapped logical line.
-    Preserves exact continuous strings when wrapped at the right column margin (~96 chars)
-    and inserts a single space when wrapped early at a word/attribute boundary.
+    Honors pixel-measured trailing space markers emitted by `part_fast_ocr_engine.py`
+    (distinguishing true space-wrapped prose/SQL rows up to ~95 chars from mid-token
+    right-margin breaks in minified JSON/URLs) while preserving exact indentation.
     """
-    non_empty = [str(t).rstrip() for t in row_texts if str(t).strip()]
-    if not non_empty:
+    raw_non_empty = [str(t) for t in row_texts if str(t).strip()]
+    if not raw_non_empty:
         return ""
+    has_trail_space = [t.endswith(" ") for t in raw_non_empty]
+    non_empty = [t.rstrip() for t in raw_non_empty]
     # Preserve exact leading indentation of the first visual row while stripping continuation rows
     out = non_empty[0]
     cleaned = [out.strip()] + [t.strip() for t in non_empty[1:]]
     for idx in range(1, len(cleaned)):
         nxt = cleaned[idx]
         last_row = cleaned[idx - 1]
-        # If the previous visual row wrapped early (< 86 chars) at a whitespace boundary
-        # or ends with a quoted attribute / arrow `=>` / punctuation followed by a token, join with space
-        if (
-            len(last_row) < 86
+        no_space_tail = last_row.endswith(("\\", "/", "-", "_", "(", "[", "{", "`", "?", "&", "="))
+        no_space_head = nxt.startswith((".", ",", ";", ":", ")", "]", "}"))
+        if has_trail_space[idx - 1] and not no_space_tail and not no_space_head:
+            out = out + " " + nxt
+        elif (
+            len(last_row) < 94
             and " " in last_row
-            and not last_row.endswith(("\\", "/", "-", "_"))
+            and not no_space_tail
+            and not no_space_head
             and (
                 last_row[-1] in ('"', "'", ",", ";", ":", ")", "]", ">")
                 or last_row.endswith("=>")
@@ -2755,8 +2761,8 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
     ed_bot = min(gutter_roi_y2, int(round(943 * scale_y)), h - int(round(135 * scale_y)))
 
     geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
-    if geom.get("has_baked_wrap_stamp"):
-        return []
+    # Note: baked zero-gutter wrap stamps already set `has_gutter_column = False`,
+    # allowing `worker_scan_image` to flow cleanly into its 0-gutter wrapped continuation path.
     gutter_right = int(geom["gutter_right"])
     has_gutter_column = bool(geom["has_gutter_column"])
     viewport_hash = compute_editor_viewport_hash(img)

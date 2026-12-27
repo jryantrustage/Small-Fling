@@ -20,9 +20,9 @@ variables:
     - name: CreditCardPaymentEnabled
       value: true
     - name: AppInsightsConnectionStringAks1
-      value: Instrumentationkey=74d862ab-df2e-4e70-9179-6fd213554b1f;IngestionEndpoint=https: //eastus2-4.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus2.livediagnostics.monitor.azure.com/;ApplicationId=7f510344-c585-4af9-bee3-7c876f840e30
+      value: Instrumentationkey=74d862ab-df2e-4e70-9179-6fd213554b1f;IngestionEndpoint=https://eastus2-4.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus2.livediagnostics.monitor.azure.com/;ApplicationId=7f510344-c585-4af9-bee3-7c876f840e30
     - name: AppInsightsConnectionStringAks2
-      value: Instrumentationkey=74d862ab-df2e-4e70-9179-6fd213554b1f;IngestionEndpoint=https: //eastus2-4.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus2.livediagnostics.monitor.azure.com/;ApplicationId=7f510344-c585-4af9-bee3-7c876f840e30
+      value: Instrumentationkey=74d862ab-df2e-4e70-9179-6fd213554b1f;IngestionEndpoint=https://eastus2-4.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus2.livediagnostics.monitor.azure.com/;ApplicationId=7f510344-c585-4af9-bee3-7c876f840e30
     - name: AppInsightsInstrumentationkeyAks1
       value: 74d862ab-df2e-4e70-9179-6fd213554b1f
     - name: AppInsightsInstrumentationKeyAks2
@@ -66,7 +66,7 @@ variables:
     - name: EntApimFicusServiceAccount
       value: SA-FICUS-M
     - name: EntApimHost
-      value: https://dev-apimanager.trustage.com
+      value: https:/ /dev-apimanager.trustage.com
     - name: CCPObject
       value: Operating System-Non-Managed-Verify-cmutual.com-SA-RM-FICuS-M
     - name: CCPSafe

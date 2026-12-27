@@ -19,7 +19,7 @@ parameters:
 
 stages:
   - stage: DeployS{{ parameters.environment 1}
-    displayName: 'Deploy AdHoc SQL Script to ${{ parameters.environment }}'
+    displayName: 'Deploy AdHoc SQL Script to ${{ parameters.environment 3}'
     dependsOn: Build
     condition: and(succeeded(), $[f parameters.stageCondition })
     variables:
@@ -42,7 +42,7 @@ stages:
                     enableCCP: true
                     CCPObject: 'Operating System-Non-Managed-Verify-cmutual.com-SA-RM-FICUS-M'
                     CCPSafe: 'CCP_RM-FICUS_Safe_M'
-                    CCPAPPID:'CCP_RM-FICUS_App_M"
+                    CCPAPPID: 'CCP_RM-FICUS_App_M'
                     CCPReason: 'Retrive password for release Management deployment'
                     PasswordVariableName: 'RM_Password'
                 - task: SqlAzureDacpacDeployment@1
@@ -52,7 +52,7 @@ stages:
                     AuthenticationType: aadAuthenticationPassword
                     ServerName: '${{ variables.DbServerShortName }}'
                     DatabaseName: '${{ variables.DbName }}'
-                    aadSqlUsername: '${{ variables[''SA-RM-Name'"] }}'
+                    aadSqlUsername: '${{ variables[''SA-RM-Name''] }}'
                     aadSqlPassword: '$(RM_Password)'
                     deployType: SqlTask
                     SqlFile: $(Pipeline.Workspace)/${{ parameters.artifactName }}/Adhoc.sql
@@ -61,7 +61,7 @@ stages:
         - job: Cherwell
           condition: always()
           displayName: Create Cherwell RFC
-          pool: ${{ parameters.releaseAgentPool }}
+          pool: $(f parameters.releaseAgentPool )
           dependsOn: DeployAdHocToS{{ parameters.environment J}
           steps:
             - task: CreateCherwellChangeRecord@2

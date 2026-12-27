@@ -1,16 +1,16 @@
+--
 -- Create the system tables for the Insurance Applications Database
--- Create the system tables for the Insurance Applications Database
-``
+--
 USE ficus_insurance_apps;
 GO
 
 
 -----------------------------------------------------------------------------------
 -- Create table for storing Product & State specific application language, by usage/intent
-``
-apphatiaeisusedtomaintaindifferent appicationtext displayedtothe user withinan
+--
+-- This table is used to maintain different application text displayed to the user within an application,
 -- based on what the use of the language is for, and the Product & State for the specific application.
-stateiclessfnvarhidsaeanderituct codethere would beadefautrecordused for all
+-- Typically, for each Usage and Product Code, there would be a default record used for all states unless an override record exits.
 -- The default records simply contain *** for the States_List column.
 -- If a few states use language/text different from the default, then a record for the language used by those states would be created and
 -- the States_List column would contain a comma separated list of the uppercase state abbreviations to use that language for (e.g 'CA,CT,DC,DE,ND,SD,VT')
