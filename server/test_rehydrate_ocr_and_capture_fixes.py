@@ -323,3 +323,77 @@ def test_wrap_anchor_backtrack_steps_down_when_prev_top_anchor_visible():
     )
     assert res["recovered"] is True
     assert dispatched and dispatched[0] > 0, f"Expected DOWN step on undershoot, got {dispatched}"
+
+
+def test_batch10_ts_sql_json_and_embedded_hexdump_parity_tuner():
+    # 1. Self-verifying 16-byte Fiddler/xxd hexdump parity repair inside JSON string
+    j_cfg = get_ocr_tuning_for_file("InsuranceApp/test/Postman/App.postman_collection.json", ".json")
+    raw_hex_line = (
+        '    "b0dy": "'
+        "00003fe0: 73 8E 18 BF C6 F8 19 CA 4E 50 5A 47 E8 0B 25 F4 .:.NPZG..%.Ir\\n"
+        "00003ff0: 48 0E 2E C9 F6 08 B7 7A 99 11 62 3A 64 DA 55 AA ..Z..b:d.U.Ir\\nIrIn"
+        '00000000: 9E A1 CA 09 22 D7 11 F6 5C 4E 3E 90 E3 8B 3C 56 ....1"...11N>...<VIrIn"'
+    )
+    jf, _ = apply_filetype_tuning_rules([raw_hex_line], [631], j_cfg, ext=".json")
+    expected_hex_line = (
+        '    "body": "'
+        "00003fe0: 73 8E 18 BF C6 F8 19 CA 4E 50 5A 47 E8 0B 25 F4  s.......NPZG..%.\\r\\n"
+        "00003ff0: 48 0E 2E C9 F6 08 B7 7A 99 11 62 3A 64 DA 55 AA  H......z..b:d.U.\\r\\n\\r\\n"
+        '00000000: 9E A1 CA 09 22 D7 11 F6 5C 4E 3E 90 E3 8B 3C 56  ....\\"...\\\\N>...<V\\r\\n"'
+    )
+    assert jf[0] == expected_hex_line
+
+    # 2. JSON unclosed empty string + fullwidth brackets + Postman path param
+    j_misc = [
+        "{",
+        '  "value": "',
+        '  "item":［',
+        '    ": documentId"',
+        "  1.",
+        "}",
+    ]
+    jm, _ = apply_filetype_tuning_rules(j_misc, list(range(1, len(j_misc) + 1)), j_cfg, ext=".json")
+    assert jm[1] == '  "value": "",'
+    assert jm[2] == '  "item": ['
+    assert jm[3] == '    ":documentId"'
+    assert jm[4] == "  ],"
+
+    # 3. TypeScript Batch 10 rules
+    ts_cfg = get_ocr_tuning_for_file("src/validators/Validator.test.ts", ".ts")
+    ts_lines = [
+        "import { v4 as uuidv4} from 'uid';",
+        "if (!!lerr) {",
+        "  const req = { body:←",
+        "    action: 'X',",
+        "  };",
+        "  const rc = ([ insuranceApp: app } as RequestContext;",
+        "  if (1Object.values(AppExperience).includes(x)) {",
+        "    expect(dataFieldIsComplete(c, d, buildMap[[l))).toBe(false);",
+        "    expect(dataFieldIsComplete(c, d, buildMap([['FIELD-1', nulljl))).toBe(false);",
+        "    validate(req, res, () => {0);",
+        "    return readResponse().then((r) => ({",
+        "      return r;",
+        "    });",
+        "  }",
+        "}",
+    ]
+    tf, _ = apply_filetype_tuning_rules(ts_lines, list(range(1, len(ts_lines) + 1)), ts_cfg, ext=".ts")
+    assert tf[0] == "import { v4 as uuidv4 } from 'uuid';"
+    assert tf[1] == "if (!!err) {"
+    assert tf[2] == "  const req = { body: {"
+    assert tf[5] == "  const rc = ({ insuranceApp: app } as RequestContext;"
+    assert tf[6] == "  if (!Object.values(AppExperience).includes(x)) {"
+    assert tf[7] == "    expect(dataFieldIsComplete(c, d, buildMap([]))).toBe(false);"
+    assert tf[8] == "    expect(dataFieldIsComplete(c, d, buildMap([['FIELD-1', null]]))).toBe(false);"
+    assert tf[9] == "    validate(req, res, () => {});"
+    assert tf[10] == "    return readResponse().then((r) => {"
+
+    # 4. SQL Batch 10 rules
+    sql_cfg = get_ocr_tuning_for_file("database/3506870.sql", ".sql")
+    sql_lines = [
+        "  AND Product_Code = °2024 MSIWLALB'",
+        "  AND REPLACE(States_List, ' ', *\") LIKE *%,CA,%*",
+    ]
+    sf, _ = apply_filetype_tuning_rules(sql_lines, [1, 2], sql_cfg, ext=".sql")
+    assert sf[0] == "  AND Product_Code = '2024 MSIWLALB'"
+    assert sf[1] == "  AND REPLACE(States_List, ' ', '') LIKE '%,CA,%'"

@@ -983,7 +983,11 @@ def _verify_brace_vs_paren_in_segment(
             or "(f " in stripped
         )
     )
-    if not has_delim and not has_ft_boundary:
+    has_bracket_glyph_cand = any(
+        tok in stripped
+        for tok in ("{0", "Jl", "jl", "JJ", "J)", "J]", "]l", "[l", "[1", "1)", "1,", "1;")
+    )
+    if not has_delim and not has_ft_boundary and not has_bracket_glyph_cand:
         return text
 
     fg = seg_diff > 22
@@ -1012,13 +1016,22 @@ def _verify_brace_vs_paren_in_segment(
     changed = False
     n_s = len(stripped)
     for i, ch in enumerate(stripped):
+        prev_c = stripped[i - 1] if i > 0 else " "
+        next_c = stripped[i + 1] if i + 1 < n_s else " "
         is_ft_cand = False
         if allow_f_t_brace and ch in ("f", "t"):
-            prev_c = stripped[i - 1] if i > 0 else " "
-            next_c = stripped[i + 1] if i + 1 < n_s else " "
             if prev_c in (" ", ",", ":", "(", "{", "$") and next_c in (" ", "", "\t"):
                 is_ft_cand = True
-        if ch not in check_delims and not is_ft_cand:
+        is_close_brace_zero = ch == "0" and prev_c == "{" and next_c in (")", ",", ";", " ", "")
+        is_close_bracket_glyph = (
+            ch in ("J", "j", "l", "1")
+            and (
+                next_c in (")", ",", ";", "]", "J", "j", "l", "")
+                or prev_c in ("[", "]", "'", '"', "`", "J", "j")
+            )
+            and not (prev_c.isalpha() and next_c.isalpha())
+        )
+        if ch not in check_delims and not is_ft_cand and not is_close_brace_zero and not is_close_bracket_glyph:
             continue
         cx1 = max(0, int(round(x0 + i * est_pitch - 0.8 * scale)))
         cx2 = min(fg.shape[1], int(round(x0 + (i + 1) * est_pitch + 0.8 * scale)))
@@ -1033,6 +1046,14 @@ def _verify_brace_vs_paren_in_segment(
         if is_ft_cand:
             if tok == "{":
                 out[i] = "{"
+                changed = True
+        elif is_close_brace_zero:
+            if tok == "}":
+                out[i] = "}"
+                changed = True
+        elif is_close_bracket_glyph:
+            if tok == "]":
+                out[i] = "]"
                 changed = True
         elif ch in ("(", "↑", "←") and tok in ("{", "["):
             out[i] = tok
@@ -1611,6 +1632,18 @@ def scan_part_frame_fast(
                     "height": sy2 - sy1,
                 }
                 meta_item["code_right_x"] = x_code_start + ix2_all
+                # Compute width of the first unbroken non-whitespace token (used for exact
+                # browser soft-wrap physics below `offline_gutter_y`, e.g. long URL/template tokens!)
+                _word_gap_px = max(4, int(round(0.65 * char_pitch_x)))
+                _fw_end = int(xs[0])
+                for _xv in xs[1:]:
+                    _xvi = int(_xv)
+                    if _xvi - _fw_end > _word_gap_px:
+                        break
+                    _fw_end = _xvi
+                meta_item["first_word_px"] = (_fw_end - int(xs[0]) + 1) + (
+                    (ix1_all - col_off) if col_off == 0 else col_off
+                )
                 # Group foreground columns into contiguous horizontal segments
                 seg_spans: List[Tuple[int, int]] = []
                 s0 = int(xs[0])
@@ -1736,6 +1769,15 @@ def scan_part_frame_fast(
                     and (not prev_rm.get("is_blank"))
                     and prev_right_x >= (x_code_end - 22.0 * char_pitch_x)
                 )
+                cur_first_word_px = float(rm.get("first_word_px") or 0.0)
+                prev_rem_px = float(x_code_end - prev_right_x) if prev_right_x > 0 else 9999.0
+                cur_word_forced_wrap = bool(
+                    prev_rm is not None
+                    and (not prev_rm.get("is_blank"))
+                    and prev_right_x > 0
+                    and cur_first_word_px >= max(16.0 * char_pitch_x, prev_rem_px - 3.0 * char_pitch_x)
+                    and cur_first_col <= (6 if float(rm.get("cy") or 0.0) >= offline_badge_y else 1)
+                )
                 prev_indented_full_wrap = bool(
                     prev_rm is not None
                     and (not prev_rm.get("is_blank"))
@@ -1743,7 +1785,7 @@ def scan_part_frame_fast(
                     and cur_first_col == 0
                     and prev_right_x >= (x_code_end - 12.0 * char_pitch_x)
                 )
-                if ((prev_was_wrap and prev_reached_margin) or prev_indented_full_wrap) and (not rm["is_blank"]) and cur_first_col <= 1:
+                if (((prev_was_wrap and prev_reached_margin) or prev_indented_full_wrap or cur_word_forced_wrap) and (not rm["is_blank"]) and cur_first_col <= (6 if cur_word_forced_wrap else 1)):
                     is_wrapped_rm[rm_idx] = True
                 else:
                     logical_slot_of_rm[rm_idx] = next_slot
@@ -2088,6 +2130,13 @@ def scan_part_frame_fast(
                         t_sp = t_sp.replace(pat_old, pat_new, 1)
                 if t_sp != t_cur:
                     t_cur = t_sp
+            # Monospace width-verified CTC repeated-zero recovery (`"coverage": 1000,` -> `10000,` when
+            # pixel span is unambiguously >= +0.85 chars wider than OCR text on a trailing `000+` integer!)
+            if est_m_chars is not None and 0.85 <= (est_m_chars - len(t_cur)) <= 2.35:
+                m_zrun = re.search(r'(:\s*[1-9]\d*)(0{3,})(,?)$', t_cur)
+                if m_zrun:
+                    n_add_z = max(1, min(2, int(round(est_m_chars - len(t_cur)))))
+                    t_cur = t_cur[: m_zrun.end(2)] + ("0" * n_add_z) + m_zrun.group(3)
             so["text"] = t_cur
             so["est_monospace_chars"] = est_m_chars
         # Release pixel arrays immediately to keep peak RAM tiny

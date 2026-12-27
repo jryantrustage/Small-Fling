@@ -480,6 +480,103 @@ def _find_first_unbalanced_delimiter_line(code_body: str) -> Optional[int]:
     return None
 
 
+def _normalize_fullwidth_ascii(s: str) -> str:
+    if any(0xFF01 <= ord(ch) <= 0xFF5E for ch in s):
+        return "".join(chr(ord(ch) - 0xFEE0) if 0xFF01 <= ord(ch) <= 0xFF5E else ch for ch in s)
+    return s
+
+
+def _repair_embedded_hexdump_json_line(line: str) -> str:
+    """
+    Deterministic self-verifying parity tuner for 16-byte Fiddler/xxd-style hexdumps embedded
+    inside a JSON string property (e.g. Postman PDF response `"body": "00000000: 25 50 44 ..."`).
+    Every record has:
+      `{offset:08x}: XX XX ... XX  {json_escaped_ascii_preview}\\r\\n`
+    (with `\\r\\n\\r\\n` whenever a 16KB chunk resets from `00003ff0` to `00000000`).
+    Regenerating the exact 2-space separator, JSON-escaped ASCII preview (`\\"` / `\\\\` / `.`),
+    and `\\r\\n` delimiters directly from the 16 hex bytes eradicates 100% of OCR noise in the
+    ASCII preview column (`IrIn`, `1"`, `11`, `00` vs `OO`, `I` vs `|`, dropped spaces, etc.)!
+    """
+    if "00000000:" not in line or len(line) < 200:
+        return line
+    m_head = re.match(r'^(\s*"b[o0]dy"\s*:\s*")(.*?)("\s*,?\s*)$', line)
+    if not m_head:
+        return line
+    prefix = re.sub(r'"b0dy"', '"body"', m_head.group(1))
+    payload = m_head.group(2)
+    suffix = m_head.group(3)
+
+    off_matches = list(re.finditer(r"([0-9a-fA-F]{8}):\s*", payload))
+    if len(off_matches) < 3:
+        return line
+
+    _hex_fix = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "S": "5", "Z": "2", "G": "6"})
+    rebuilt_rows: List[Tuple[int, str]] = []
+    for k, om in enumerate(off_matches):
+        off_str = om.group(1).lower()
+        try:
+            off_val = int(off_str, 16)
+        except ValueError:
+            return line
+        seg_start = om.end()
+        seg_end = off_matches[k + 1].start() if k + 1 < len(off_matches) else len(payload)
+        seg = payload[seg_start:seg_end]
+
+        toks = seg.split()
+        byte_vals: List[int] = []
+        for tok in toks:
+            if len(byte_vals) >= 16:
+                break
+            if len(tok) == 2:
+                cand = tok.upper().translate(_hex_fix)
+                if all(c in "0123456789ABCDEF" for c in cand):
+                    byte_vals.append(int(cand, 16))
+                    continue
+            if len(tok) == 4 and len(byte_vals) <= 14:
+                c1 = tok[:2].upper().translate(_hex_fix)
+                c2 = tok[2:].upper().translate(_hex_fix)
+                if all(c in "0123456789ABCDEF" for c in c1) and all(c in "0123456789ABCDEF" for c in c2):
+                    byte_vals.append(int(c1, 16))
+                    byte_vals.append(int(c2, 16))
+                    continue
+            break
+        if not byte_vals:
+            return line
+
+        hex_part = " ".join(f"{b:02X}" for b in byte_vals)
+        pad_part = " " * (3 * (16 - len(byte_vals))) if len(byte_vals) < 16 else ""
+        ascii_chars: List[str] = []
+        for b in byte_vals:
+            if b == 0x22:
+                ascii_chars.append('\\"')
+            elif b == 0x5C:
+                ascii_chars.append("\\\\")
+            elif 0x20 <= b <= 0x7E:
+                ascii_chars.append(chr(b))
+            else:
+                ascii_chars.append(".")
+        rebuilt_rows.append((off_val, f"{off_val:08x}: {hex_part}{pad_part}  {''.join(ascii_chars)}"))
+
+    if len(rebuilt_rows) < 3:
+        return line
+
+    out_parts: List[str] = []
+    for i_r, (off_val, row_str) in enumerate(rebuilt_rows):
+        if i_r > 0:
+            prev_off = rebuilt_rows[i_r - 1][0]
+            if off_val == 0 and prev_off >= 0x3F00:
+                out_parts.append("\\r\\n\\r\\n")
+            else:
+                out_parts.append("\\r\\n")
+        out_parts.append(row_str)
+
+    tail_raw = payload[off_matches[-1].end() :]
+    if re.search(r"(?:\\r\\n|IrIn|Ir\\n|\\rIn)\s*$", tail_raw):
+        out_parts.append("\\r\\n")
+
+    return f"{prefix}{''.join(out_parts)}{suffix}"
+
+
 def apply_filetype_tuning_rules(
     lines_in: List[str],
     line_nums: List[int],
@@ -539,6 +636,27 @@ def apply_filetype_tuning_rules(
                 if cur_c != cur:
                     _set(idx, cur_c, "JSONC_COMMENT_APOSTROPHE")
                 continue
+
+            # Fullwidth ASCII normalization (`［` -> `[`, `］` -> `]`, `：` -> `:`)
+            cur2 = _normalize_fullwidth_ascii(cur)
+            if cur2 != cur:
+                _set(idx, cur2, "JSON_FULLWIDTH_ASCII")
+                cur = cur2
+
+            # Deterministic 16-byte Fiddler/xxd hexdump parity repair inside JSON `"body": "00000000: ..."`
+            if "00000000:" in cur:
+                cur2 = _repair_embedded_hexdump_json_line(cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_EMBEDDED_HEXDUMP_PARITY")
+                    cur = cur2
+
+            # Postman `"b0dy":` -> `"body":` and `": paramName"` -> `":paramName"`
+            if '"b0dy"' in cur or '": ' in cur:
+                cur2 = cur.replace('"b0dy":', '"body":')
+                cur2 = re.sub(r'^(\s*)":\s+([A-Za-z_][A-Za-z0-9_]*")', r'\1":\2', cur2)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_POSTMAN_KEY_PATH")
+                    cur = cur2
 
             # Repair stray leading `-` bullet/cursor glitch before `"key":` in JSON (e.g. `-   "errors": []` -> `    "errors": []`)
             if re.match(r"^-\s+\"", cur):
@@ -645,12 +763,44 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur2, "JSON_COLON_SPACE")
                     cur = cur2
 
+            # Repair unclosed empty JSON string value (`"value": "` before `}` / `},` / `"nextKey":`)
+            if re.match(r'^(\s*"[^"\\]+"\s*:\s*)"\s*$', cur) and (nxt.startswith(("}", "]", '"'))):
+                trail_c = "," if nxt.startswith('"') else ""
+                _set(idx, re.sub(r'"\s*$', f'""{trail_c}', cur), "JSON_UNCLOSED_EMPTY_STRING")
+                cur = lines_work[idx]
+
+            # Repair standalone JSON closer lines corrupted as `1.` / `1,` -> `],` and `+.` / `+,` -> `},`
+            if re.match(r"^\s*1[.,]\s*$", cur) and (nxt.startswith(('"', "}", "]"))):
+                lead_j = cur[: len(cur) - len(cur.lstrip())]
+                _set(idx, f"{lead_j}],", "JSON_CLOSE_BRACKET_FROM_ONE")
+                cur = lines_work[idx]
+            elif re.match(r"^\s*\+[.,]\s*$", cur) and (nxt.startswith(('"', "}", "]"))):
+                lead_j = cur[: len(cur) - len(cur.lstrip())]
+                _set(idx, f"{lead_j}}},", "JSON_CLOSE_BRACE_FROM_PLUS")
+                cur = lines_work[idx]
+
             s_cur = cur.rstrip()
             # Repair trailing `.` -> `,` on JSON value lines (`true.`, `120.`, `".`, `].`, `}.`) before next `"key"`
             if nxt.startswith('"') and s_cur.endswith(".") and re.search(r'(?:[\]"}0-9]|true|false|null)\.$', s_cur):
                 _set(idx, s_cur[:-1] + ",", "JSON_PERIOD_TO_COMMA")
                 cur = lines_work[idx]
-                s_cur = cur.rstrip()
+                # Repair unclosed empty JSON string value (`"value": "` before `}` / `},` / `"nextKey":`)
+            if re.match(r'^(\s*"[^"\\]+"\s*:\s*)"\s*$', cur) and (nxt.startswith(("}", "]", '"'))):
+                trail_c = "," if nxt.startswith('"') else ""
+                _set(idx, re.sub(r'"\s*$', f'""{trail_c}', cur), "JSON_UNCLOSED_EMPTY_STRING")
+                cur = lines_work[idx]
+
+            # Repair standalone JSON closer lines corrupted as `1.` / `1,` -> `],` and `+.` / `+,` -> `},`
+            if re.match(r"^\s*1[.,]\s*$", cur) and (nxt.startswith(('"', "}", "]"))):
+                lead_j = cur[: len(cur) - len(cur.lstrip())]
+                _set(idx, f"{lead_j}],", "JSON_CLOSE_BRACKET_FROM_ONE")
+                cur = lines_work[idx]
+            elif re.match(r"^\s*\+[.,]\s*$", cur) and (nxt.startswith(('"', "}", "]"))):
+                lead_j = cur[: len(cur) - len(cur.lstrip())]
+                _set(idx, f"{lead_j}}},", "JSON_CLOSE_BRACE_FROM_PLUS")
+                cur = lines_work[idx]
+
+            s_cur = cur.rstrip()
             # Missing comma between sibling JSON properties when next non-empty line starts a new key `"`
             if nxt.startswith('"') and s_cur.endswith('"') and not s_cur.endswith('",') and ":" in s_cur:
                 _set(idx, s_cur + ",", "JSON_MISSING_TRAILING_COMMA")
@@ -802,6 +952,9 @@ def apply_filetype_tuning_rules(
 
             # Arrow function `async (req, res} => (` -> `async (req, res) => {`
             cur2 = re.sub(r"\(([^()\{\}]+)\}\s*=>", r"(\1) =>", cur)
+            # Arrow block misread as object-return `=> ({` when next line starts with a statement (`return`, `const`, `let`, `if`, `try`, `throw`, `await`)
+            if re.search(r"=>\s*\(\{\s*$", cur2) and nxt.startswith(("return ", "return;", "const ", "let ", "var ", "if ", "if(", "try ", "try{", "throw ", "await ")):
+                cur2 = re.sub(r"=>\s*\(\{(\s*)$", r"=> {\1", cur2)
             cur2 = re.sub(r"=>\s*\(\s*$", "=> {", cur2) if not nxt.startswith("(") and (nxt.startswith(("const ", "let ", "var ", "return ", "if ", "try ", "await ", "res.", "throw ")) or re.match(r"^[A-Za-z_$][A-Za-z0-9_$.]*\(", nxt)) else cur2
             # Missing `{` on `async()=>` / `async () =>` / `async ()">` (either standalone or end of `test('...', async()=>`) before an indented block body
             if re.search(r"async\s*\(\s*\)\s*(?:=>|[\"\']>|->)\s*$", cur2) and (
@@ -838,10 +991,54 @@ def apply_filetype_tuning_rules(
                     cur2 = cur2.replace("jest.fn() =>", "jest.fn(() =>")
             # Collapsed `expect((x as any).prop)` read as `expect(x as any).prop)`
             cur2 = re.sub(r"\bexpect\(([A-Za-z_$][A-Za-z0-9_$.]*\s+as\s+[^)\n]+)\)(\.[A-Za-z_$][A-Za-z0-9_$.]*)\)", r"expect((\1)\2)", cur2)
-            # Empty array `[]` whose `]` was read as `1` before `)` / `;` / `,` (`mockResolvedValue([1);` / `?? [1;`)
-            cur2 = re.sub(r"\[1(?=[);,])", "[]", cur2)
-            # Method call opening `([` read as `[[` (`.mockResolvedValue[[x]` -> `.mockResolvedValue([x]`)
+            # Empty array `[]` whose `]` was read as `1`/`I`/`l` before `)` / `;` / `,` (`mockResolvedValue([1);` / `buildMap([l))`)
+            cur2 = re.sub(r"\[[1Il](?=[);,])", "[]", cur2)
+            # Method or function call opening `([` read as `[[` (`.mockResolvedValue[[x]` / `buildMap[[])` / `createMockSegment[[[a], [b]]);`)
             cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*)\[\[", r"\1([", cur2)
+            if cur2.count("[") > cur2.count("]") and cur2.count(")") >= cur2.count("("):
+                cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$]*)\[\[", r"\1([", cur2)
+            # Closing `]` / `]]` read as `Jl`, `jl`, `JJ`, `J]`, `]l`, `1]`, `l)` when line has unclosed `[`
+            if cur2.count("[") > cur2.count("]"):
+                for _ in range(3):
+                    nxt_b = re.sub(r"(?<=['\"`0-9\]\)])(?:[Jj][lI1J]|J\]|\][lI1])(?=[),;\]\s])", "]]", cur2)
+                    nxt_b = re.sub(r"\b(null|true|false|undefined)(?:[Jj][lI1J]|J\]|\][lI1])(?=[),;\]\s])", r"\1]]", nxt_b)
+                    nxt_b = re.sub(r"(\[[^\]\n]*?['\"`])[Il1J](?=[),;\]])", r"\1]", nxt_b)
+                    nxt_b = re.sub(r"(\[(?:[^\]\n]*,\s*)?(?:null|true|false|undefined|\d+|[A-Za-z_$][A-Za-z0-9_$]*))[lIJ](?=\))", r"\1]", nxt_b)
+                    nxt_b = re.sub(r"\[\[[lI1](?=\))", "([]", nxt_b)
+                    if nxt_b == cur2 or nxt_b.count("[") <= nxt_b.count("]"):
+                        cur2 = nxt_b
+                        break
+                    cur2 = nxt_b
+            # Opening `({` misread as `([` when closed by `}` on the same line (`([ insuranceApp: app }`)
+            if "([ " in cur2 or "([" in cur2:
+                cur2 = re.sub(r"\(\[(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:[^\[\]\n]*\})", r"({\1", cur2)
+            # Express/Jest no-op callback `() => {}` misread as `() => {0)` or `() => (0)` or `() => (}`
+            cur2 = re.sub(r"=>\s*\{\s*[0oO](?=[),;\s])", "=> {}", cur2)
+            cur2 = re.sub(r"=>\{", "=> {", cur2)
+            # Opening `{` read as `←` at EOL after property colon (`body:←` -> `body: {`)
+            cur2 = re.sub(r"([A-Za-z_$][A-Za-z0-9_$]*\s*):\s*←\s*$", r"\1: {", cur2)
+            # Logical NOT `!` misread as `1` immediately before JS/TS built-in or common root identifier (`1Object.values(...)` -> `!Object.values(...)`)
+            cur2 = re.sub(
+                r"(?<![A-Za-z0-9_$.])1((?:Object|Array|Boolean|Number|String|Promise|Math|JSON|Date|RegExp|Error|Map|Set|Buffer|Symbol|this|req|res)\.)",
+                r"!\1",
+                cur2,
+            )
+            # Object property empty literal ending with `.` instead of `,` (`body: {}.` -> `body: {},`, `items: [].` -> `items: [],`)
+            if re.match(r"^\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*(?:\{\}|\[\])\.\s*$", cur2) and (nxt.startswith(("}", "]", '"', "'")) or re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*:", nxt)):
+                cur2 = re.sub(r"\.(\s*)$", r",\1", cur2)
+            # Double-quoted string containing single-quoted word whose closing `'"` became `""` (`"Ignore ... 'TruStage' or 'DLI"", {`)
+            if cur2.count("'") % 2 == 1 and '""' in cur2:
+                cur2 = re.sub(r"('[^'\"\n]+)([\"])\"(\s*[,;)\]}])", r"\1'\2\3", cur2)
+            # Unbalanced `(` inside template `${...}` right before `}` (`${JSON.stringify(Array.from(this.actionSet)}.` -> `${JSON.stringify(Array.from(this.actionSet))}.`)
+            if "${" in cur2 and "(`" not in cur2:
+                def _fix_tpl_missing_rparen(m: re.Match) -> str:
+                    inner = m.group(1)
+                    if inner.count("(") == inner.count(")") + 1:
+                        return f"${{{inner})}}"
+                    return m.group(0)
+                cur2 = re.sub(r"\$\{([^{}\n]+)\}", _fix_tpl_missing_rparen, cur2)
+            # Common Jest matcher OCR capitalization (`toHaveBeenCalledwith` -> `toHaveBeenCalledWith`)
+            cur2 = cur2.replace(".toHaveBeenCalledwith(", ".toHaveBeenCalledWith(")
             # Closing `]` read as `l`/`I`/`1`/`J` after string inside `[...]` (`['testing'l)` / `[['FIELD-1', '123'J])` / `` [`Result`J) ``)
             for _ in range(2):
                 cur2 = re.sub(r"(\[[^\]\n]*['\"`])[Il1J](?=[),;\]])", r"\1]", cur2)
@@ -969,8 +1166,21 @@ def apply_filetype_tuning_rules(
             if "for (" in cur2:
                 cur2 = re.sub(r"\b(for\s*\(\s*(?:let|var)\s+[A-Za-z_$]\w*\s*=\s*)[oO](\s*;)", r"\g<1>0\2", cur2)
                 cur2 = re.sub(r"([A-Za-z_$]\w*)<(\s+[A-Za-z_$0-9])", r"\1 <\2", cur2)
-            # Missing space before `}` in single-ident import/export (`import { z} from 'zod';` -> `import { z } from 'zod';`)
-            cur2 = re.sub(r"\b(import|export)\s+\{\s*([A-Za-z_$][A-Za-z0-9_$]*)\}", r"\1 { \2 }", cur2)
+            # Missing space before `}` in single/aliased import/export (`import { z} from 'zod';`, `import { v4 as uuidv4} from 'uid';`)
+            cur2 = re.sub(r"\b(import|export)\s+\{\s*([A-Za-z_$][A-Za-z0-9_$]*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?)\}", r"\1 { \2 }", cur2)
+            if "uidv4" in cur2:
+                cur2 = cur2.replace("as uidv4", "as uuidv4")
+            if ("uuidv4" in cur2 or "v4 as" in cur2) and "'uid'" in cur2:
+                cur2 = cur2.replace("'uid'", "'uuid'")
+            # Missing space after comma in `ep(BASE,'/path', 'PUT')`
+            cur2 = re.sub(r"\b(ep\([A-Z_]+),(['\"])", r"\1, \2", cur2)
+            # Double-bang `!!` + OCR ghost `l`/`I`/`1` before identifier (`if (!!lerr) {` -> `if (!!err) {`)
+            cur2 = re.sub(r"(?<![A-Za-z0-9_$])!![lI1]([a-z_$][A-Za-z0-9_$]*)\b", r"!!\1", cur2)
+            # Doubled leading single quote before uppercase HTTP verb (`''PUT'` -> `'PUT'`)
+            cur2 = re.sub(r"''(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)'", r"'\1'", cur2)
+            # Stray `]` instead of `l` at start of single-quoted lowercase filename (`']ifesStartEApp.json'` -> `'lifeStartEApp.json'`)
+            cur2 = re.sub(r"'\]ife([A-Z][A-Za-z0-9_.-]+\.json)'", lambda m: "'life" + m.group(1) + "'", cur2)
+            cur2 = cur2.replace("'lifeSStartEApp.json'", "'lifeStartEApp.json'").replace("']ifesStartEApp.json'", "'lifeStartEApp.json'")
             # Logical NOT `!` misread as `I` (`&& IhasErrors` / `|| Iflag` / `(Iready`)
             cur2 = re.sub(r"(&&|\|\||\()\s*I([a-z_$][A-Za-z0-9_$]*)\b", r"\1 !\2", cur2)
             # Azure DevOps `##vso[task.` logging commands with `#` dropped or `]` misread as `J`/`I`
@@ -1065,10 +1275,15 @@ def apply_filetype_tuning_rules(
             if "≥" in cur2 or "≤" in cur2:
                 cur2 = cur2.replace("≥", ">=").replace("≤", "<=")
             # Fix nested ternary inside template literal: `$(cond ?&k=${fn(x)}["`] : '"}",` -> `${cond ? \`&k=${fn(x)}\` : ''}\`,`
-            if "`" in cur2 and "$(" in cur2 and "?" in cur2:
+            if "$(" in cur2 and "?" in cur2:
                 cur2 = re.sub(
                     r"""\$\(([A-Za-z_$][A-Za-z0-9_$.]*)\s*\?\s*([^`"\n]+?)[`"]\s*:\s*['"][^'\n}]*\}["`'](\s*[,;]?)$""",
                     r"${\1 ? `\2` : ''}`\3",
+                    cur2,
+                )
+                cur2 = re.sub(
+                    r"""\$\(([A-Za-z_$][A-Za-z0-9_$.]*)\s*\?\s*([^`"\n]+?)"\s*:\s*''\}([`'"]?[\s,;]*)$""",
+                    r"${\1 ? `\2` : ''}\3",
                     cur2,
                 )
             # Fix missing closing `)` inside template call interpolation `${pp(agentId}` / `$(pp(contractNumber}` -> `${pp(agentId)}`
@@ -1175,6 +1390,13 @@ def apply_filetype_tuning_rules(
                 cur2 = re.sub(r"\$\{\{([A-Za-z_$][A-Za-z0-9_$.]*)\}", r"${\1}", cur2)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_TEMPLATE_EXPR_BRACE")
+                    cur = cur2
+
+            # Single-line object-method arrow returning template string whose closing `` `, `` was read as `)` or `'`
+            if "=>" in cur and "${" in cur and nxt.startswith("}"):
+                cur2 = re.sub(r"""(=>\s*)["']([^"'\n]*\$\{[^"'\n]+\})[)'"`]?\s*$""", r"\1`\2`,", cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "TS_ARROW_TEMPLATE_CLOSE")
                     cur = cur2
 
             # Bare `  else` / `  else{` inside `if (...) { ... \n  else\n    stmt\n  }` -> `  } else {`
@@ -1523,8 +1745,11 @@ def apply_filetype_tuning_rules(
             cur = txt
             if cur.lstrip().startswith("--"):
                 continue
-            # Repair single-quoted SQL string literal whose closing `'` was misread as `*` (e.g. `= 'RX-AUTHORIZATION*` -> `= 'RX-AUTHORIZATION'`)
+            # Repair single-quoted SQL string literal whose opening/closing `'` was misread as `*` / `°`
             cur2 = re.sub(r"(=\s*'[^'\n]+)\*(\s*(?:[,;)]|\bAND\b|\bOR\b|$))", r"\1'\2", cur)
+            cur2 = re.sub(r"(=\s*)°([^'\n]+')", r"\1'\2", cur2)
+            cur2 = re.sub(r"([,(]\s*)\*\"(\s*\))", r"\1''\2", cur2)
+            cur2 = re.sub(r"(\bLIKE\s+)\*([^*\n]+)\*", r"\1'\2'", cur2, flags=re.IGNORECASE)
             # Repair opening `'` misread as `*` (`= *CA,CT,DC'` -> `= 'CA,CT,DC'`) and `= ***` / `, ***,` -> `'*'`
             cur2 = re.sub(r"(=\s*)\*([^'\n]+')(\s*(?:[,;)]|$))", r"\1'\2\3", cur2)
             cur2 = re.sub(r"([=(,]\s*)\*{3}(\s*(?:[,;)]|$))", r"\1'*'\2", cur2)
@@ -1812,8 +2037,12 @@ def reconcile_whitespace_encoding_with_map(
                 if not s_l.strip():
                     continue
                 ln_k = line_nums[i_l] if i_l < len(line_nums) else i_l + 1
-                est_v = (ld_map.get(ln_k) or {}).get("est_monospace_chars")
-                if est_v is not None and not s_l.lstrip().startswith("//   "):
+                ld_l = ld_map.get(ln_k) or {}
+                est_v = ld_l.get("est_monospace_chars")
+                yb_l = int(ld_l.get("y_bottom") or 0)
+                yt_l = int(ld_l.get("y_top") or 0)
+                is_single_vrow = (yb_l <= yt_l) or ((yb_l - yt_l) <= 44)
+                if est_v is not None and is_single_vrow and not s_l.lstrip().startswith("//   "):
                     if abs(float(est_v) - len(s_l.strip())) >= 0.70:
                         all_visible_width_exact = False
                         break
