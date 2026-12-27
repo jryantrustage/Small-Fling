@@ -510,15 +510,16 @@ def apply_filetype_tuning_rules(
     if cfg.repair_slash_comments:
         for idx, txt in enumerate(lines_work):
             cur_cm = txt
-            m_cm = re.match(r"^(\s*)(?:[Il1]/|/[Il1]|II\s|(?:Il|lI)\s(?=[A-Za-z]))(\s*.*)$", cur_cm)
+            m_cm = re.match(r"^(\s*)(?:/\s+/|[Il1]/|/[Il1]|II\s|(?:Il|lI)\s(?=[A-Za-z0-9\-\[\(]))(\s*.*)$", cur_cm)
             if m_cm:
                 rest_c = m_cm.group(2)
                 lead_tok = cur_cm.lstrip()[:3]
                 needs_sp = (lead_tok.startswith(("II ", "Il ", "lI ")) or rest_c.startswith(" ")) and not rest_c.startswith(" ")
                 cur_cm = f"{m_cm.group(1)}//{' ' if needs_sp else ''}{rest_c}"
-            # Inline `//` comment after `;` or `,` corrupted as `I/` / `1/` / `l/` / `/I`
+            # Inline `//` comment after `;`, `,`, or `:` corrupted as `I/` / `1/` / `l/` / `/I` / `II` / `Il` / `lI` / `ll` / `I1I`
             if not cur_cm.lstrip().startswith(("//", "*", "/*")):
-                cur_cm = re.sub(r"([;,]\s+)(?:[Il1]/|/[Il1])(\s+\S)", r"\1//\2", cur_cm)
+                cur_cm = re.sub(r";:(\s+)", r";\1", cur_cm)
+                cur_cm = re.sub(r"([;,:])\s+(?:[Il1]/|/[Il1]|II|Il|lI|ll|I1I)(\s+\S)", r"\1 //\2", cur_cm)
             if cur_cm != txt:
                 _set(idx, cur_cm, "SLASH_COMMENT_I_FIX")
 
@@ -654,6 +655,18 @@ def apply_filetype_tuning_rules(
             if nxt.startswith('"') and s_cur.endswith('"') and not s_cur.endswith('",') and ":" in s_cur:
                 _set(idx, s_cur + ",", "JSON_MISSING_TRAILING_COMMA")
 
+        # Inline single-line JSON object hygiene (`{ "a": 1, "b": false ,` -> `},`, `,"k":` -> `, "k":`, `false}` -> `false }`)
+        has_spaced_inline_obj = sum(1 for s in lines_work if re.search(r'\{\s+"[^"\n]+":.*\s+\},?\s*$', s)) >= 3
+        for idx, txt in enumerate(lines_work):
+            cur_j = txt
+            if cur_j.lstrip().startswith("{") and cur_j.rstrip().endswith(",") and cur_j.count("{") == cur_j.count("}") + 1:
+                cur_j = re.sub(r"(\s*),(\s*)$", r"\1},\2", cur_j)
+            if has_spaced_inline_obj and cur_j.lstrip().startswith("{") and ("}" in cur_j):
+                cur_j = re.sub(r',(?="[^"\n]+"\s*:)', ", ", cur_j)
+                cur_j = re.sub(r"(false|true|null|\d)\}(?=[,\s]*$)", r"\1 }", cur_j)
+            if cur_j != txt:
+                _set(idx, cur_j, "JSON_INLINE_OBJ_HYGIENE")
+
     # 3. TypeScript / JavaScript specialist repairs
     if cfg.repair_ts_js_syntax:
         for idx, txt in enumerate(lines_work):
@@ -716,7 +729,7 @@ def apply_filetype_tuning_rules(
             # JSDoc mixed inline backtick `'ident\`` or `` `ident' `` -> `` `ident` ``,
             # JSDoc `*` continuation alignment (`/**` at col N -> `*`/`*/` at col N+1),
             # and missing space after `,` before `i.e.` / `e.g.` + `TLS/1.o` -> `TLS/1.0` in JSDoc prose!
-            if cur.lstrip().startswith(("*", "/**")):
+            if re.match(r"^\s*(?:/\*\*|\*(?:\s|/|$))", cur):
                 cur2 = re.sub(r"'([A-Za-z_][A-Za-z0-9_.-]*)`", r"`\1`", cur)
                 cur2 = re.sub(r"`([A-Za-z_][A-Za-z0-9_.-]*)'", r"`\1`", cur2)
                 # Union pipe `string I number` inside JSDoc `@param {string I number}`
@@ -742,8 +755,16 @@ def apply_filetype_tuning_rules(
                     cur = cur2
                 continue  # Don't apply code-statement delimiter rewrites inside JSDoc prose!
 
-            # `import ( ... } from` / `export type f ... } from` -> `{ ... }`
-            cur2 = re.sub(r"^(\s*(?:import|export)(?:\s+type)?\s+)[(ft](\s+[^)]*\}\s*from\b)", r"\1{\2", cur)
+            # Normalize `imPort` -> `import`, `+ ... +` -> `{ ... }` on import lines, and `'..(models/` -> `'../models/`
+            cur2 = cur
+            if re.match(r"^\s*im[Pp]ort\b", cur2):
+                cur2 = re.sub(r"^(\s*)im[Pp]ort\b", r"\1import", cur2)
+                cur2 = re.sub(r"^(\s*import(?:\s+type)?\s+)[+(ft](\s+[^}\n]+?)\s*[+})](\s+from\b)", r"\1{\2}\3", cur2)
+                cur2 = re.sub(r"(\bfrom\s+['\"](?:\.\./)*\.\.)\(([A-Za-z0-9_./-]+['\"])", r"\1/\2", cur2)
+            # `import ( ... } from` / `export type f ... } from` / `import type  Ident ] from` / `import { Ident  from` -> `{ ... }`
+            cur2 = re.sub(r"^(\s*(?:import|export)(?:\s+type)?\s+)[(ft](\s+[^)]*\}\s*from\b)", r"\1{\2", cur2)
+            cur2 = re.sub(r"^(\s*(?:import|export)(?:\s+type)?\s+)\s([A-Za-z_$][A-Za-z0-9_$,\s]*?)\s*\](?=\s+from\b)", r"\1{ \2 }", cur2)
+            cur2 = re.sub(r"^(\s*(?:import|export)(?:\s+type)?\s+\{[^}\n]+?)\s{2,}(from\s+['\"])", r"\1 } \2", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_IMPORT_EXPORT_BRACE")
                 cur = cur2
@@ -767,6 +788,71 @@ def apply_filetype_tuning_rules(
             # Arrow function `async (req, res} => (` -> `async (req, res) => {`
             cur2 = re.sub(r"\(([^()\{\}]+)\}\s*=>", r"(\1) =>", cur)
             cur2 = re.sub(r"=>\s*\(\s*$", "=> {", cur2) if not nxt.startswith("(") and (nxt.startswith(("const ", "let ", "var ", "return ", "if ", "try ", "await ", "res.", "throw ")) or re.match(r"^[A-Za-z_$][A-Za-z0-9_$.]*\(", nxt)) else cur2
+            # Missing `{` on `async()=>` / `async () =>` before an indented block body (`try {`, `const `, `return `, etc.)
+            if re.match(r"^(\s*)async\s*\(\s*\)\s*=>\s*$", cur2) and nxt.startswith(("try", "const ", "let ", "var ", "return ", "if ", "await ", "throw ")):
+                cur2 = re.sub(r"async\s*\(\s*\)\s*=>\s*$", "async () => {", cur2)
+            # Object-returning arrow `key: () =>(f` / `key:() =>(` followed by object property lines -> `key: () => ({`
+            if re.search(r"=>\s*\([ft]?\s*$", cur2) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*:", nxt):
+                cur2 = re.sub(r":\s*\(\s*\)\s*=>\s*\([ft]?\s*$", ": () => ({", cur2)
+            # Stray space in `jest. fn(` -> `jest.fn(`
+            cur2 = re.sub(r"\bjest\.\s+fn\b", "jest.fn", cur2)
+            # Collapsed double-paren arrow callback: `jest.fn(key) => ...)` or `jest.fn() => '...')` -> `jest.fn((key) => ...)` / `jest.fn(() => '...')`
+            if "=>" in cur2 and cur2.count(")") == cur2.count("(") + 1:
+                cur2 = re.sub(r"(\b(?:jest\.fn|mockImplementation|mockImplementationOnce|map|filter|forEach|find|some|every|reduce)\()([A-Za-z_$][A-Za-z0-9_$,\s:?=]*)\)\s*=>", r"\1(\2) =>", cur2)
+                cur2 = re.sub(r"(\b(?:jest\.fn|mockImplementation|mockImplementationOnce)\()\(\)\s*=>", r"\1() =>", cur2)
+                if "jest.fn() =>" in cur2:
+                    cur2 = cur2.replace("jest.fn() =>", "jest.fn(() =>")
+            # Collapsed `expect((x as any).prop)` read as `expect(x as any).prop)`
+            cur2 = re.sub(r"\bexpect\(([A-Za-z_$][A-Za-z0-9_$.]*\s+as\s+[^)\n]+)\)(\.[A-Za-z_$][A-Za-z0-9_$.]*)\)", r"expect((\1)\2)", cur2)
+            # Empty array `[]` whose `]` was read as `1` before `)` / `;` / `,` (`mockResolvedValue([1);` / `?? [1;`)
+            cur2 = re.sub(r"\[1(?=[);,])", "[]", cur2)
+            # Method call opening `([` read as `[[` (`.mockResolvedValue[[x]` -> `.mockResolvedValue([x]`)
+            cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*)\[\[", r"\1([", cur2)
+            # Closing `]` read as `l`/`I`/`1` after string inside `[...]` (`['testing'l)` -> `['testing'])`)
+            cur2 = re.sub(r"(\[[^\]\n]*['\"`])[Il1](?=[),;])", r"\1]", cur2)
+            # Trailing `l` after `]` before `)` / `,` / `;` (`headers[key]l)` -> `headers[key])`)
+            cur2 = re.sub(r"(\[[A-Za-z0-9_$'\"`]+\])[Il](?=[),;])", r"\1", cur2)
+            # Closing `}` read as `1` before `)` (`{ quiet: true 1);` -> `{ quiet: true });`, `    1) as ` -> `    }) as `)
+            cur2 = re.sub(r"(\{[^}\n]+)\s+1\)(?=[;,])", r"\1 })", cur2)
+            cur2 = re.sub(r"^(\s*)1\)(\s+as\b|[;,])", r"\1})\2", cur2)
+            # Dropped `}` before `);` in single-line call (`logger.info(..., { ip: req.ip,...logData );` -> `{ ip: req.ip, ...logData });`)
+            if cur2.count("{") == cur2.count("}") + 1 and re.search(r"\s\);\s*$", cur2):
+                cur2 = re.sub(r",\.\.\.", ", ...", cur2)
+                cur2 = re.sub(r"\s\);(\s*)$", r" });\1", cur2)
+            # Missing `)` inside `expect(() => fn(...).toThrow(` / `.toEqual(` / `.toBe(` (works even when `.toThrow(` spans multiple lines!)
+            if "expect(" in cur2:
+                m_exp = re.search(r"(\bexpect\([^\n]+?\))(\.(?:toThrow|toEqual|toBe|toMatch|toContain|toHaveBeenCalled|rejects|resolves)\b)", cur2)
+                if m_exp:
+                    pre_exp = cur2[: m_exp.start(2)]
+                    if pre_exp.count("(") == pre_exp.count(")") + 1:
+                        cur2 = cur2[: m_exp.start(2)] + ")" + cur2[m_exp.start(2) :]
+            # `.bind(this.` -> `.bind(this, ` and `return **;` -> `return '';`
+            cur2 = re.sub(r"\.bind\(this\.(?=[`'\"A-Za-z_$])", ".bind(this, ", cur2)
+            cur2 = re.sub(r"^(\s*return\s+)\*\*(;?)\s*$", r"\1''\2", cur2)
+            # ESM `.js` import extension misread as `.is` (`from '../models/LogData.is':` -> `from '../models/LogData.js';`)
+            cur2 = re.sub(r"(\bfrom\s+['\"][^'\"]+?\.)is(['\"])\s*[:;]?\s*$", r"\1js\2;", cur2)
+            # Object literal quoted header/string key with dropped/starred opening `'` (`X-TENANT-ID' : '123'` / `*X-SESSION-ID': '123'`)
+            cur2 = re.sub(r"^(\s*)\*?([A-Za-z][A-Za-z0-9_.-]+)'\s*:\s*", r"\1'\2': ", cur2)
+            # Mismatched opening `"` closed with `'` on any TS/JS call/argument/assignment line (`"EH_NAME')`, `"Product_tb',`, `"Product_tb'.`, `logger.warn("msg', {`)
+            if cur2.count('"') % 2 == 1 and "'" in cur2:
+                cur2 = re.sub(r'^(\s*)"([^"\'\n]+)\'(\s*[,.;)\]}])', r"\1'\2'\3", cur2)
+                cur2 = re.sub(r'([(\[,=:]\s*)"([^"\'\n]+)\'(\s*[,.;)\]}])', r"\1'\2'\3", cur2)
+                cur2 = re.sub(r'(\b(?:logger\.\w+|warn|info|error|debug|describe|test|it)\()"([^"\'\n]+)\'(\s*[,)])', r"\1'\2'\3", cur2)
+            # Empty single-quoted string `''` misread as `*"` / `*'` / `'"` / `**` after `=`, `(`, `[`, `,`, `:`
+            cur2 = re.sub(r"([=(\[,:]\s*)(?:\*['\"]|'\"|\"'|\*\*)(\s*[.,;)\]}])", r"\1''\2", cur2)
+            # Opening `'` of multi-line SQL string fragment misread as `:` or `*` (`: FROM dbo.X ' +` / `* ORDER BY X ';`)
+            cur2 = re.sub(r"^(\s*)[:*](\s+(?:SELECT|FROM|WHERE|AND|OR|INNER|LEFT|RIGHT|JOIN|ORDER|GROUP|HAVING|UNION|INSERT|UPDATE|DELETE|SET)\b[^'\n]*'\s*[+;])", r"\1'\2", cur2, flags=re.IGNORECASE)
+            # Leading union-type continuation pipe `|` misread as `I` / `l` / `—` (`    I 'Started'` / `    —'success'`)
+            if re.match(r"^\s+(?:[Il]\s+|[—–]\s*)(?:['\"`]|[A-Z][A-Za-z0-9_]*)", cur2) and idx > 0:
+                prev_u = next((lines_work[k].strip() for k in range(idx - 1, max(-1, idx - 6), -1) if lines_work[k].strip()), "")
+                if prev_u.startswith(("|", "export type ", "type ")) or prev_u.endswith(("=", "|")):
+                    cur2 = re.sub(r"^(\s+)(?:[Il]\s+|[—–]\s*)", r"\1| ", cur2, count=1)
+            # Numeric literal with trailing OCR `O`/`o` (`20O` -> `200`, `40O` -> `400`, `50O` -> `500`)
+            cur2 = re.sub(r"(?<=[:=,(\[\s])(\d+)[oO]\b", r"\g<1>0", cur2)
+            # Stray backtick paired with single quote on non-template string literal (e.g. ``jest.spyOn(logger, `warn');`` -> `'warn'`)
+            if "`" in cur2 and "${" not in cur2 and cur2.count("`") % 2 == 1:
+                cur2 = re.sub(r"`([^`'\n]+)'", r"'\1'", cur2)
+                cur2 = re.sub(r"'([^`'\n]+)`", r"'\1'", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_ARROW_DELIMS")
                 cur = cur2
@@ -944,9 +1030,13 @@ def apply_filetype_tuning_rules(
                 # (a) TypeScript property/field signature ending in `:` (optionally followed by `// comment`)
                 if re.match(r"^\s*(?:readonly\s+|public\s+|private\s+|protected\s+)?[A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*[^:\n{]+:(\s*(?://.*)?)$", cur2):
                     cur2 = re.sub(r":(\s*(?://.*)?)$", r";\1", cur2, count=1)
-                # (b) Assignment / import / export / closing `} from '...'` / return / call statement ending with `:` instead of `;`
-                elif cur2.rstrip().endswith(":") and re.match(r"^\s*(?:import\b|export\b|\}\s*from\s+['\"`]|const\s+|let\s+|var\s+|return\b|throw\b|await\s+|[A-Za-z_$][A-Za-z0-9_$.]*\()", cur2) and not re.search(r"\?\s*[^:]+:\s*$", cur2):
-                    cur2 = re.sub(r":(\s*)$", r";\1", cur2)
+                # (b) Assignment / class field / import / export / closing `} from '...'` / return / call statement ending with `:` instead of `;`
+                #     (including with trailing inline `// comment` like `private readonly x = moment.utc(): // note`)
+                elif re.search(r":(\s*(?://.*)?)$", cur2) and re.match(
+                    r"^\s*(?:(?:public|private|protected|readonly|static)\s+)*(?:import\b|export\b|\}\s*from\s+['\"`]|const\s+|let\s+|var\s+|return\b|throw\b|await\s+|[A-Za-z_$][A-Za-z0-9_$.]*\s*=|[A-Za-z_$][A-Za-z0-9_$.]*\()",
+                    cur2,
+                ) and not re.search(r"\?\s*[^:]+:\s*(?://.*)?$", cur2) and not re.match(r"^\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*$", cur2):
+                    cur2 = re.sub(r":(\s*(?://.*)?)$", r";\1", cur2, count=1)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_TRAILING_COLON_TO_SEMI")
                     cur = cur2
@@ -1021,9 +1111,12 @@ def apply_filetype_tuning_rules(
                     _set(idx, f"{enclosing_if_lead}}} else {{", "TS_ELSE_BRACES")
                     cur = lines_work[idx]
 
-            # Standalone `  }];` -> `  });`, `  }]` -> `  })` (closing `)` of `.then`/`.catch`/call misread as `]`), and `  ] {` -> `  ) {`
+            # Standalone `  }];` -> `  });`, `  })],` -> `  })),`, `  }]` -> `  })`, and `  ] {` -> `  ) {`
             if re.match(r"^(\s*)\}\];\s*$", cur):
                 _set(idx, re.sub(r"\}\];(\s*)$", r"});\1", cur), "TS_CLOSE_BRACE_BRACKET_TO_PAREN")
+                cur = lines_work[idx]
+            elif re.match(r"^(\s*)\}\)\],\s*$", cur):
+                _set(idx, re.sub(r"\}\)\],(\s*)$", r"})),\1", cur), "TS_CLOSE_BRACE_BRACKET_TO_PAREN")
                 cur = lines_work[idx]
             elif re.match(r"^(\s*)\}\]\s*$", cur) and nxt.startswith((".", ";", "catch", "then", "finally")):
                 _set(idx, re.sub(r"\}\](\s*)$", r"})\1", cur), "TS_CLOSE_CHAIN_BRACKET_TO_PAREN")
@@ -1034,10 +1127,15 @@ def apply_filetype_tuning_rules(
                     _set(idx, re.sub(r"\](\s*\{\s*)$", r")\1", cur), "TS_PARAM_CLOSE_BRACKET_TO_PAREN")
                     cur = lines_work[idx]
 
-            # Logical operators `Il=` -> `||=`, `==-` / `=-=` -> `===`, `I==` / `l==` / `!=-` -> `!==`
+            # Logical operators `Il=` -> `||=`, `Il`/`II`/`lI` -> `||`, `==-` / `=-=` -> `===`, `I==` / `l==` / `{==` / `!=-` -> `!==`
             cur2 = re.sub(r"\s+[Il]{2}=\s+", " ||= ", cur)
             cur2 = re.sub(r"\s+(?:==-|=-=)\s+", " === ", cur2)
-            cur2 = re.sub(r"\s+(?:[Il]==|!=-)\s+", " !== ", cur2)
+            cur2 = re.sub(r"\s+(?:[Il{]==|!=-)\s+", " !== ", cur2)
+            if not cur2.lstrip().startswith(("//", "*", "/*")):
+                # Trailing `||` at end of multiline condition (`x === undefined Il` / `a === b II`)
+                cur2 = re.sub(r"(?<=[\w)'\"\]])\s+(?:Il|II|lI)\s*$", " ||", cur2)
+                # Inline `||` between JS/TS boolean expressions (`a === 'x' Il b === 'y'`)
+                cur2 = re.sub(r"((?:===|!==|==|!=|>=|<=)\s*[^\s;,)]+)\s+(?:Il|II|lI)\s+(?=[!(\w'\"`])", r"\1 || ", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_OPERATOR_OCR")
                 cur = cur2
@@ -1052,11 +1150,12 @@ def apply_filetype_tuning_rules(
                 _set(idx, re.sub(r"\)\s*\(\s*$", ") {", cur), "TS_BLOCK_OPEN_BRACE")
                 cur = lines_work[idx]
 
-            # Union type `string I number` / `string | number I boolean` -> `string | number | boolean` (iterative!)
+            # Union type `string I number` / `TypeA I TypeB` / `Record<string, string>[] I undefined` -> `... | ...` (iterative!)
             cur2 = cur
+            _ts_type_atom = r"(?:string|number|boolean|null|undefined|unknown|any|never|void|[A-Z][A-Za-z0-9_]*(?:<[^>\n]+>)?(?:\[\])*)"
             for _ in range(4):
                 nxt_u = re.sub(
-                    r"\b(string|number|boolean|null|undefined|unknown|any|never|void)\s+[Il]\s+(string|number|boolean|null|undefined|unknown|any|never|void)\b",
+                    rf"(?<![A-Za-z0-9_])({_ts_type_atom})\s+[Il]\s+({_ts_type_atom})(?![A-Za-z0-9_])",
                     r"\1 | \2",
                     cur2,
                 )
@@ -1088,23 +1187,33 @@ def apply_filetype_tuning_rules(
             # Multiline block scalar `script: I` -> `script: |` and shell `1s -1 ` -> `ls -l `
             cur2 = re.sub(r"^(\s*(?:-\s+)?script:\s*)[Il]\s*$", r"\1|", cur2)
             cur2 = re.sub(r"^(\s*)1s\s+-1(\s+)", r"\1ls -l\2", cur2)
-            # Azure Pipelines `${{ expr }}` garbled as `${t expr J)` / `$tf expr 1}` / `${{ expr J}` / `$↑↑ expr 11` / `$tt variables[""..."] }}`
+            # Azure Pipelines `${{ expr }}` garbled as `${t expr J)`, `$tf expr 1}`, `S{{ expr }}`, `s{{ expr 1}`, `${f expr }`, `${{ expr }}}`
             cur2 = re.sub(
-                r"\$(?:\{\{|\{[tfI1l]|[tf]{2}|↑↑|\[\[)\s+([A-Za-z0-9_.\s\[\]'\"-]+?)\s+(?:[J\]}1l]{2}|[J\]}]\)|\};)",
+                r"(?:S?\$(?:\{\{|\{[tfI1l]|[tf]{2}|↑↑|\[\[)|[Ss]\{\{)\s*([A-Za-z0-9_.\s\[\]'\"-]+?)\s*(?:[J\]}13yl]{2}|[J\]}]\)|\};|\}\}\}|\}(?!\}))",
                 lambda m: "${{ " + m.group(1).strip() + " }}",
                 cur2,
             )
+            cur2 = re.sub(r"(\$\{\{\s*[^{}\n]+?\s*\}\})\}(?!\})", r"\1", cur2)
             cur2 = re.sub(r"\$\{\{\s*([A-Za-z0-9_.\[\]'\"-]+)\s*\};", r"${{ \1 }}", cur2)
             cur2 = re.sub(r"\$\{\{\s*([A-Za-z0-9_.]+)\s*\}(?!\})", r"${{ \1 }}", cur2)
             cur2 = re.sub(r'\[\s*""([^"\'\]]+)[\'"]"\s*\]', r"['\1']", cur2)
             if "http" in cur2:
-                cur2 = re.sub(r"\b(https?):\s+//", r"\1://", cur2)
-            # Missing space after YAML key colon before quote (`CCPAPPID:'...'` -> `CCPAPPID: '...'`)
-            cur2 = re.sub(r"^(\s*[A-Za-z_][A-Za-z0-9_-]*):(['\"])", r"\1: \2", cur2)
-            # Single-quoted scalar with `*` / `"` / `:` / `-` quote corruption
-            cur2 = re.sub(r"(:\s*)'([^'\n]+)[*\":]\s*$", r"\1'\2'", cur2)
+                cur2 = re.sub(r"\b(https?):\s*/\s*/", r"\1://", cur2)
+            # Normalize fullwidth ASCII punctuation/digits (`０`..`９`, `＃`, `：`, etc.) in YAML
+            if any(0xFF01 <= ord(ch) <= 0xFF5E for ch in cur2):
+                cur2 = "".join(chr(ord(ch) - 0xFEE0) if 0xFF01 <= ord(ch) <= 0xFF5E else ch for ch in cur2)
+            # Missing space after YAML key colon before quote, number, array/object, or boolean (`code:0`, `premium:[`, `CCPAPPID:'...'`)
+            cur2 = re.sub(r"^(\s*(?:-\s+)?[A-Za-z_][A-Za-z0-9_-]*):(?=(?:['\"\[\{]|-?\d|(?:true|false|null)\b))", r"\1: ", cur2)
+            # PowerShell `$web` inside single-quoted YAML `inlineScript: '... -d "`$web" ...'` where `` `$ `` became `'S`
+            cur2 = re.sub(r'(-d\s+")\'[Ss](web")', r'\1`$\2', cur2)
+            # Single-quoted scalar with `*` / `"` / `:` / `-` / `` ``` `` quote corruption or missing closing `'`
+            cur2 = re.sub(r"(:\s*)'([^'\n]+)[*\":`]\s*$", r"\1'\2'", cur2)
+            # Single-quoted `${{ ... }}` scalar whose closing `'` was dropped (`kubernetesCluster: '${{ variables.X }}` -> `...'`)
+            cur2 = re.sub(r"(:\s*)'(\$\{\{[^{}\n]+\}\})\s*$", r"\1'\2'", cur2)
             cur2 = re.sub(r'(:\s*)\*("[^"\n]+(?:\s+"[^"\n]+)*")[-*]\s*$', r"\1'\2'", cur2)
             cur2 = re.sub(r'(:\s*)\*("[^\n]+")\*(\s*)$', r"\1'\2'\3", cur2)
+            cur2 = re.sub(r'(:\s*)\*("[^\n]+)```(\s*)$', r"\1'\2\"'\3", cur2)
+            cur2 = re.sub(r'(:\s*)\*("[^\n]+")(\s*)$', r"\1'\2'\3", cur2)
             # Stray trailing `.` after YAML mapping key (`inputs:.` -> `inputs:`)
             cur2 = re.sub(r"^(\s*[A-Za-z_][A-Za-z0-9_-]*:)\.\s*$", r"\1", cur2)
             # Azure Pipelines `##vso[task.setvariable Variable=NAMEJ$(...)` -> closing `]` misread as `J` before `$(`
@@ -1144,7 +1253,10 @@ def apply_filetype_tuning_rules(
             if re.search(r"@[\?\(\[tf]?\s*$", cur) and nxt_ps and ("=" in nxt_ps) and (len(nxt_ps) - len(nxt_ps.lstrip(" "))) > (len(cur) - len(cur.lstrip(" "))):
                 cur = re.sub(r"@[\?\(\[tf]?(\s*)$", r"@{\1", cur)
             # PowerShell pipeline operator `|` misread as `I` / `l` before `Verb-Noun` cmdlet (`} I ConvertTo-Json`)
-            cur = re.sub(r"([}\])A-Za-z0-9_\"']\s+)[Il](\s+[A-Z][a-z]+-[A-Z][A-Za-z]+)", r"\1|\2", cur)
+            cur = re.sub(r"([}\])A-Za-z0-9_\"']\s+)[Il](\s+[A-Z][A-Za-z]+-[A-Z][A-Za-z]+)", r"\1|\2", cur)
+            # Trailing `.` -> `,` on PowerShell param declaration (`[string]$Description.` -> `[string]$Description,`)
+            if re.match(r"^\s*\[[A-Za-z0-9_.\[\]]+\]\$[A-Za-z_][A-Za-z0-9_]*\.\s*$", cur) and nxt_ps and not nxt_ps.lstrip().startswith(")"):
+                cur = re.sub(r"\.(\s*)$", r",\1", cur)
             # Doubled leading quote on hashtable key (`""$schema" =` -> `"$schema" =`)
             cur = re.sub(r'^(\s*)""(\$?[A-Za-z_][A-Za-z0-9_.-]*"\s*=)', r'\1"\2', cur)
             # Repair doubled initial W (`Wwrite-Host` -> `Write-Host`) and Azure Pipelines `##vso[task.` logging
@@ -1152,7 +1264,7 @@ def apply_filetype_tuning_rules(
             # PowerShell `Write-Host ===... $var ===...` missing surrounding quotes & `` `n `` escape
             if "Write-Host" in cur:
                 cur = re.sub(r'(\bWrite-Host\s+)(={5,}[^"\n]+={5,})\s*$', r'\1"\2"', cur)
-                cur = re.sub(r"(={5,})['\\](n\")", r"\1`\2", cur)
+                cur = re.sub(r"(={5,}\s*)(?:\\'|['\\])(n\")", r"\1`\2", cur)
             if "#vso[task." in cur:
                 cur = re.sub(r"""(['"])#vso\[task\.""", r"\1##vso[task.", cur)
                 cur = re.sub(r"(##vso\[[^\]]+?);\s*[JI](?=\$|[A-Za-z])", r"\1;]", cur)
@@ -1163,6 +1275,26 @@ def apply_filetype_tuning_rules(
                 cur = re.sub(rf"\b{re.escape(low_cmd)}\b", canon_cmd, cur, flags=re.IGNORECASE)
             if cur != txt:
                 _set(idx, cur, "PS1_VAR_AND_CMDLET")
+        # PowerShell `@(` array subexpression closed by OCR-corrupted `]` on its own line -> `)`
+        ps_stack: List[str] = []
+        for idx, txt in enumerate(lines_work):
+            s = txt.strip()
+            if not s or s.startswith("#"):
+                continue
+            if re.match(r"^\s*\]\s*$", txt) and ps_stack and ps_stack[-1] == "@(":
+                _set(idx, txt.replace("]", ")", 1), "PS1_ARRAY_CLOSE_PAREN")
+                ps_stack.pop()
+                continue
+            for m_tok in re.finditer(r"@\(|@\{|[(){}\[\]]", s):
+                tok = m_tok.group(0)
+                if tok in ("@(", "@{", "(", "{", "["):
+                    ps_stack.append(tok)
+                elif tok == ")" and ps_stack and ps_stack[-1] in ("@(", "("):
+                    ps_stack.pop()
+                elif tok == "}" and ps_stack and ps_stack[-1] in ("@{", "{"):
+                    ps_stack.pop()
+                elif tok == "]" and ps_stack and ps_stack[-1] == "[":
+                    ps_stack.pop()
 
     # 5B. SQL DDL/DML specialist repairs (single-quote `*` OCR glitches, trailing `:` -> `;`, `=` vs `-`)
     if cfg.repair_sql_keywords and ext in (".sql",):
@@ -1172,11 +1304,26 @@ def apply_filetype_tuning_rules(
                 continue
             # Repair single-quoted SQL string literal whose closing `'` was misread as `*` (e.g. `= 'RX-AUTHORIZATION*` -> `= 'RX-AUTHORIZATION'`)
             cur2 = re.sub(r"(=\s*'[^'\n]+)\*(\s*(?:[,;)]|\bAND\b|\bOR\b|$))", r"\1'\2", cur)
-            # Repair opening `'` misread as `*` (`= *CA,CT,DC'` -> `= 'CA,CT,DC'`) and `= ***` -> `= '*'`
+            # Repair opening `'` misread as `*` (`= *CA,CT,DC'` -> `= 'CA,CT,DC'`) and `= ***` / `, ***,` -> `'*'`
             cur2 = re.sub(r"(=\s*)\*([^'\n]+')(\s*(?:[,;)]|$))", r"\1'\2\3", cur2)
-            cur2 = re.sub(r"(=\s*)\*{3}(\s*(?:[,;)]|$))", r"\1'*'\2", cur2)
+            cur2 = re.sub(r"([=(,]\s*)\*{3}(\s*(?:[,;)]|$))", r"\1'*'\2", cur2)
+            # Repair bracketed SQL schema token whose closing `]` became `J` before `.` (`[TOKENJ.` -> `[TOKEN].`)
+            cur2 = re.sub(r"(\[[A-Za-z_][A-Za-z0-9_]+)J\.", r"\1].", cur2)
+            # Repair `SYSUTCDATETIME().` / `GETUTCDATE().` trailing period -> comma inside SET clause
+            cur2 = re.sub(r"(\b(?:SYSUTCDATETIME|GETUTCDATE|GETDATE)\(\s*\))\.(\s*)$", r"\1,\2", cur2, flags=re.IGNORECASE)
+            # Repair standalone 4-char OCR garbage (`}(([`) immediately before indented `INSERT INTO` following `UPDATE` -> `ELSE`
+            if re.match(r"^\s*[^A-Za-z0-9\s]{4}\s*$", cur2) and idx > 0 and idx + 1 < len(lines_work):
+                nxt_sql = lines_work[idx + 1].lstrip().upper()
+                if nxt_sql.startswith(("INSERT ", "UPDATE ", "DELETE ", "BEGIN", "EXEC ")):
+                    lead_sql = cur2[: len(cur2) - len(cur2.lstrip(" "))]
+                    cur2 = f"{lead_sql}ELSE"
             # Repair `AND Col - 'VAL'` / `WHERE Col - 'VAL'` (`=` misread as `-` before SQL string literal)
             cur2 = re.sub(r"\b(WHERE|AND|OR|SET)\s+([A-Za-z0-9_.\[\]]+)\s+-\s+('[^'\n]*')", r"\1 \2 = \3", cur2, flags=re.IGNORECASE)
+            # Repair `SET Col ='...'` missing space after `=` before SQL string literal
+            cur2 = re.sub(r"\b(SET\s+[A-Za-z0-9_.\[\]]+\s*)=(N?')", r"\1= \2", cur2, flags=re.IGNORECASE)
+            # Repair asymmetric slash spacing inside SQL prose (`manager/ pharmaceutical` -> `manager / pharmaceutical`)
+            if "'" in cur2 and "/ " in cur2:
+                cur2 = re.sub(r"([A-Za-z]{3,})/\s+([A-Za-z]{3,})", r"\1 / \2", cur2)
             # Repair `+NCHAR(` / `+CHAR(` missing space after `+` in SQL string concatenation
             cur2 = re.sub(r"\+(N?CHAR\s*\()", r"+ \1", cur2)
             # Repair trailing `:` -> `;` on SQL DECLARE / SET / EXEC / GO-less statements (`GETUTCDATE():` -> `GETUTCDATE();`)
@@ -1509,7 +1656,26 @@ def diagnose_file_mismatch_from_sandbox(
     if syntax_valid is False:
         causes.append(f"SYNTAX_INVALID({syntax_error[:80]})")
 
-    # Pinpoint suspect lines via: (a) syntax error line, (b) monospace char-width delta,
+    # Compute file-level median monospace width bias (`est - got`, typically ~+0.45 chars due to
+    # glyph overhang padding) so +1 hallucinated chars (e.g. `do01` vs `d01`, `Studion` vs `Studio`)
+    # stand out as clear ~1.0-char outliers relative to the file's own exact pitch!
+    _raw_est_resids: List[float] = []
+    for _ln_r, _txt_r in body_pairs:
+        _st_r = _txt_r.strip()
+        if not _st_r:
+            continue
+        _ld_r = line_diag_map.get(_ln_r) or {}
+        _ev_r = _ld_r.get("est_monospace_chars")
+        _yb_r = int(_ld_r.get("y_bottom") or 0)
+        _yt_r = int(_ld_r.get("y_top") or 0)
+        if _ev_r is not None and (_yb_r - _yt_r) <= 44 and abs(float(_ev_r) - len(_st_r)) <= 2.5:
+            _raw_est_resids.append(float(_ev_r) - float(len(_st_r)))
+    _median_est_bias = 0.0
+    if len(_raw_est_resids) >= 5:
+        _raw_est_resids.sort()
+        _median_est_bias = max(-0.75, min(0.75, _raw_est_resids[len(_raw_est_resids) // 2]))
+
+    # Pinpoint suspect lines via: (a) syntax error line, (b) median-calibrated monospace char-width delta,
     # (c) low OCR confidence, (d) known OCR corruption signatures.
     for rel_idx, (ln, txt) in enumerate(body_pairs, start=1):
         reasons: List[str] = []
@@ -1519,9 +1685,10 @@ def diagnose_file_mismatch_from_sandbox(
         if syntax_error_line is not None and rel_idx == syntax_error_line:
             reasons.append(f"syntax_error_line({syntax_error[:60]})")
         if est_chars is not None and txt.strip():
-            delta_c = abs(float(est_chars) - len(txt.strip()))
-            if delta_c >= 0.75:
-                reasons.append(f"monospace_width_delta(est={est_chars:.1f},got={len(txt.strip())})")
+            raw_dc = float(est_chars) - float(len(txt.strip()))
+            cal_dc = abs(raw_dc - _median_est_bias)
+            if abs(raw_dc) >= 0.75 or cal_dc >= 0.68:
+                reasons.append(f"monospace_width_delta(est={est_chars:.1f},got={len(txt.strip())},cal={cal_dc:.2f})")
         if conf < 0.92 and txt.strip():
             reasons.append(f"low_ocr_conf({conf:.2f})")
         if re.search(r"[↑←→°]", txt) or (ext == ".json" and re.search(r':\s*[oOf]\b', txt)):

@@ -565,9 +565,24 @@ def find_wrapped_page_row_overlap(
         sims = [_row_similarity_fast(p_tail[i], n_head[i]) for i in range(k)]
         avg_sim = sum(sims) / float(k)
         min_sim = min(sims)
-        # Strict thresholds so repetitive JSON keys/numbers never collapse distinct rows
+        # Strict thresholds so repetitive JSON keys/numbers never collapse distinct rows,
+        # while allowing bottom-edge clipped/cloud-occluded long rows (>=40 non-space chars)
+        # whose right half (unaffected by left/bottom edge artifacts) matches >= 0.90!
         if k == 1:
-            if avg_sim < 0.86 or len(re.sub(r"\s+", "", p_tail[0])) < 10:
+            p0_ns = re.sub(r"\s+", "", p_tail[0])
+            n0_ns = re.sub(r"\s+", "", n_head[0])
+            if len(p0_ns) < 10:
+                continue
+            k1_ok = avg_sim >= 0.86
+            if not k1_ok and len(p0_ns) >= 40 and len(n0_ns) >= 40:
+                ci_sim = float(SequenceMatcher(None, p0_ns.lower(), n0_ns.lower(), autojunk=False).ratio())
+                rh_p = p0_ns[len(p0_ns) // 2 :].lower()
+                rh_n = n0_ns[len(n0_ns) // 2 :].lower()
+                rh_sim = float(SequenceMatcher(None, rh_p, rh_n, autojunk=False).ratio()) if (rh_p and rh_n) else 0.0
+                if (avg_sim >= 0.78 and ci_sim >= 0.86) or (ci_sim >= 0.84 and rh_sim >= 0.90):
+                    k1_ok = True
+                    avg_sim = max(avg_sim, ci_sim)
+            if not k1_ok:
                 continue
         else:
             if avg_sim < 0.84 or min_sim < 0.78:

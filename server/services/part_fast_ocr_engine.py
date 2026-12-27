@@ -755,6 +755,71 @@ def _classify_delimiter_glyph_cc(
     return ""
 
 
+def _decode_short_symbol_cluster(seg_diff: Optional[np.ndarray], char_pitch_x: float = 11.51) -> str:
+    """
+    Fallback geometric decoder invoked ONLY when all RapidOCR recognition passes return empty `""`
+    on a compact 2-3 character symbol cluster (e.g. PowerShell `@{`, `@(`, TS `})`, `);`, `],`, `};`).
+    Splits the foreground mask into character-width cells along vertical ink valleys / pitch grid
+    and decodes `@` + bracket/brace/paren/semicolon/comma glyphs.
+    """
+    if seg_diff is None or seg_diff.size == 0 or char_pitch_x <= 1.0:
+        return ""
+    fg = seg_diff > 22
+    ink_px = int(np.count_nonzero(fg))
+    if ink_px < 25:
+        return ""
+    xs = np.where(fg.any(axis=0))[0]
+    if len(xs) == 0:
+        return ""
+    x0, x1 = int(xs.min()), int(xs.max())
+    w = x1 - x0 + 1
+    scale = char_pitch_x / 11.51
+    if w < int(round(1.25 * char_pitch_x)) or w > int(round(3.6 * char_pitch_x)):
+        return ""
+    sub = fg[:, x0 : x1 + 1]
+    n_cells = max(2, min(3, int(round(w / max(6.0, char_pitch_x)))))
+    # Locate vertical split boundaries (prefer zero-ink columns near cell boundaries)
+    col_sums = sub.sum(axis=0)
+    cuts = [0]
+    for k in range(1, n_cells):
+        ideal = int(round(k * (w / float(n_cells))))
+        lo_c = max(cuts[-1] + 4, ideal - 3)
+        hi_c = min(w - 4, ideal + 3)
+        if hi_c >= lo_c:
+            best_c = int(lo_c + np.argmin(col_sums[lo_c : hi_c + 1]))
+        else:
+            best_c = ideal
+        cuts.append(best_c)
+    cuts.append(w)
+
+    decoded: List[str] = []
+    for k in range(len(cuts) - 1):
+        c1, c2 = cuts[k], cuts[k + 1]
+        if c2 <= c1 + 2:
+            return ""
+        cell = sub[:, c1:c2]
+        c_ink = int(np.count_nonzero(cell))
+        if c_ink < 6:
+            return ""
+        # 1. Try existing single-punctuation geometric decoder first (`{`, `}`, `(`, `)`, `[`, `]`, `;`, `,`, etc.)
+        g = decode_extended_code_glyphs(cell, char_pitch_x=char_pitch_x)
+        if g and len(g) == 1:
+            decoded.append(g)
+            continue
+        # 2. Detect `@` glyph: dense, tall, wide closed spiral (single large component + internal hole)
+        ys_c = np.where(cell.any(axis=1))[0]
+        xs_c = np.where(cell.any(axis=0))[0]
+        if len(ys_c) >= max(11, int(round(12.0 * scale))) and len(xs_c) >= max(8, int(round(8.5 * scale))):
+            ch_h = int(ys_c.max()) - int(ys_c.min()) + 1
+            ch_w = int(xs_c.max()) - int(xs_c.min()) + 1
+            fill = c_ink / float(max(1, ch_h * ch_w))
+            if fill >= 0.36 and ch_w >= max(8, int(round(8.5 * scale))) and ch_h >= max(12, int(round(12.5 * scale))):
+                decoded.append("@")
+                continue
+        return ""
+    return "".join(decoded) if len(decoded) == n_cells else ""
+
+
 def _recover_collapsed_inline_banner_runs(
     text: str,
     seg_diff: np.ndarray,
@@ -1937,12 +2002,18 @@ def scan_part_frame_fast(
     for so in seg_meta:
         s_diff = so.get("seg_diff")
         t_cur = str(so.get("text") or "")
+        if not t_cur and s_diff is not None:
+            sc_fallback = _decode_short_symbol_cluster(s_diff, char_pitch_x=char_pitch_x)
+            if sc_fallback:
+                t_cur = sc_fallback
+                so["text"] = t_cur
+                so["confidence"] = 0.96
         rm_i_s = int(so.get("rm_idx", -1))
         t_cfg = rm_tuning_cfg.get(rm_i_s)
         if t_cur:
             t_cur = t_cur.translate(_CODE_SMART_TO_ASCII)
             if "http" in t_cur:
-                t_cur = re.sub(r"\b(https?):\s+//", r"\1://", t_cur)
+                t_cur = re.sub(r"\b(https?):\s*/\s*/", r"\1://", t_cur)
         if t_cur and s_diff is not None:
             if t_cfg is None or t_cfg.verify_underscores:
                 t_cur = _restore_monospace_underscores(t_cur, s_diff, char_pitch_x=char_pitch_x)
@@ -1968,6 +2039,26 @@ def scan_part_frame_fast(
             ):
                 t_cur = t_cur[:-1] + ","
             est_m_chars = _estimate_monospace_char_count(s_diff, t_cur, char_pitch_x=char_pitch_x)
+            # Recover pure repeated symbol banners (`####...####`, `****...****`, `====...====`, `----...----`),
+            # including PP-OCRv4 CJK star hallucinations (`*★☆大夫天太`) for long `****...****` comment dividers!
+            _is_cjk_star_banner = bool(
+                len(t_cur) >= 6
+                and set(t_cur) <= set("*★☆大夫天太 ")
+                and sum(1 for c in t_cur if c in "*★☆大夫天太") >= max(5, int(0.8 * len(t_cur)))
+                and any(c in "★☆大夫天太" for c in t_cur)
+            )
+            if _is_cjk_star_banner and est_m_chars is not None and est_m_chars >= 6.0:
+                t_cur = "*" * int(round(est_m_chars))
+                est_m_chars = float(len(t_cur))
+            elif (
+                est_m_chars is not None
+                and len(t_cur) >= 5
+                and len(set(t_cur)) == 1
+                and t_cur[0] in "#*-=_"
+                and abs(est_m_chars - len(t_cur)) >= 1.5
+            ):
+                t_cur = t_cur[0] * max(len(t_cur), int(round(est_m_chars)))
+                est_m_chars = float(len(t_cur))
             # Recover inline repeated horizontal banners (`===...===` / `---...---`) collapsed by CTC inside quotes/strings!
             if est_m_chars is not None and (est_m_chars - len(t_cur)) >= 5.0 and so.get("seg_bgr") is not None:
                 t_ban = _recover_collapsed_inline_banner_runs(
@@ -2129,7 +2220,7 @@ def scan_part_frame_fast(
             "y_top": int(rm["y_top"]),
             "y_bottom": int(rm["y_bottom"]),
             "last_visual_right_x": int(rm.get("code_right_x") or 0),
-            "in_offline_pill_zone": bool(int(rm["y_bottom"]) >= h - int(round(138 * scale_y))),
+            "in_offline_pill_zone": bool(int(rm["y_bottom"]) >= h - int(round(164 * scale_y))),
             "est_monospace_chars": row_est_chars,
             "file_type": str((mf_row or {}).get("file_type") or ""),
             "tuning_profile": str(t_cfg_row.profile_id if t_cfg_row is not None else ""),

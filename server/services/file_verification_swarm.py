@@ -434,7 +434,7 @@ def _run_file_ocr_agent_sync(
                         ln_i = int(item.get("line_number") or 0)
                         txt_i = str(item.get("text") or "")
                         yb_i = int(item.get("y_bottom") or 0)
-                        is_occ = bool(item.get("in_offline_pill_zone") or (yb_i > 0 and yb_i >= img_h_eff - 138))
+                        is_occ = bool(item.get("in_offline_pill_zone") or (yb_i > 0 and yb_i >= img_h_eff - 164))
                         is_wrap_cont_i = bool(item.get("is_wrapped_continuation"))
                         is_wrap_i = bool(item.get("is_wrapped"))
                         vrows_i = item.get("visual_row_texts") if isinstance(item.get("visual_row_texts"), list) else None

@@ -1886,7 +1886,7 @@ async def run_decoupled_part_capture_group(
             or g_eval["needs_wrap_check"]
             or g_eval["frontier_regressed"]
             or char_track_mode
-            or bottom_wrapped_extra >= 3
+            or bottom_wrapped_extra >= 1
         ):
             state.dag_state["current_active_node"] = "part_wrap_align"
             _set_node_state("part_wrap_align", {"status": "active", "is_active": True})
@@ -1959,11 +1959,11 @@ async def run_decoupled_part_capture_group(
                 w_rows_seen = len(loc_w.get("visual_rows") or [])
                 w_found = bool(loc_w.get("found"))
                 w_k = int(loc_w.get("target_top_row_idx") or 0) if loc_w.get("target_top_row_idx") is not None else -1
-                # Pre-save wrap undershoot trim: if `bottom_text + 1` sits at row 2..8 below the top,
-                # gently trim Down to bring it to visual row 0..1 (strictly rolling back if it overshoots < 0!)
-                if w_found and 2 <= w_k <= 8:
+                # Pre-save wrap undershoot trim: if `bottom_text + 1` sits >= 4 rows below top,
+                # gently trim Down while keeping at least 2 solid overlap rows (strictly rolling back if overshot!)
+                if w_found and 4 <= w_k <= 10:
                     prev_good_wrap = (snap, cur_img, content_hash, vp_hash, caret_pos)
-                    trim_w = min(6, w_k)
+                    trim_w = min(5, w_k - 2)
                     await _dispatch_arrows(trim_w)
                     tw_snap, tw_img, tw_moved = await _wait_for_viewport_settle(cur_img)
                     if not lockout_protected and tw_snap and tw_img is not None and tw_moved:
@@ -1977,7 +1977,7 @@ async def run_decoupled_part_capture_group(
                         )
                         tw_found = bool(tw_loc.get("found"))
                         tw_k = int(tw_loc.get("target_top_row_idx") or 0) if tw_loc.get("target_top_row_idx") is not None else -1
-                        if tw_found and 0 <= tw_k < w_k:
+                        if tw_found and 1 <= tw_k < w_k:
                             snap, cur_img = tw_snap, tw_img
                             content_hash = hashlib.sha256(snap).hexdigest()
                             vp_hash = compute_editor_viewport_hash(cur_img)
@@ -1987,7 +1987,7 @@ async def run_decoupled_part_capture_group(
                                 f"[G3 Wrap Top Align] Trimmed +{trim_w} rows -> bottom_text+1 now at visual row {w_k}"
                             )
                         else:
-                            # Trim overshot past row 0 -> immediately step back Up to preserve zero-skip continuity!
+                            # Trim overshot past row 1 -> immediately step back Up to preserve zero-skip continuity!
                             await _dispatch_arrows(-trim_w)
                             await _wait_for_viewport_settle(tw_img)
                             snap, cur_img, content_hash, vp_hash, caret_pos = prev_good_wrap
@@ -2111,8 +2111,94 @@ async def run_decoupled_part_capture_group(
                             "telemetry_insight": bt_w.get("message"),
                             "finished_at": datetime.now().strftime("%H:%M:%S"),
                         })
-                elif w_found and w_k >= 5 and wrap_pd_overlap_up > 1:
-                    wrap_pd_overlap_up = max(1, wrap_pd_overlap_up - 1)
+                elif w_found and w_k >= 6 and wrap_pd_overlap_up > 3:
+                    wrap_pd_overlap_up = max(3, wrap_pd_overlap_up - 1)
+            elif (
+                prev_ct_line > 0
+                and not is_wrap_cont
+                and not is_mock
+                and cur_top > prev_ct_line
+                and (prev_wrap_bottom_anchor or prev_wrap_anchor_window)
+            ):
+                # ── STEP 4C: WRAP-EXIT ZERO-SKIP VERIFICATION ──
+                # When PageDown exits a long wrapped line (e.g. L64) onto the next guttered line (L65),
+                # verify the previous wrap page's bottom text anchor is STILL visible at the top of this
+                # frame! If it scrolled off the top, backtrack Up so zero tail characters of L64 are lost!
+                loc_exit = await asyncio.to_thread(
+                    locate_character_anchor_row,
+                    cur_img,
+                    prev_wrap_bottom_anchor,
+                    prev_wrap_target_top_anchor,
+                    prev_wrap_anchor_window,
+                    dpi_factor=dpi_factor,
+                )
+                exit_found = bool(loc_exit.get("found"))
+                exit_k = int(loc_exit.get("target_top_row_idx") or 0) if loc_exit.get("target_top_row_idx") is not None else -1
+                exit_has_ref = bool(prev_wrap_target_top_anchor or any(s for s in prev_wrap_anchor_window if s))
+                if exit_has_ref and (not exit_found or exit_k < 0):
+                    page_backtracked_this_iter = True
+                    reposition_count += 1
+                    backtrack_events_count += 1
+                    actions_log.append(
+                        f"[G3 Wrap-Exit Zero-Skip] Tail of wrapped L{prev_ct_line} overshot when exiting onto L{cur_top} — backtracking Up..."
+                    )
+                    bt_exit = await execute_wrap_anchor_backtrack(
+                        parent_line=prev_ct_line,
+                        pd_from_parent=wrap_pd_from_parent,
+                        cur_snap=snap,
+                        cur_img=cur_img,
+                        prev_bottom_anchor=prev_wrap_bottom_anchor,
+                        prev_target_top_anchor=prev_wrap_target_top_anchor,
+                        prev_anchor_window=prev_wrap_anchor_window,
+                        initial_loc=loc_exit,
+                        visible_visual_rows=visible_visual_rows,
+                        caret_pos=caret_pos,
+                        wrap_pd_overlap_up=max(4, wrap_pd_overlap_up),
+                        dpi_factor=dpi_factor,
+                        max_wrap_attempts=bt_max_wrap_attempts,
+                        dispatch_arrows_fn=_dispatch_arrows,
+                        wait_settle_fn=_wait_for_viewport_settle,
+                        locate_anchor_fn=locate_character_anchor_row,
+                        replay_wrap_fn=None,
+                        actions_log=actions_log,
+                    )
+                    backtrack_up_arrows_total += int(bt_exit.get("up_arrows_total") or 0)
+                    if bt_exit.get("recovered"):
+                        snap, cur_img = bt_exit["snap"], bt_exit["img"]
+                        content_hash = hashlib.sha256(snap).hexdigest()
+                        vp_hash = compute_editor_viewport_hash(cur_img)
+                        caret_pos = str(bt_exit.get("caret_pos") or caret_pos)
+                        wrap_pd_overlap_up = min(7, max(4, wrap_pd_overlap_up + 1))
+                        # Re-probe recovered frame: may now be a 0-gutter wrap tail frame OR a guttered frame starting with L64's tail!
+                        temp_probe_path.write_bytes(snap)
+                        cur_probe = await asyncio.to_thread(
+                            probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", "g3_wrap_exit_recovered", 0
+                        )
+                        cur_top = int(cur_probe.get("top_line") or 0)
+                        cur_bot = int(cur_probe.get("bottom_line") or 0)
+                        cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_bot)
+                        if cur_top <= 0 or cur_probe.get("is_zero_gutter_dark_editor"):
+                            is_wrap_cont = True
+                            char_track_mode = True
+                            char_track_line = prev_ct_line
+                            wrap_res = await asyncio.to_thread(
+                                analyze_word_wrap_frame,
+                                cur_img,
+                                gutter_top=0,
+                                gutter_bottom=0,
+                                prev_char_track_mode=True,
+                                prev_tracked_line=prev_ct_line,
+                                frontier_line=frontier_line,
+                                target_total_lines=target_total_lines,
+                                dpi_factor=dpi_factor,
+                                max_dark_mode_luminance=max_dark_lum,
+                                min_wrapped_content_rows=min_wrap_rows,
+                                wrap_visual_row_stride=wrap_stride,
+                                bottom_wrapped_extra_rows=0,
+                                prev_img_bgr=last_recorded_img,
+                                require_visual_forward_progress=False,
+                                frontier_regressed=False,
+                            )
 
             if is_wrap_cont and char_track_line > 0:
                 cur_top = char_track_line
@@ -2324,7 +2410,7 @@ async def run_decoupled_part_capture_group(
                 if str(r).strip()
             ]
             ov_info = (
-                find_wrapped_page_row_overlap(prev_wrap_visual_rows, cur_wrap_rows, max_overlap=10)
+                find_wrapped_page_row_overlap(prev_wrap_visual_rows, cur_wrap_rows, max_overlap=24)
                 if (prev_wrap_visual_rows and cur_wrap_rows)
                 else {"overlap_rows": 0}
             )
