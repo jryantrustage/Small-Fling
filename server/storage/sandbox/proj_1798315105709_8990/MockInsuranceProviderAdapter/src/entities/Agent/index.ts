@@ -1,1 +1,2 @@
-export type { LicenseInfo, LicenseInfoResponse, LicensestatesResponse } from './types.ts';
+export type { LicenseInfo, LicenseInfoResponse, LicenseStatesResponse } from './types.ts';
+    

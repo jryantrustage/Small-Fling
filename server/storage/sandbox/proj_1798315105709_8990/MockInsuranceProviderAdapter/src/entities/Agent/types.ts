@@ -1,27 +1,28 @@
 import type { ResultInfo } from "../common/index.ts";
 
-
-/ TYPES//
-
+// ========================================================================= //
+//                                   TYPES                                   //
+// ========================================================================= //
 
 export type LicenseInfo = {
     recordId: string;
-    licensestatus: string;
+    licenseStatus: string;
     agentId: string;
     agentName: string;
-    licensestate: string;
+    licenseState: string;
     limitedLicenseAmount: string;
-licenseNumber: string;
+    licenseNumber: string;
+};
 
-
-export type LicenseInfoResponse =
+export type LicenseInfoResponse = {
     resultInfo: ResultInfo;
     payload: LicenseInfo[];
+}
 
-
-export type LicensestatesResponse =
+export type LicenseStatesResponse = {
     result: ResultInfo;
-payload: {
+    payload: {
         agentId: string;
-        licensedstates: string[];
+licensedstates: string[];
     };
+};

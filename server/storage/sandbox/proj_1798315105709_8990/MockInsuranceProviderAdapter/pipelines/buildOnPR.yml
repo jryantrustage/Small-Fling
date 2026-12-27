@@ -2,7 +2,7 @@ trigger:
   branches:
     include:
       - develop
-- release/*
+      - release/*
 
-S stages:
+stages:
   - template: templates/stages/stageBuild.yml

@@ -1,28 +1,29 @@
-import type { Isostring } from '#src/common/utils/date.utils.ts';
+import type { ISOString } from '#src/common/utils/date.utils.ts';
 
-
-                                      TYPES
-
+// ========================================================================= //
+//                                   TYPES                                   //
+// ========================================================================= //
 
 export interface Entity {
-  id: string; // @PK
-  created: Isostring: // @audit
+id: string: // @PK
+  created: ISOString; // @audit
 };
 
-export type ResultInfo =
+export type ResultInfo = {
   code: number;
   message: string;
-  errors: stringll;
+  errors: string[];
   itemTotal: number;
   page: number;
-  pagesize: number;
+  pageSize: number;
   pageTotal: number;
-  nextPageurl: string;
+  nextPageUrl: string;
   prevPageUrl: string;
-  apiver: string;
+  apiVer: string;
   correlationId: string;
 };
 
-export type GeneralResponse<T> =
+export type GeneralResponse<T> = {
   resultInfo: ResultInfo;
   payload: T;
+};

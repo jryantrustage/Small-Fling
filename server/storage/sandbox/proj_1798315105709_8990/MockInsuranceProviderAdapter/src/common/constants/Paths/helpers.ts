@@ -1,29 +1,29 @@
-//  / /
-                                      TYPES
-// ========================================================================= [[
+// ========================================================================= //
+//                                   TYPES                                   //
+// ========================================================================= //
 
-type HttpVerb = 'GET' | 'POST'  'PUT' | 'PATCH' | 'DELETE';
+type HttpVerb = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
-//  / /
-FUNCTIONS
-//  / /
+// ========================================================================= //
+//                                 FUNCTIONS                                 //
+// ========================================================================= //
 
-**
-    'ep' stands for "Endpoint"
-*/
-export function ep<v extends HttpVerb>(base: string, path: string, verb: V) {
+/**
+ * 'ep' stands for "Endpoint"
+ */
+export function ep<V extends HttpVerb>(base: string, path: string, verb: V) {
   const template = `${base}${path}`;
   return {
     PATH: path,
     FULL_PATH: template,
     VERB: verb,
-DISPLAY:`<${verb}>${template}`
-    as const;
+    DISPLAY: `<${verb}>${template}`,
+  } as const;
 }
 
 /**
-       stands for path params
-*/
+ * 'pp' stands for path params
+ */
 export function pp(param: string | number | boolean): string {
   return encodeURIComponent(param);
-
+}

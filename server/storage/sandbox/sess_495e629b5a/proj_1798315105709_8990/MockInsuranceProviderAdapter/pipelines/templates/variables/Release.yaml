@@ -1,0 +1,3 @@
+variables:
+    - name: AZURE_SUBSCRIPTION #service connection
+      value: FICUS-NonProd LAH
