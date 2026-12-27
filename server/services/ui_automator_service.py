@@ -1509,24 +1509,35 @@ async def exit_markdown_to_folder_list(
         await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id, focus_coords=[back_x, back_y])
     except Exception:
         pass
-    # Tap the Back Arrow ('<-') to exit markdown editor back to folder list
-    await run_adb_shell(f"input {disp_pfx}tap {back_x} {back_y}", ser, timeout=2.5)
-    actions.append(f"Tapped Back Arrow ('<-') at ({back_x}, {back_y}) on display #{disp_id} to exit markdown view")
-    await asyncio.sleep(1.35)
-
-    snap_after, img_after = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
+    # Up to 3 verified exit attempts (handles Teams PIN auth reloading the markdown file at Line 1,
+    # brief 'Your file is almost here' transitions, and Android desktop display Back-Arrow focus)
     folder_scan: Dict[str, Any] = {"is_folder_view": False, "files": []}
-    if img_after is not None:
-        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_after)
-
-    if not folder_scan.get("is_folder_view"):
-        # Retry with mouse tap on Back Arrow
-        await run_adb_shell(f"input {disp_pfx}mouse tap {back_x} {back_y}", ser, timeout=2.5)
-        actions.append(f"Retried mouse tap on Back Arrow ('<-') at ({back_x}, {back_y})")
-        await asyncio.sleep(1.35)
-        _, img_retry = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
-        if img_retry is not None:
-            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_retry)
+    snap_after = None
+    for exit_att in range(1, 4):
+        if exit_att == 1:
+            await run_adb_shell(f"input {disp_pfx}tap {back_x} {back_y}", ser, timeout=2.5)
+            actions.append(f"Tapped Back Arrow ('<-') at ({back_x}, {back_y}) on display #{disp_id} to exit markdown view (attempt 1)")
+        elif exit_att == 2:
+            await run_adb_shell(f"input {disp_pfx}mouse tap {back_x} {back_y}", ser, timeout=2.5)
+            actions.append(f"Retried mouse tap on Back Arrow ('<-') at ({back_x}, {back_y}) (attempt 2)")
+        else:
+            await run_adb_shell(f"input {disp_pfx}keyevent KEYCODE_BACK", ser, timeout=2.5)
+            actions.append(f"Dispatched KEYCODE_BACK on display #{disp_id} to exit markdown editor (attempt 3)")
+        await asyncio.sleep(1.55)
+        snap_after, img_after = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
+        if img_after is not None:
+            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_after)
+            if folder_scan.get("is_folder_view"):
+                break
+            # Re-locate Back Arrow on refreshed frame (in case post-auth reload changed window framing!)
+            try:
+                align_re = await asyncio.to_thread(detect_teams_markdown_alignment, img_after)
+                bc_re = align_re.get("back_button_coords")
+                if bc_re and len(bc_re) == 2:
+                    back_x = int(round(bc_re[0] * coord_sx))
+                    back_y = int(round(bc_re[1] * coord_sy))
+            except Exception:
+                pass
 
     # Save folder manifest screenshot for diagnostics & bundle tracking
     if folder_scan.get("is_folder_view") and (snap_after or snap):
@@ -5260,7 +5271,7 @@ async def select_and_open_next_markdown_part(
     # when the folder list may have scrolled — tapping stale (x,y) opens the wrong part file!)
     candidates = [f for f in files if _matches_target_file(f, files)]
 
-    if not candidates and ser and "mock" not in str(ser).lower():
+    if not candidates and folder_scan.get("is_folder_view") and ser and "mock" not in str(ser).lower():
         # Actively scroll folder list DOWN (up to 4 swipes), then UP (up to 6 swipes) until target part is visible LIVE
         def _accumulate_scroll_scan(scroll_scan: Dict[str, Any]) -> None:
             nonlocal available_parts, total_parts
