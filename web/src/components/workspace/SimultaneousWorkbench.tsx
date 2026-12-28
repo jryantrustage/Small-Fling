@@ -4,7 +4,7 @@ import type { WorkbenchPaneId, WorkspaceLayoutController } from '../../hooks/use
 
 export interface WorkbenchTileSpec {
   id: WorkbenchPaneId;
-  row: 'top' | 'bottom';
+  row: 'top' | 'bottom' | 'right';
   title: string;
   accent: string;
   icon: React.ReactNode;
@@ -17,6 +17,7 @@ export interface SimultaneousWorkbenchProps {
   layout: WorkspaceLayoutController;
   explorerContent: React.ReactNode;
   tiles: WorkbenchTileSpec[];
+  leftSlideoutDrawer?: React.ReactNode;
 }
 
 interface TileFrameProps {
@@ -96,7 +97,9 @@ export const SimultaneousWorkbench: React.FC<SimultaneousWorkbenchProps> = ({
   layout,
   explorerContent,
   tiles,
+  leftSlideoutDrawer,
 }) => {
+  const workbenchRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const topRowRef = useRef<HTMLDivElement | null>(null);
   const bottomRowRef = useRef<HTMLDivElement | null>(null);
@@ -119,23 +122,31 @@ export const SimultaneousWorkbench: React.FC<SimultaneousWorkbenchProps> = ({
     setTopPrimaryColPct,
     bottomPrimaryColPct,
     setBottomPrimaryColPct,
+    rightSidebarWidthPct,
+    setRightSidebarWidthPct,
     isDraggingRowSplit,
     isDraggingTopColSplit,
     isDraggingBottomColSplit,
+    isDraggingRightSidebar,
     handleRowResizer,
     handleTopColResizer,
     handleBottomColResizer,
+    handleRightSidebarResizer,
   } = layout;
 
   const isExplorerVisible = visiblePanes.explorer;
 
   const activeTopTiles = tiles.filter((t) => t.row === 'top' && visiblePanes[t.id]);
   const activeBottomTiles = tiles.filter((t) => t.row === 'bottom' && visiblePanes[t.id]);
-  const totalOpenTiles = activeTopTiles.length + activeBottomTiles.length;
+  const activeRightTiles = tiles.filter((t) => t.row === 'right' && visiblePanes[t.id]);
+  const totalGridTiles = activeTopTiles.length + activeBottomTiles.length;
+  const totalOpenTiles = totalGridTiles + activeRightTiles.length;
 
   const soloTile = soloPaneId ? tiles.find((t) => t.id === soloPaneId && visiblePanes[t.id]) || null : null;
+  const isRightSolo = Boolean(soloTile && soloTile.row === 'right');
   const hasVisibleTop = activeTopTiles.length > 0 && (!soloTile || soloTile.row === 'top');
   const hasVisibleBottom = activeBottomTiles.length > 0 && (!soloTile || soloTile.row === 'bottom');
+  const hasVisibleRight = activeRightTiles.length > 0 && (!soloTile || soloTile.row === 'right');
 
   const renderRow = (
     rowTiles: WorkbenchTileSpec[],
@@ -204,7 +215,8 @@ export const SimultaneousWorkbench: React.FC<SimultaneousWorkbenchProps> = ({
 
   return (
     <div
-      className={`simultaneous-workbench ${(isDraggingFrames || isDraggingRowSplit || isDraggingTopColSplit || isDraggingBottomColSplit) ? 'is-resizing' : ''}`}
+      ref={workbenchRef}
+      className={`simultaneous-workbench ${(isDraggingFrames || isDraggingRowSplit || isDraggingTopColSplit || isDraggingBottomColSplit || isDraggingRightSidebar) ? 'is-resizing' : ''}`}
       data-testid="simultaneous-workbench"
     >
       {/* Left Permanent Resizable Explorer Column */}
@@ -234,13 +246,21 @@ export const SimultaneousWorkbench: React.FC<SimultaneousWorkbenchProps> = ({
         </>
       )}
 
+      {/* Left Sidebar Contextual Slide-Out Drawer (e.g. Map Selected Image + Stitched OCR _map.md) */}
+      {leftSlideoutDrawer}
+
       {/* Main Simultaneous Tiled Grid (ZERO covering overlays, ZERO view switching, keep-alive on Solo) */}
-      <div ref={gridRef} className="sw-grid-stage" data-testid="workbench-grid-stage">
+      <div
+        ref={gridRef}
+        className="sw-grid-stage"
+        data-testid="workbench-grid-stage"
+        style={isRightSolo ? { display: 'none' } : undefined}
+      >
         {totalOpenTiles === 0 ? (
           <div className="sw-empty-workbench">
             <p>All workspace panes are hidden. Click any pane chip in the top bar (or Reset) to display them simultaneously.</p>
           </div>
-        ) : (
+        ) : totalGridTiles === 0 ? null : (
           <>
             {renderRow(
               activeTopTiles,
@@ -286,6 +306,52 @@ export const SimultaneousWorkbench: React.FC<SimultaneousWorkbenchProps> = ({
           </>
         )}
       </div>
+
+      {/* Full-Vertical-Height Right Sidebar Column (e.g., DAG Node & Connector Inspector mimicking Map) */}
+      {hasVisibleRight && (
+        <>
+          {!isRightSolo && totalGridTiles > 0 && (
+            <div
+              className={`sw-splitter-v sw-right-sidebar-resizer ${isDraggingRightSidebar ? 'dragging' : ''}`}
+              data-testid="workbench-right-sidebar-resizer"
+              onMouseDown={(e) => {
+                const totalW = (workbenchRef.current?.clientWidth || window.innerWidth) - (isExplorerVisible ? framesPanelWidth : 0);
+                handleRightSidebarResizer(e, totalW);
+              }}
+              onDoubleClick={() => setRightSidebarWidthPct(54)}
+              role="separator"
+              aria-orientation="vertical"
+              title="Drag to resize Right Inspector Sidebar · Double-click to reset"
+            >
+              <div className="sw-splitter-grip-v" />
+            </div>
+          )}
+          <aside
+            className={`sw-right-sidebar-column ${isRightSolo ? 'is-solo' : ''}`}
+            data-testid="workbench-right-sidebar-column"
+            style={
+              isRightSolo || totalGridTiles === 0
+                ? { flex: '1 1 100%', minWidth: 0, minHeight: 0 }
+                : { flex: `0 0 calc(${rightSidebarWidthPct}% - 4px)`, minWidth: '380px', minHeight: 0 }
+            }
+          >
+            {activeRightTiles.map((tile) => {
+              const isThisSolo = soloTile?.id === tile.id;
+              return (
+                <WorkbenchTileFrame
+                  key={tile.id}
+                  tile={tile}
+                  isSolo={isThisSolo}
+                  canClose={totalOpenTiles > 1}
+                  style={{ flex: '1 1 0', minWidth: 0, minHeight: 0 }}
+                  onToggleSolo={() => toggleSoloPane(tile.id)}
+                  onClose={() => closePane(tile.id)}
+                />
+              );
+            })}
+          </aside>
+        </>
+      )}
     </div>
   );
 };

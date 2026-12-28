@@ -3263,20 +3263,80 @@ def get_monitor_status_snapshot() -> Dict[str, Any]:
     }
 
 
+_mobile_dashboard_cache_lock = threading.Lock()
+_mobile_dashboard_compute_lock = threading.Lock()
+_mobile_dashboard_cache: Dict[str, Tuple[float, Any, Dict[str, Any]]] = {}
+
+_monitor_tree_cache_lock = threading.Lock()
+_monitor_tree_compute_lock = threading.Lock()
+_monitor_tree_cache: Dict[str, Tuple[float, Any, Dict[str, Any]]] = {}
+
+
+def _monitor_snapshot_fingerprint(req_sid: str) -> Any:
+    db_sig: Tuple[str, int, int] = ("", 0, 0)
+    try:
+        db_p = Path(db.DB_PATH)
+        st = db_p.stat() if db_p.exists() else None
+        wal_p = Path(str(db_p) + "-wal")
+        wst = wal_p.stat() if wal_p.exists() else None
+        db_sig = (
+            str(db_p),
+            int(st.st_mtime_ns) if st else 0,
+            int(wst.st_mtime_ns) if wst else 0,
+        )
+    except Exception:
+        pass
+    ctx = session_manager.get_session(req_sid)
+    ctx_sig = (
+        ctx.active_project_id if ctx else None,
+        bool(ctx.capture_loop_running) if ctx else False,
+        len(ctx.captured_frames) if (ctx and ctx.captured_frames is not None) else 0,
+        len(ctx.document_lines) if (ctx and ctx.document_lines is not None) else 0,
+        (ctx.dag_state or {}).get("current_active_node") if (ctx and isinstance(ctx.dag_state, dict)) else None,
+        (ctx.latest_telemetry or {}).get("current_bottom_line") if (ctx and isinstance(ctx.latest_telemetry, dict)) else 0,
+    )
+    return (
+        req_sid,
+        db_sig,
+        ctx_sig,
+        monitor_runtime.get("primary_serial"),
+        monitor_runtime.get("secondary_serial"),
+        len(monitor_runtime.get("alert_history") or ()),
+    )
+
+
 def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Returns a complete real-time multi-session dashboard payload for the Pixel 10
-    Rehydrate Companion Monitor app:
-      - Active session count, running count, stalled count
-      - Compact live summary cards for every active session (enabling instant switching)
-      - Full live telemetry for the selected session:
-          * Exact project activity (e.g., Map Image Capture Line 232 of 3,434, Part Capture, Batch OCR)
-          * Part/Markdown line currently being processed
-          * Exact file name, path, file type/extension, line span, and in-file line offset from `_map.md`
-          * Ordered `_map.md` files list for the active part (highlighting the active file)
-          * G1..G5 DAG group progress strip
-      - Recent notifications feed (stalls, resolutions, auto-heals, milestones)
+    Rehydrate Companion Monitor app (with single-flight coalescing + 1.5s fingerprint cache
+    so concurrent Android/web monitor polls never storm SQLite or the event loop).
     """
+    req_sid = sanitize_session_id(selected_session_id) if selected_session_id else DEFAULT_SESSION_ID
+    cache_key = req_sid
+    fp = _monitor_snapshot_fingerprint(req_sid)
+    now_m = time.monotonic()
+
+    with _mobile_dashboard_cache_lock:
+        entry = _mobile_dashboard_cache.get(cache_key)
+        if entry is not None and entry[1] == fp and (now_m - entry[0]) < 1.5:
+            return entry[2]
+
+    with _mobile_dashboard_compute_lock:
+        now_m2 = time.monotonic()
+        with _mobile_dashboard_cache_lock:
+            entry2 = _mobile_dashboard_cache.get(cache_key)
+            if entry2 is not None and entry2[1] == fp and (now_m2 - entry2[0]) < 1.5:
+                return entry2[2]
+
+        result = _compute_mobile_dashboard_snapshot_uncached(selected_session_id=selected_session_id)
+        with _mobile_dashboard_cache_lock:
+            if len(_mobile_dashboard_cache) > 24:
+                _mobile_dashboard_cache.clear()
+            _mobile_dashboard_cache[cache_key] = (time.monotonic(), fp, result)
+        return result
+
+
+def _compute_mobile_dashboard_snapshot_uncached(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
     req_sid = sanitize_session_id(selected_session_id) if selected_session_id else None
     raw_sessions = session_manager.list_sessions(current_session_id=req_sid or DEFAULT_SESSION_ID)
 
@@ -3673,6 +3733,35 @@ def _resolve_map_frames_for_monitor(
 
 
 def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Strictly READ-ONLY, session-scoped cascading hierarchy with single-flight coalescing
+    and 1.5s fingerprint cache so concurrent monitor tree requests never storm SQLite.
+    """
+    req_sid = sanitize_session_id(selected_session_id) if selected_session_id else DEFAULT_SESSION_ID
+    fp = _monitor_snapshot_fingerprint(req_sid)
+    now_m = time.monotonic()
+
+    with _monitor_tree_cache_lock:
+        entry = _monitor_tree_cache.get(req_sid)
+        if entry is not None and entry[1] == fp and (now_m - entry[0]) < 1.5:
+            return entry[2]
+
+    with _monitor_tree_compute_lock:
+        now_m2 = time.monotonic()
+        with _monitor_tree_cache_lock:
+            entry2 = _monitor_tree_cache.get(req_sid)
+            if entry2 is not None and entry2[1] == fp and (now_m2 - entry2[0]) < 1.5:
+                return entry2[2]
+
+        result = _compute_monitor_projects_tree_uncached(selected_session_id=selected_session_id)
+        with _monitor_tree_cache_lock:
+            if len(_monitor_tree_cache) > 24:
+                _monitor_tree_cache.clear()
+            _monitor_tree_cache[req_sid] = (time.monotonic(), fp, result)
+        return result
+
+
+def _compute_monitor_projects_tree_uncached(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Strictly READ-ONLY, session-scoped cascading hierarchy:
       Selected Session -> Unique Projects (Bundles) -> Unique Parts -> Unique Files

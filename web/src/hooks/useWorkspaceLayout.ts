@@ -12,7 +12,8 @@ export type WorkbenchPaneId =
   | 'verified_lines'
   | 'bundle_map'
   | 'file_audit'
-  | 'frame_trace';
+  | 'frame_trace'
+  | 'dag_inspector';
 
 export type VisiblePanesMap = Record<WorkbenchPaneId, boolean>;
 
@@ -26,12 +27,14 @@ export const DEFAULT_VISIBLE_PANES: VisiblePanesMap = {
   bundle_map: false,
   file_audit: false,
   frame_trace: false,
+  dag_inspector: false,
 };
 
 const STORAGE_PANES_KEY = 'rehydrate_simultaneous_panes_v1';
 const STORAGE_TOP_HEIGHT_KEY = 'rehydrate_top_row_height_pct_v1';
 const STORAGE_TOP_SPLIT_KEY = 'rehydrate_top_col_split_pct_v1';
 const STORAGE_BOTTOM_SPLIT_KEY = 'rehydrate_bottom_col_split_pct_v1';
+const STORAGE_RIGHT_SIDEBAR_PCT_KEY = 'rehydrate_right_sidebar_pct_v1';
 
 function loadInitialVisiblePanes(): VisiblePanesMap {
   try {
@@ -43,6 +46,8 @@ function loadInitialVisiblePanes(): VisiblePanesMap {
         for (const k of Object.keys(DEFAULT_VISIBLE_PANES) as WorkbenchPaneId[]) {
           if (typeof parsed[k] === 'boolean') merged[k] = parsed[k];
         }
+        // Map inspection now lives in the consolidated Map Chip + Left Sidebar Map OCR Slide-Out Drawer
+        merged.bundle_map = false;
         // Always ensure at least one main canvas pane is visible on startup
         if (!merged.dag && !merged.live_cam && !merged.ocr_inspector && !merged.analyzer_sandbox && !merged.verified_lines && !merged.bundle_map && !merged.file_audit) {
           return { ...DEFAULT_VISIBLE_PANES };
@@ -83,10 +88,12 @@ export function useWorkspaceLayout({
   const [topRowHeightPct, setTopRowHeightPct] = useState<number>(() => loadPct(STORAGE_TOP_HEIGHT_KEY, 46, 22, 78));
   const [topPrimaryColPct, setTopPrimaryColPct] = useState<number>(() => loadPct(STORAGE_TOP_SPLIT_KEY, 58, 22, 78));
   const [bottomPrimaryColPct, setBottomPrimaryColPct] = useState<number>(() => loadPct(STORAGE_BOTTOM_SPLIT_KEY, 46, 22, 78));
+  const [rightSidebarWidthPct, setRightSidebarWidthPct] = useState<number>(() => loadPct(STORAGE_RIGHT_SIDEBAR_PCT_KEY, 54, 28, 76));
 
   const [isDraggingRowSplit, setIsDraggingRowSplit] = useState(false);
   const [isDraggingTopColSplit, setIsDraggingTopColSplit] = useState(false);
   const [isDraggingBottomColSplit, setIsDraggingBottomColSplit] = useState(false);
+  const [isDraggingRightSidebar, setIsDraggingRightSidebar] = useState(false);
 
   useEffect(() => {
     try { localStorage.setItem(STORAGE_PANES_KEY, JSON.stringify(visiblePanes)); } catch {}
@@ -147,11 +154,13 @@ export function useWorkspaceLayout({
     setTopRowHeightPct(46);
     setTopPrimaryColPct(58);
     setBottomPrimaryColPct(46);
+    setRightSidebarWidthPct(54);
     try {
       localStorage.setItem('mc_frames_panel_width', '286');
       localStorage.setItem(STORAGE_TOP_HEIGHT_KEY, '46');
       localStorage.setItem(STORAGE_TOP_SPLIT_KEY, '58');
       localStorage.setItem(STORAGE_BOTTOM_SPLIT_KEY, '46');
+      localStorage.setItem(STORAGE_RIGHT_SIDEBAR_PCT_KEY, '54');
     } catch {}
   }, []);
 
@@ -212,6 +221,26 @@ export function useWorkspaceLayout({
       }
     );
   }, [bottomPrimaryColPct]);
+
+  const handleRightSidebarResizer = useCallback((e: React.MouseEvent, totalStageWidth: number) => {
+    e.preventDefault();
+    setIsDraggingRightSidebar(true);
+    const startX = e.clientX;
+    const startPct = rightSidebarWidthPct;
+    const denom = Math.max(480, totalStageWidth);
+    let latestPct = startPct;
+    startDrag(
+      (m) => {
+        // Dragging left increases right sidebar width; dragging right decreases it
+        latestPct = Math.max(28, Math.min(76, Math.round((startPct - ((m.clientX - startX) / denom) * 100) * 10) / 10));
+        setRightSidebarWidthPct(latestPct);
+      },
+      () => {
+        setIsDraggingRightSidebar(false);
+        try { localStorage.setItem(STORAGE_RIGHT_SIDEBAR_PCT_KEY, String(latestPct)); } catch {}
+      }
+    );
+  }, [rightSidebarWidthPct]);
 
   // Back-compat shims mapped onto additive simultaneous panes (no mutually-exclusive closing!)
   const leftDrawerKind: LeftDrawerKind | null = visiblePanes.file_audit
@@ -363,8 +392,9 @@ export function useWorkspaceLayout({
     topRowHeightPct, setTopRowHeightPct,
     topPrimaryColPct, setTopPrimaryColPct,
     bottomPrimaryColPct, setBottomPrimaryColPct,
-    isDraggingRowSplit, isDraggingTopColSplit, isDraggingBottomColSplit,
-    handleRowResizer, handleTopColResizer, handleBottomColResizer,
+    rightSidebarWidthPct, setRightSidebarWidthPct,
+    isDraggingRowSplit, isDraggingTopColSplit, isDraggingBottomColSplit, isDraggingRightSidebar,
+    handleRowResizer, handleTopColResizer, handleBottomColResizer, handleRightSidebarResizer,
     // Legacy/compat aliases
     leftDrawerKind, openLeftDrawer, closeLeftDrawer, toggleLeftDrawer,
     leftDrawerMaximized: soloPaneId === 'file_audit' || soloPaneId === 'bundle_map',

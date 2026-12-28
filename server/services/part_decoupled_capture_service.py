@@ -2746,7 +2746,8 @@ async def run_decoupled_part_capture_group(
                     for e in (proj_idx_list or [])
                     if isinstance(e, dict) and (e.get("skipped") or str(e.get("verification_status") or "").lower() == "skipped")
                 }
-                completed_map_files = get_files_completed_by_line(
+                completed_map_files = await asyncio.to_thread(
+                    get_files_completed_by_line,
                     pid,
                     frontier_line,
                     already_queued=swarm_queued_file_numbers,

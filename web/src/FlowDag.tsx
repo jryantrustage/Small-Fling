@@ -16,7 +16,8 @@ import { NODES_METADATA } from './types/dag';
 import { calculateNodeLiveStatus } from './utils/dagDiagnostics';
 import { UniversalNodeConfigModal } from './components/dag/UniversalNodeConfigModal';
 import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
-import { ComprehensiveDagCanvas } from './components/dag/ComprehensiveDagCanvas';
+import { ComprehensiveDagCanvas, type DagInspectionTarget } from './components/dag/ComprehensiveDagCanvas';
+import { DAG_REFRESH_REQUEST_EVENT } from './components/dag/DagRightInspectorWorkspace';
 
 export interface FlowDagProps {
   apiBase: string;
@@ -35,6 +36,8 @@ export interface FlowDagProps {
   onSelectDag?: (dag: any) => void;
   selectedNodeId?: string | null;
   onSelectNodeId?: (nodeId: string | null) => void;
+  selectedConnector?: { from: string; to: string } | null;
+  onInspectDagTarget?: (target: DagInspectionTarget) => void;
   projectInitProgress?: {
     active: boolean;
     percent: number;
@@ -135,6 +138,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   onDagStatusChange,
   selectedNodeId,
   onSelectNodeId,
+  selectedConnector,
+  onInspectDagTarget,
   eventsLog = [],
   isMinimized = false,
   onToggleMinimize,
@@ -283,13 +288,18 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     const onServerResynced = () => {
       fetchDagStatus(true);
     };
+    const onDagRefreshRequest = () => {
+      fetchDagStatus(true);
+    };
     window.addEventListener('rehydrate:dag-state-reset', onDagStateReset);
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     window.addEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
+    window.addEventListener(DAG_REFRESH_REQUEST_EVENT, onDagRefreshRequest);
     return () => {
       window.removeEventListener('rehydrate:dag-state-reset', onDagStateReset);
       window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
       window.removeEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
+      window.removeEventListener(DAG_REFRESH_REQUEST_EVENT, onDagRefreshRequest);
     };
   }, [fetchDagStatus]);
 
@@ -360,6 +370,11 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     setHoverPreview(null);
     onSelectNodeId?.(nodeId);
     setNodeActionFeedback('');
+    if (onInspectDagTarget) {
+      setPopoverNodeId(null);
+      onInspectDagTarget({ kind: 'node', nodeId });
+      return;
+    }
     setDetailTab(initialTab);
     setPopoverNodeId((prev) => (prev === nodeId ? null : nodeId));
   };
@@ -1301,6 +1316,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           targetTotalLines={targetTotalLines}
           frontierBottomLine={frontierBottomLine}
           selectedNodeId={popoverNodeId || selectedNodeId}
+          selectedConnector={selectedConnector}
           runningNodeId={runningNodeId}
           runningPhase={runningPhase}
           stoppingPhase={stoppingPhase}
@@ -1311,6 +1327,11 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           isGroupRunning={isGroupRunning}
           isEdgeConnected={isEdgeConnected}
           onClickNode={(nid) => handleClickStep(nid)}
+          onSelectConnector={
+            onInspectDagTarget
+              ? (from, to) => onInspectDagTarget({ kind: 'connector', from, to })
+              : undefined
+          }
           onRunGroup={(code) => { void handleRunPhase(code); }}
           onStopGroup={(code) => { void handleStopPhase(code); }}
           onOpenGroupConfig={(groupId, code, title) => setGroupConfigModal({ groupId, code, title })}

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   AlignmentData,
+  BundleMapArtifact,
   BundleMapSummary,
   CodescanIndexEntry,
   CodescanIndexSummary,
@@ -28,7 +29,7 @@ import type {
 } from '../../types';
 import { PartCodescanFilesList } from './PartCodescanFilesList';
 import { ProjectHierarchyProgressPanel } from './ProjectHierarchyProgressPanel';
-import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
+import { SidebarBundleMapSection, type MapDrawerOpenPayload } from './SidebarBundleMapSection';
 import { formatBytesCompact, formatSizeKb } from '../../utils/formatters';
 import { loadProjectSelectionChain, saveProjectSelectionChain } from '../../utils/workspaceStateStore';
 
@@ -49,6 +50,12 @@ interface ProjectsSidebarPanelProps {
   expandedBundleIds: Set<string>;
   expandedPartKeys: Set<string>;
   selectedBundleMap: SelectedBundleMapTarget | null;
+  mapDrawerOpenBundleId?: string | null;
+  mapDrawerFrameIndex?: number;
+  mapArtifactsByBundle?: Record<string, BundleMapArtifact>;
+  onMapArtifactChange?: (bundleId: string, artifact: BundleMapArtifact) => void;
+  onToggleMapDrawer?: (payload: MapDrawerOpenPayload) => void;
+  onOpenMapDrawer?: (payload: MapDrawerOpenPayload) => void;
   isImportingProject: boolean;
   isExportingMarkdown: boolean;
   isExportingProject: boolean;
@@ -170,118 +177,6 @@ const SidebarExportControls: React.FC<SidebarExportControlsProps> = ({
     </button>
   </div>
 );
-
-interface SidebarMapFileCardProps {
-  bundleId: string;
-  bundleName: string;
-  mapFileName: string;
-  isSelected: boolean;
-  totalFiles: number;
-  totalLines: number;
-  mapSizeLabel: string;
-  mapFramesCount?: number;
-  apiBase?: string;
-  mapFrames?: FrameData[];
-  selectedFrameId?: string | null;
-  onSelectFrame?: (frame: FrameData) => void;
-  onSelect: (sel: SelectedBundleMapTarget) => void;
-}
-
-const SidebarMapFileCard: React.FC<SidebarMapFileCardProps> = ({
-  bundleId, bundleName, mapFileName, isSelected, totalFiles, totalLines, mapSizeLabel, mapFramesCount = 0,
-  apiBase, mapFrames = [], selectedFrameId, onSelectFrame, onSelect,
-}) => {
-  const [mapFramesOpen, setMapFramesOpen] = useState(false);
-  const triggerSelect = () => onSelect({ bundleId, bundleName, mapFileName });
-  const effectiveMapFramesCount = Math.max(mapFramesCount, mapFrames.length);
-  return (
-    <div className="sidebar-map-file-wrap">
-      <div
-        role="button"
-        tabIndex={0}
-        className={`sidebar-map-file-card ${isSelected ? 'selected' : ''}`}
-        data-testid="bundle-map-card"
-        data-bundle-id={bundleId}
-        data-selected={isSelected ? 'true' : 'false'}
-        onClick={(e) => { e.stopPropagation(); triggerSelect(); }}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); triggerSelect(); } }}
-        title={`Inspect ${mapFileName}: View captured images, stitched OCR map, and recreated map.json`}
-      >
-        <div className="sidebar-map-card-top">
-          <Layers size={14} color="#eab308" style={{ flexShrink: 0 }} />
-          <span className="sidebar-map-badge">MAP</span>
-          <span className="sidebar-map-filename" title={mapFileName}>{mapFileName}</span>
-          {mapFrames.length > 0 && (
-            <button
-              type="button"
-              className={`file-frames-nest-pill ${mapFramesOpen ? 'open' : ''}`}
-              data-testid="map-frames-toggle-btn"
-              onClick={(e) => { e.stopPropagation(); setMapFramesOpen((v) => !v); }}
-              title={`${mapFramesOpen ? 'Hide' : 'Show'} ${mapFrames.length} captured _map.md frame(s)`}
-            >
-              <Camera size={9} />
-              <span>{mapFrames.length}</span>
-            </button>
-          )}
-          {isSelected && <span className="sidebar-map-selected-dot" />}
-        </div>
-        <div className="sidebar-map-meta-pill" data-testid="bundle-map-meta-pill">
-          Files: {totalFiles.toLocaleString()}, Lines: {totalLines.toLocaleString()}
-          {mapSizeLabel ? `, Map: ${mapSizeLabel}` : ''}
-          {effectiveMapFramesCount > 0 ? ` • ${effectiveMapFramesCount}F` : ''}
-        </div>
-      </div>
-      {mapFramesOpen && mapFrames.length > 0 && (
-        <div className="sidebar-nested-frames-list part-level" data-testid="map-nested-frames-list" onClick={(e) => e.stopPropagation()}>
-          {mapFrames.map((frame, idx) => {
-            const pageNum = frame.page_index || idx + 1;
-            const thumbSrc = frame.thumbnail_url
-              ? (frame.thumbnail_url.startsWith('http') ? frame.thumbnail_url : `${apiBase || ''}${frame.thumbnail_url}`)
-              : apiBase
-                ? buildFrameThumbnailUrl(apiBase, frame.frame_id)
-                : '';
-            const isFrameSelected = Boolean(selectedFrameId && selectedFrameId === frame.frame_id);
-            return (
-              <div
-                key={frame.frame_id}
-                role="button"
-                tabIndex={0}
-                className={`sidebar-nested-frame-item ${isFrameSelected ? 'active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onSelectFrame) onSelectFrame(frame);
-                  else triggerSelect();
-                }}
-                onDoubleClick={(e) => { e.stopPropagation(); triggerSelect(); }}
-                title={`Map Frame Pg ${pageNum} (Ln ${frame.top_line}→${frame.bottom_line}) • Double-click for Map Inspector`}
-              >
-                {thumbSrc && (
-                  <img
-                    src={thumbSrc}
-                    alt={`Map Pg ${pageNum}`}
-                    className="sidebar-nested-frame-thumb"
-                    loading="lazy"
-                  />
-                )}
-                <div className="sidebar-nested-frame-info">
-                  <div className="sidebar-nested-frame-top">
-                    <span className="sidebar-nested-frame-pg">Map Pg {pageNum}</span>
-                    <span className="sidebar-nested-frame-lines">
-                      {frame.top_line > 0 ? `L${frame.top_line}→${frame.bottom_line}` : 'Map'}
-                    </span>
-                  </div>
-                  <div className="sidebar-nested-frame-sub">
-                    <span className="sidebar-nested-frame-status ok">_map.md</span>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-};
 
 interface PartMetaPillProps {
   partNumber: number;
@@ -510,6 +405,8 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
 export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   projectGroups, activeProject, multipartState, alignmentData, telemetry,
   bundleMapSummaries, dagP0PartsByNum, expandedBundleIds, expandedPartKeys, selectedBundleMap,
+  mapDrawerOpenBundleId = null, mapDrawerFrameIndex = 0, mapArtifactsByBundle = {},
+  onMapArtifactChange, onToggleMapDrawer, onOpenMapDrawer,
   isImportingProject, isExportingMarkdown, isExportingProject, isScanningFolderBundle,
   isAutoCreatingProject = false, deletingProjectId, isDeletingAllProjects = false, verifyingCodescanProjectId, loadingValidationProjectId = null,
   isCaptureLoopRunning = false,
@@ -878,20 +775,30 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
 
                   {isExpanded && (
                     <div className="bundle-expanded-body">
-                      <SidebarMapFileCard
+                      <SidebarBundleMapSection
+                        apiBase={apiBase}
                         bundleId={group.bundle_id}
                         bundleName={group.bundle_name}
                         mapFileName={mapFileName}
-                        isSelected={isMapSelected}
+                        mapSummary={liveMapSummary || mapSummary || null}
+                        totalParts={effectiveTotalParts}
                         totalFiles={totalProjFiles}
                         totalLines={totalProjLines}
                         mapSizeLabel={mapSizeLabel}
                         mapFramesCount={mapFramesCount}
-                        apiBase={apiBase}
-                        mapFrames={group.is_active ? liveMapFrames : []}
-                        selectedFrameId={selectedFrameId}
-                        onSelectFrame={onSelectFrame}
-                        onSelect={onSelectBundleMap}
+                        liveMapFrames={group.is_active ? liveMapFrames : []}
+                        sharedArtifact={mapArtifactsByBundle[group.bundle_id] || null}
+                        isMapDrawerOpen={mapDrawerOpenBundleId === group.bundle_id}
+                        activeDrawerFrameIndex={mapDrawerOpenBundleId === group.bundle_id ? mapDrawerFrameIndex : 0}
+                        onArtifactChange={onMapArtifactChange}
+                        onToggleMapDrawer={(payload) => {
+                          if (onToggleMapDrawer) onToggleMapDrawer(payload);
+                          else onSelectBundleMap({ bundleId: payload.bundleId, bundleName: payload.bundleName, mapFileName: payload.mapFileName });
+                        }}
+                        onOpenMapDrawer={(payload) => {
+                          if (onOpenMapDrawer) onOpenMapDrawer(payload);
+                          else onSelectBundleMap({ bundleId: payload.bundleId, bundleName: payload.bundleName, mapFileName: payload.mapFileName });
+                        }}
                       />
 
                       <div className="bundle-parts-drawer" data-testid="bundle-parts-drawer">
@@ -1074,7 +981,6 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             const pSizeShort = formatBundleSizeUltra(p.part_size_bytes || p.declared_part_size_bytes, p.part_size_kb || p.declared_part_size_kb);
             const singleMapSummary = resolveMapSummaryForBundle(p.bundle_id || p.id, p.name);
             const resolvedSingleMapBundleId = singleMapSummary?.bundle_id || p.bundle_id || p.id;
-            const isSingleMapSelected = selectedBundleMap?.bundleId === resolvedSingleMapBundleId || selectedBundleMap?.bundleId === p.id;
 
             const isSingleCapturing = Boolean(
               (capturingProjectId && p.id === capturingProjectId) ||
@@ -1138,16 +1044,30 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                 </div>
 
                 {singleMapSummary && (
-                  <SidebarMapFileCard
+                  <SidebarBundleMapSection
+                    apiBase={apiBase}
                     bundleId={resolvedSingleMapBundleId}
                     bundleName={p.name}
                     mapFileName={singleMapSummary.map_file_name}
-                    isSelected={isSingleMapSelected}
+                    mapSummary={singleMapSummary}
+                    totalParts={singleMapSummary.total_parts || p.total_parts || 1}
                     totalFiles={singleMapSummary.total_project_files || pFiles}
                     totalLines={singleMapSummary.total_lines || pLines}
                     mapSizeLabel={formatSizeKb(singleMapSummary.map_size_kb, singleMapSummary.map_size_bytes)}
                     mapFramesCount={singleMapSummary.map_frames_captured}
-                    onSelect={onSelectBundleMap}
+                    liveMapFrames={isSingleActive ? liveMapFrames : []}
+                    sharedArtifact={mapArtifactsByBundle[resolvedSingleMapBundleId] || null}
+                    isMapDrawerOpen={mapDrawerOpenBundleId === resolvedSingleMapBundleId}
+                    activeDrawerFrameIndex={mapDrawerOpenBundleId === resolvedSingleMapBundleId ? mapDrawerFrameIndex : 0}
+                    onArtifactChange={onMapArtifactChange}
+                    onToggleMapDrawer={(payload) => {
+                      if (onToggleMapDrawer) onToggleMapDrawer(payload);
+                      else onSelectBundleMap({ bundleId: payload.bundleId, bundleName: payload.bundleName, mapFileName: payload.mapFileName });
+                    }}
+                    onOpenMapDrawer={(payload) => {
+                      if (onOpenMapDrawer) onOpenMapDrawer(payload);
+                      else onSelectBundleMap({ bundleId: payload.bundleId, bundleName: payload.bundleName, mapFileName: payload.mapFileName });
+                    }}
                   />
                 )}
 

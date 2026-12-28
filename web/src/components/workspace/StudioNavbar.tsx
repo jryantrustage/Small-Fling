@@ -7,7 +7,6 @@ import {
   FolderKanban,
   FolderOpen,
   GitBranch,
-  Layers,
   Loader2,
   Maximize2,
   Monitor,
@@ -39,7 +38,6 @@ const STATIC_PRIMARY_PANES: Array<{ id: WorkbenchPaneId; label: string; accent: 
 
 const STATIC_COMPANION_PANES: Array<{ id: WorkbenchPaneId; label: string; accent: string; icon: React.ReactNode; title: string }> = [
   { id: 'verified_lines', label: 'Lines', accent: '#22d3ee', icon: <Terminal size={12} />, title: 'Dock Verified Lines viewer alongside active panes' },
-  { id: 'bundle_map', label: 'Map', accent: '#f59e0b', icon: <Layers size={12} />, title: 'Dock Bundle _map.md Explorer alongside active panes' },
   { id: 'file_audit', label: 'Audit', accent: '#34d399', icon: <FileCheck2 size={12} />, title: 'Dock File Audit & Source PNG Proof alongside active panes' },
 ];
 

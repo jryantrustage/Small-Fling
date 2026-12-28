@@ -8,6 +8,7 @@ import {
   GitBranch,
   Keyboard,
   Layers,
+  Link2,
   Monitor,
   ScanLine,
   Sparkles,
@@ -16,9 +17,12 @@ import {
 } from 'lucide-react';
 import { TelemetryToaster, type TelemetryData, type TelemetryEvent } from './TelemetryToaster';
 import { FlowDag } from './FlowDag';
+import { DagRightInspectorWorkspace } from './components/dag/DagRightInspectorWorkspace';
+import { NODE_PLACEMENTS, PIPELINE_EDGES, type DagInspectionTarget } from './components/dag/ComprehensiveDagCanvas';
 import { useConfirm, Modal } from './ConfirmModal';
 import type {
   AlignmentData,
+  BundleMapArtifact,
   BundleMapSummary,
   CodescanIndexEntry,
   DesktopVerificationInfo,
@@ -32,7 +36,10 @@ import type {
   TokenStats,
 } from './types';
 import { ProjectsSidebarPanel, type SelectedBundleMapTarget } from './components/sidebar/ProjectsSidebarPanel';
+import type { MapDrawerOpenPayload } from './components/sidebar/SidebarBundleMapSection';
 import { BundleMapInspectorWorkspace } from './components/map/BundleMapInspectorWorkspace';
+import { MapOcrSlideoutDrawer } from './components/map/MapOcrSlideoutDrawer';
+import type { MapDrawerViewMode } from './components/map/mapArtifactUtils';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
 import { FrameTracePanel } from './components/FrameTracePanel';
@@ -49,6 +56,7 @@ import {
   type CrossSurfaceAnalyzerTarget,
   type CrossSurfaceInspectorTarget,
   type CrossSurfaceLineSync,
+  type DagStatusData,
   type OcrAndCorrectionScores,
   type PerformanceDiagnosis,
 } from './types/dag';
@@ -115,6 +123,15 @@ function AppContent() {
   const [telemetry, setTelemetry] = useState<TelemetryData>({});
   const [eventsLog, setEventsLog] = useState<TelemetryEvent[]>([]);
   const [bundleMapSummaries, setBundleMapSummaries] = useState<Record<string, BundleMapSummary>>({});
+  const [mapArtifactsByBundle, setMapArtifactsByBundle] = useState<Record<string, BundleMapArtifact>>({});
+  const [mapSlideoutState, setMapSlideoutState] = useState<{
+    open: boolean;
+    bundleId: string;
+    bundleName: string;
+    mapFileName: string;
+    frameIndex: number;
+    viewMode: MapDrawerViewMode;
+  } | null>(null);
   const [multipartState, setMultipartState] = useState<MultipartBundleState>({
     auto_chain_enabled: true, is_multipart: false, base_prefix: '', current_part: null, total_parts: null,
     next_part_number: null, next_file_name: null, available_parts: [], exported_parts: [],
@@ -172,6 +189,8 @@ function AppContent() {
   const [, setShowDag] = useState(true);
   const [selectedDag, setSelectedDag] = useState<'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'>('all');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>('init_end');
+  const [dagInspectionTarget, setDagInspectionTarget] = useState<DagInspectionTarget | null>(null);
+  const [latestDagStatus, setLatestDagStatus] = useState<DagStatusData | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
   const [inspectorMode, setInspectorMode] = useState<'live' | 'single' | 'ocr_inspect'>('live');
@@ -389,7 +408,10 @@ function AppContent() {
     setProjectInitProgress, setIsAutoCreatingProject: lifecycle.setIsAutoCreatingProject,
     fetchLazyLines: frameActions.fetchLazyLines,
     setMultipartState,
-    handleDagStatusChange: lifecycle.handleDagStatusChange,
+    handleDagStatusChange: (st: DagStatusData) => {
+      setLatestDagStatus(st);
+      lifecycle.handleDagStatusChange(st);
+    },
   });
 
   const API_BASE = polling.activeApiBase;
@@ -612,14 +634,27 @@ function AppContent() {
   const { autoExpandBundleOnce, resetTransientPipelineUiState, clearActiveWorkspaceState, setSelectedBundleMap, handleDagStatusChange, setAnalyzingProjectId } = lifecycle;
   const { fetchData } = polling;
 
+  const handleDagStatusChangeWithSnapshot = useCallback((st: DagStatusData) => {
+    setLatestDagStatus(st);
+    handleDagStatusChange(st);
+  }, [handleDagStatusChange]);
+
+  const handleInspectDagTarget = useCallback((target: DagInspectionTarget) => {
+    setDagInspectionTarget(target);
+    if (target.kind === 'node') {
+      setSelectedNodeId(target.nodeId);
+    }
+    layout.openPane('dag_inspector');
+  }, [layout]);
+
   useEffect(() => {
     apiJson<any>('/api/dag/status').then((d) => {
       if (d) {
         if (typeof d.capture_loop_running === 'boolean') setIsCaptureLoopRunning(d.capture_loop_running);
-        handleDagStatusChange(d);
+        handleDagStatusChangeWithSnapshot(d);
       }
     });
-  }, [handleDagStatusChange]);
+  }, [handleDagStatusChangeWithSnapshot]);
 
   useEffect(() => {
     if (Array.isArray(multipartState.predetermined_parts) && multipartState.predetermined_parts.length > 0) {
@@ -631,6 +666,8 @@ function AppContent() {
   const handleSessionSwitched = useCallback(() => {
     setAnalyzingProjectId(null);
     setSelectedBundleMap(null);
+    setMapSlideoutState(null);
+    setMapArtifactsByBundle({});
     setSelectedSidebarFileKey(null);
     resetTransientPipelineUiState();
     clearActiveWorkspaceState({ clearMultipart: true, clearTelemetry: true, clearAlignment: false });
@@ -772,10 +809,71 @@ function AppContent() {
     layout.openPane('ocr_inspector');
   }, [layout]);
 
-  const handleOpenBundleMapTile = useCallback((sel: SelectedBundleMapTarget) => {
-    lifecycle.setSelectedBundleMap(sel);
-    layout.openPane('bundle_map');
+  const handleMapArtifactChange = useCallback((bid: string, art: BundleMapArtifact) => {
+    if (!bid || !art) return;
+    setMapArtifactsByBundle((prev) => ({ ...prev, [bid]: art }));
+  }, []);
+
+  const handleOpenMapDrawer = useCallback((payload: MapDrawerOpenPayload) => {
+    if (payload.artifact) {
+      setMapArtifactsByBundle((prev) => ({ ...prev, [payload.bundleId]: payload.artifact! }));
+    }
+    lifecycle.setSelectedBundleMap({
+      bundleId: payload.bundleId,
+      bundleName: payload.bundleName,
+      mapFileName: payload.mapFileName,
+    });
+    layout.closePane('bundle_map');
+    setMapSlideoutState((prev) => ({
+      open: true,
+      bundleId: payload.bundleId,
+      bundleName: payload.bundleName,
+      mapFileName: payload.mapFileName,
+      frameIndex: Number.isFinite(payload.frameIndex) ? payload.frameIndex : 0,
+      viewMode: payload.initialView || (prev && prev.bundleId === payload.bundleId ? prev.viewMode : 'image_ocr'),
+    }));
   }, [layout, lifecycle]);
+
+  const handleToggleMapDrawer = useCallback((payload: MapDrawerOpenPayload) => {
+    if (payload.artifact) {
+      setMapArtifactsByBundle((prev) => ({ ...prev, [payload.bundleId]: payload.artifact! }));
+    }
+    layout.closePane('bundle_map');
+    setMapSlideoutState((prev) => {
+      if (prev?.open && prev.bundleId === payload.bundleId) {
+        lifecycle.setSelectedBundleMap(null);
+        return null;
+      }
+      lifecycle.setSelectedBundleMap({
+        bundleId: payload.bundleId,
+        bundleName: payload.bundleName,
+        mapFileName: payload.mapFileName,
+      });
+      return {
+        open: true,
+        bundleId: payload.bundleId,
+        bundleName: payload.bundleName,
+        mapFileName: payload.mapFileName,
+        frameIndex: Number.isFinite(payload.frameIndex) ? payload.frameIndex : 0,
+        viewMode: payload.initialView || 'image_ocr',
+      };
+    });
+  }, [layout, lifecycle]);
+
+  const handleCloseMapDrawer = useCallback(() => {
+    setMapSlideoutState(null);
+    lifecycle.setSelectedBundleMap(null);
+  }, [lifecycle]);
+
+  const handleOpenBundleMapTile = useCallback((sel: SelectedBundleMapTarget) => {
+    handleOpenMapDrawer({
+      bundleId: sel.bundleId,
+      bundleName: sel.bundleName,
+      mapFileName: sel.mapFileName,
+      frameIndex: 0,
+      initialView: 'image_ocr',
+    });
+  }, [handleOpenMapDrawer]);
 
   const handleSelectSidebarFileSimultaneous = useCallback(async (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
     const targetProjectId = partProjectId || activeProjectRef.current?.id;
@@ -972,11 +1070,13 @@ function AppContent() {
       currentPage={telemetry.current_page || frames.length || 1}
       isOrchestrating={Boolean(telemetry.phase?.startsWith('DAG_') || projectInitProgress?.status === 'running' || isCaptureLoopRunning)}
       onRefresh={polling.fetchData}
-      onDagStatusChange={lifecycle.handleDagStatusChange}
+      onDagStatusChange={handleDagStatusChangeWithSnapshot}
       selectedDag={selectedDag}
       onSelectDag={setSelectedDag}
       selectedNodeId={selectedNodeId}
-      onSelectNodeId={(nid) => { setSelectedNodeId(nid); if (nid === 'sandbox_ide') layout.openPane('analyzer_sandbox'); }}
+      onSelectNodeId={(nid) => { setSelectedNodeId(nid); }}
+      selectedConnector={dagInspectionTarget?.kind === 'connector' ? { from: dagInspectionTarget.from, to: dagInspectionTarget.to } : null}
+      onInspectDagTarget={handleInspectDagTarget}
       projectInitProgress={projectInitProgress}
       onDismissInitProgress={() => setProjectInitProgress(null)}
       onRetryInit={async () => {
@@ -1015,6 +1115,12 @@ function AppContent() {
       expandedBundleIds={lifecycle.expandedBundleIds}
       expandedPartKeys={lifecycle.expandedPartKeys}
       selectedBundleMap={lifecycle.selectedBundleMap}
+      mapDrawerOpenBundleId={mapSlideoutState?.open ? mapSlideoutState.bundleId : null}
+      mapDrawerFrameIndex={mapSlideoutState?.open ? mapSlideoutState.frameIndex : 0}
+      mapArtifactsByBundle={mapArtifactsByBundle}
+      onMapArtifactChange={handleMapArtifactChange}
+      onToggleMapDrawer={handleToggleMapDrawer}
+      onOpenMapDrawer={handleOpenMapDrawer}
       isImportingProject={lifecycle.isImportingProject}
       isExportingMarkdown={lifecycle.isExportingMarkdown}
       isExportingProject={lifecycle.isExportingProject}
@@ -1090,6 +1196,34 @@ function AppContent() {
     : null);
 
   const traceFrameObj = traceFrameId ? frames.find((fr) => fr.frame_id === traceFrameId) || null : null;
+
+  const effectiveDagInspectionTarget: DagInspectionTarget = dagInspectionTarget || {
+    kind: 'node',
+    nodeId: selectedNodeId || 'frame_acquire',
+  };
+  const dagInspectorTileMeta = useMemo(() => {
+    if (effectiveDagInspectionTarget.kind === 'connector') {
+      const spec = PIPELINE_EDGES.find(
+        (e) => e.from === effectiveDagInspectionTarget.from && e.to === effectiveDagInspectionTarget.to
+      );
+      const fMeta = NODES_METADATA.find((n) => n.id === effectiveDagInspectionTarget.from);
+      const tMeta = NODES_METADATA.find((n) => n.id === effectiveDagInspectionTarget.to);
+      return {
+        title: `DAG Connector · ${spec?.bridgeLabel || spec?.label || `${fMeta?.shortName || effectiveDagInspectionTarget.from} → ${tMeta?.shortName || effectiveDagInspectionTarget.to}`}`,
+        badge: 'CONNECTOR',
+        accent: spec?.accent || '#22d3ee',
+        icon: <Link2 size={12} />,
+      };
+    }
+    const nMeta = NODES_METADATA.find((n) => n.id === effectiveDagInspectionTarget.nodeId);
+    const nPlace = NODE_PLACEMENTS.find((p) => p.id === effectiveDagInspectionTarget.nodeId);
+    return {
+      title: `DAG Node · ${nPlace?.groupCode || 'G'}.${nMeta?.step || '1'} ${nMeta?.shortName || effectiveDagInspectionTarget.nodeId}`,
+      badge: `${nPlace?.groupCode || 'NODE'}.${nMeta?.step || '1'}`,
+      accent: nMeta?.accentColor || '#38bdf8',
+      icon: <GitBranch size={12} />,
+    };
+  }, [effectiveDagInspectionTarget]);
 
   const workbenchTiles: WorkbenchTileSpec[] = [
     {
@@ -1451,6 +1585,39 @@ function AppContent() {
         </div>
       ),
     },
+    {
+      id: 'dag_inspector',
+      row: 'right',
+      title: dagInspectorTileMeta.title,
+      accent: dagInspectorTileMeta.accent,
+      icon: dagInspectorTileMeta.icon,
+      badge: dagInspectorTileMeta.badge,
+      content: (
+        <DagRightInspectorWorkspace
+          apiBase={API_BASE}
+          target={effectiveDagInspectionTarget}
+          dagStatus={latestDagStatus}
+          activeProjectId={dagTargetProject?.id}
+          activeProject={dagTargetProject}
+          activeDeviceSerial={deviceInfo?.active_serial}
+          targetTotalLines={dagTargetProject?.target_total_lines || telemetry.target_total_lines || 0}
+          desktopKeyboardProhibited={desktopKeyboardProhibited}
+          onToggleProhibitKeyboard={deviceActions.handleToggleProhibitKeyboard}
+          eventsLog={eventsLog}
+          onSelectTarget={handleInspectDagTarget}
+          onClose={() => layout.closePane('dag_inspector')}
+          onRefresh={polling.fetchData}
+          onOpenLiveViewport={() => { setInspectorMode('live'); layout.openPane('live_cam'); }}
+          onOpenVerifiedLines={() => layout.openPane('verified_lines')}
+          onOpenAnalyzerSurface={(viewMode = 'bridge') => { setPendingAnalyzerTarget({ viewMode }); layout.openPane('analyzer_sandbox'); }}
+          onOpenBundleMap={
+            activeBundleMapTarget
+              ? () => handleOpenBundleMapTile(activeBundleMapTarget)
+              : undefined
+          }
+        />
+      ),
+    },
   ];
 
   return (
@@ -1646,6 +1813,28 @@ function AppContent() {
             layout={layout}
             explorerContent={projectsSidebarElement}
             tiles={workbenchTiles}
+            leftSlideoutDrawer={
+              mapSlideoutState?.open ? (
+                <MapOcrSlideoutDrawer
+                  apiBase={API_BASE}
+                  bundleId={mapSlideoutState.bundleId}
+                  bundleName={mapSlideoutState.bundleName}
+                  mapFileName={mapSlideoutState.mapFileName}
+                  artifact={mapArtifactsByBundle[mapSlideoutState.bundleId] || null}
+                  selectedFrameIndex={mapSlideoutState.frameIndex}
+                  viewMode={mapSlideoutState.viewMode}
+                  leftOffsetPx={layout.visiblePanes.explorer ? layout.framesPanelWidth + 6 : 0}
+                  onChangeFrameIndex={(nextIdx) => {
+                    setMapSlideoutState((prev) => (prev ? { ...prev, frameIndex: nextIdx } : prev));
+                  }}
+                  onChangeViewMode={(nextMode) => {
+                    setMapSlideoutState((prev) => (prev ? { ...prev, viewMode: nextMode } : prev));
+                  }}
+                  onArtifactChange={handleMapArtifactChange}
+                  onClose={handleCloseMapDrawer}
+                />
+              ) : null
+            }
           />
         )}
       </div>

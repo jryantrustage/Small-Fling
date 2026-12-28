@@ -7,6 +7,9 @@ export interface ExplorerTreeSavedState {
   expandedPartKeys: string[];
   expandedFileFrameKeys: string[];
   expandedPartOnlyFramesKeys: string[];
+  collapsedPartFolderKeys: string[];
+  collapsedMapChipKeys: string[];
+  expandedMapJsonKeys: string[];
   partFileFilters: Record<string, string>;
   lastPartProjectByBundle: Record<string, string>;
 }
@@ -106,6 +109,9 @@ const DEFAULT_EXPLORER_TREE_STATE: ExplorerTreeSavedState = {
   expandedPartKeys: [],
   expandedFileFrameKeys: [],
   expandedPartOnlyFramesKeys: [],
+  collapsedPartFolderKeys: [],
+  collapsedMapChipKeys: [],
+  expandedMapJsonKeys: [],
   partFileFilters: {},
   lastPartProjectByBundle: {},
 };
@@ -118,6 +124,9 @@ export function loadExplorerTreeState(): ExplorerTreeSavedState {
     expandedPartKeys: Array.isArray(fromDisk?.expandedPartKeys) ? fromDisk.expandedPartKeys : [],
     expandedFileFrameKeys: Array.isArray(fromDisk?.expandedFileFrameKeys) ? fromDisk.expandedFileFrameKeys : [],
     expandedPartOnlyFramesKeys: Array.isArray(fromDisk?.expandedPartOnlyFramesKeys) ? fromDisk.expandedPartOnlyFramesKeys : [],
+    collapsedPartFolderKeys: Array.isArray(fromDisk?.collapsedPartFolderKeys) ? fromDisk.collapsedPartFolderKeys : [],
+    collapsedMapChipKeys: Array.isArray(fromDisk?.collapsedMapChipKeys) ? fromDisk.collapsedMapChipKeys : [],
+    expandedMapJsonKeys: Array.isArray(fromDisk?.expandedMapJsonKeys) ? fromDisk.expandedMapJsonKeys : [],
     partFileFilters: fromDisk?.partFileFilters && typeof fromDisk.partFileFilters === 'object' ? fromDisk.partFileFilters : {},
     lastPartProjectByBundle: fromDisk?.lastPartProjectByBundle && typeof fromDisk.lastPartProjectByBundle === 'object' ? fromDisk.lastPartProjectByBundle : {},
   };

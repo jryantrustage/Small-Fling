@@ -33,6 +33,7 @@ from services.runtime_diagnostics import (
     register_inflight,
     setup_backend_logging,
 )
+from services.windows_proactor_resilience import install_windows_proactor_accept_guard
 from services.adb_service import (
     ensure_adb_keyboard_closed,
     calibrate_display_dpi,
@@ -91,10 +92,12 @@ _register_numpy_encoders()
 
 db.init_db()
 logger = setup_backend_logging()
+install_windows_proactor_accept_guard()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     tasks = []
+    install_windows_proactor_accept_guard()
     offload_uvicorn_loggers_to_queue()
     install_asyncio_exception_handler()
     try:

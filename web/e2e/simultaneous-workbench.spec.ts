@@ -98,6 +98,8 @@ test.describe('Simultaneous Multi-Pane Workbench (Zero Shifting Navigation)', ()
     await expect(stagePopover).toHaveCount(0);
 
     // 3. Measure exact coordinates of every button in the static top pane dock
+    // Note: Map button was relocated from the top center navbar onto each project's Map chip in Explorer!
+    await expect(page.getByTestId('pane-toggle-bundle_map')).toHaveCount(0);
     const chipIds = [
       'pane-toggle-explorer',
       'pane-toggle-dag',
@@ -105,17 +107,18 @@ test.describe('Simultaneous Multi-Pane Workbench (Zero Shifting Navigation)', ()
       'pane-toggle-ocr_inspector',
       'pane-toggle-analyzer_sandbox',
       'pane-toggle-verified_lines',
-      'pane-toggle-bundle_map',
       'pane-toggle-file_audit',
       'pane-layout-reset-btn',
       'primary-pipeline-cta-btn',
     ];
     const measureRects = async () => {
-      const out: Record<string, { x: number; y: number; width: number; height: number }> = {};
+      const out: Record<string, { x: number; y: number; width: number; height: number; text: string }> = {};
       for (const tid of chipIds) {
-        const box = await page.getByTestId(tid).boundingBox();
+        const loc = page.getByTestId(tid);
+        const box = await loc.boundingBox();
         expect(box, `Top bar control ${tid} must be visible`).not.toBeNull();
-        out[tid] = box!;
+        const text = ((await loc.textContent()) || '').trim();
+        out[tid] = { ...box!, text };
       }
       return out;
     };
@@ -130,12 +133,12 @@ test.describe('Simultaneous Multi-Pane Workbench (Zero Shifting Navigation)', ()
     });
     console.log('NAVBAR_CLIP_CHECK_1440:', JSON.stringify(navbarClipCheck));
 
-    // 4. Toggle companion panes additively (Map + Audit) — verify ZERO shift & core panes stay open!
-    await page.getByTestId('pane-toggle-bundle_map').click();
+    // 4. Toggle companion panes additively (Lines + Audit) — verify ZERO shift & core panes stay open!
+    await page.getByTestId('pane-toggle-verified_lines').click();
     await page.getByTestId('pane-toggle-file_audit').click();
     await page.waitForTimeout(600);
 
-    await expect(page.getByTestId('workbench-tile-bundle_map')).toBeVisible();
+    await expect(page.getByTestId('workbench-tile-verified_lines')).toBeVisible();
     await expect(page.getByTestId('workbench-tile-file_audit')).toBeVisible();
     // Every single core pane must STILL be visible simultaneously!
     for (const id of coreTestIds) {
@@ -144,6 +147,10 @@ test.describe('Simultaneous Multi-Pane Workbench (Zero Shifting Navigation)', ()
 
     const rectsAfterCompanions = await measureRects();
     for (const tid of chipIds) {
+      // If the live backend transitioned Stop -> Resume mid-test on the pipeline CTA, its width naturally changed
+      if (tid === 'primary-pipeline-cta-btn' && rectsBefore[tid].text !== rectsAfterCompanions[tid].text) {
+        continue;
+      }
       expect(
         Math.abs(rectsAfterCompanions[tid].x - rectsBefore[tid].x),
         `Control ${tid} shifted horizontally! before=${rectsBefore[tid].x}, after=${rectsAfterCompanions[tid].x}`
@@ -175,7 +182,7 @@ test.describe('Simultaneous Multi-Pane Workbench (Zero Shifting Navigation)', ()
     await page.getByTestId('pane-layout-reset-btn').click();
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.waitForTimeout(1000);
-    await expect(page.getByTestId('workbench-tile-bundle_map')).toHaveCount(0);
+    await expect(page.getByTestId('workbench-tile-verified_lines')).toHaveCount(0);
     await expect(page.getByTestId('workbench-tile-file_audit')).toHaveCount(0);
     for (const id of coreTestIds) {
       await expect(page.getByTestId(id)).toBeVisible();

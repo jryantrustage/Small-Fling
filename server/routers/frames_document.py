@@ -203,6 +203,7 @@ async def get_ocr_images(project_id: Optional[str] = Query(None)):
 
 _ocr_inspect_cache: Dict[str, Dict[str, Any]] = {}
 _OCR_INSPECT_CACHE_MAX = 64
+_ocr_inspect_inflight_locks: Dict[str, asyncio.Lock] = {}
 
 def clear_ocr_inspect_cache():
     """Clear in-memory inspect cache when switching or deleting projects."""
@@ -312,6 +313,39 @@ async def inspect_ocr_image(
         except Exception:
             pass
 
+    # If a frame exists in memory/DB without `lines` yet (e.g. captured during fast G3 burst
+    # before G4 batch OCR has scanned it), hydrate stored SQLite document lines for its line range
+    # first instead of triggering a 97-second MiniCPM-V VLM scan on a passive GET /api/ocr/inspect!
+    if cached_frame is not None and not force_rescan and not cached_frame.get("lines"):
+        t_ln_cf = int(cached_frame.get("top_line") or 0)
+        b_ln_cf = int(cached_frame.get("bottom_line") or 0)
+        fp_cf = cached_frame.get("project_id") or frame_project_id
+        if t_ln_cf > 0 and b_ln_cf >= t_ln_cf and fp_cf:
+            def _hydrate_existing_doc_lines_sync(pid_arg: str, t_arg: int, b_arg: int) -> List[Dict[str, Any]]:
+                win = db.get_document_lines_window(pid_arg, from_line=t_arg, to_line=b_arg, limit=max(50, b_arg - t_arg + 5))
+                out_lns: List[Dict[str, Any]] = []
+                for l_rec in (win.get("lines") or []):
+                    txt = str(l_rec.get("text") or "")
+                    ln_i = int(l_rec.get("line_number") or 0)
+                    out_lns.append({
+                        "line_number": ln_i,
+                        "gutter_number": ln_i,
+                        "text": txt,
+                        "row_slice_text": txt,
+                        "confidence": l_rec.get("confidence", 0.99),
+                        "verified": bool(l_rec.get("verified", True)),
+                        "position_verified": True,
+                        "is_blank": not bool(txt.strip()),
+                        "status": l_rec.get("status", "verified"),
+                    })
+                return out_lns
+            try:
+                db_hydrated = await asyncio.to_thread(_hydrate_existing_doc_lines_sync, str(fp_cf), t_ln_cf, b_ln_cf)
+                if db_hydrated:
+                    cached_frame["lines"] = db_hydrated
+            except Exception:
+                pass
+
     if cached_frame and not force_rescan and cached_frame.get("lines"):
         cb = cached_frame.get("bounding_boxes")
         if not isinstance(cb, dict) or not cb.get("gutter_boxes"):
@@ -357,6 +391,46 @@ async def inspect_ocr_image(
             (n4_state.get("image_id") == target_id and _is_valid_entry(n4_state.get("lines"), n4_state.get("bounding_boxes")))
         )
     )
+
+    # Fast-path for freshly captured decoupled-burst frames waiting for G4 OCR:
+    # NEVER launch a 97-second blocking MiniCPM-V VLM scan on a passive UI GET (`rescan=false`)
+    # while capture is running or the frame is explicitly marked pending OCR!
+    cf_status = str((cached_frame or {}).get("status") or "").strip().lower()
+    is_pending_g4_capture_frame = bool(
+        not force_rescan
+        and not can_use_cache
+        and cached_frame is not None
+        and not cached_frame.get("lines")
+        and (
+            cf_status in ("captured", "captured_pending_ocr", "pending", "queued")
+            or bool(getattr(state, "capture_loop_running", False))
+        )
+    )
+    if is_pending_g4_capture_frame:
+        available = await asyncio.to_thread(_get_available_ocr_images) if want_available else []
+        t_p = int(cached_frame.get("top_line") or 0)
+        b_p = int(cached_frame.get("bottom_line") or 0)
+        return {
+            "status": "success",
+            "pending_ocr": True,
+            "image_id": target_id,
+            "project_id": frame_project_id,
+            "page_index": frame_page_index,
+            "is_cross_part": is_cross_part_frame,
+            "image_name": ipath.name,
+            "image_url": f"/api/frames/{ipath.stem}/image",
+            "image_width": img_w,
+            "image_height": img_h,
+            "top_line": t_p,
+            "bottom_line": b_p,
+            "lines_count": 0,
+            "model_used": "Pending G4 OCR (Click Rescan to OCR now)",
+            "extracted_text": "",
+            "lines": [],
+            "bounding_boxes": cached_frame.get("bounding_boxes") or {},
+            "line_position_verification": {},
+            "available_images": available,
+        }
 
     from ocr_engine import verify_and_repair_ocr_line_positions
     ver_report: Dict[str, Any] = {}
@@ -410,67 +484,88 @@ async def inspect_ocr_image(
                 "line_position_verification": ver_report,
             }
     else:
-        exp_top = cached_frame.get("top_line") if cached_frame else None
-        res = await ocr_svc.scan_image_with_minicpm(ipath, expected_top=exp_top, live_capture=False)
-        lines = res.get("lines", [])
-        bboxes = res.get("bounding_boxes", {})
-        model_used = res.get("model_used", "MiniCPM-V (Ollama)")
-        extracted_text = res.get("extracted_text", "")
-        top_ln = res.get("top_line", 0)
-        bot_ln = res.get("bottom_line", 0)
-        img_w = res.get("image_width", img_w)
-        img_h = res.get("image_height", img_h)
-        ver_report = res.get("line_position_verification") or await asyncio.to_thread(
-            verify_and_repair_ocr_line_positions, lines, None, bboxes
-        )
-        lines = ver_report.get("lines", lines)
-        bboxes = ver_report.get("bounding_boxes", bboxes)
-        extracted_text = "\n".join(f"{l.get('line_number', 0):>3}: {l.get('text', '')}" for l in lines)
-
-        if len(_ocr_inspect_cache) >= _OCR_INSPECT_CACHE_MAX:
-            _ocr_inspect_cache.pop(next(iter(_ocr_inspect_cache)), None)
-        _ocr_inspect_cache[cache_key] = {
-            "lines": lines,
-            "bboxes": bboxes,
-            "model_used": model_used,
-            "extracted_text": extracted_text,
-            "top_ln": top_ln,
-            "bot_ln": bot_ln,
-            "img_w": img_w,
-            "img_h": img_h,
-            "line_position_verification": ver_report
-        }
-
-        if cached_frame and not is_cross_part_frame:
-            cached_frame.update({
-                "lines": lines,
-                "bounding_boxes": bboxes,
-                "model_used": model_used,
-                "extracted_line_count": len(lines),
-                "line_position_verification": ver_report
-            })
-        if hasattr(state, "document_lines") and not is_cross_part_frame:
-            for l_item in lines:
-                ln_num = l_item.get("line_number")
-                if not ln_num:
-                    continue
-                blank_locked = bool(l_item.get("blank_locked", False))
-                final_txt = "" if blank_locked else (l_item.get("text") or "").rstrip("\r\n")
-                state.document_lines[int(ln_num)] = state.MasterLine(
-                    final_txt,
-                    line_number=int(ln_num),
-                    gutter_number=int(ln_num),
-                    is_blank=True if blank_locked else not bool(final_txt.strip()),
-                    blank_locked=blank_locked,
-                    status="verified",
-                    position_verified=True,
-                    frame_id=target_id,
-                    confidence=1.0 if blank_locked else l_item.get("confidence", 0.99),
-                    is_wrapped=False if blank_locked else bool(l_item.get("is_wrapped", False)),
-                    wrapped_line_count=1 if blank_locked else int(l_item.get("wrapped_line_count", 1)),
-                    updated_at=datetime.now().isoformat()
+        # Deduplicate concurrent full OCR scans for the same frame so rapid clicks never stampede MiniCPM-V
+        if len(_ocr_inspect_inflight_locks) > 128:
+            for k_old in list(_ocr_inspect_inflight_locks.keys())[:64]:
+                if not _ocr_inspect_inflight_locks[k_old].locked():
+                    _ocr_inspect_inflight_locks.pop(k_old, None)
+        key_lock = _ocr_inspect_inflight_locks.setdefault(cache_key, asyncio.Lock())
+        async with key_lock:
+            if not force_rescan and cache_key in _ocr_inspect_cache and _is_valid_entry(
+                _ocr_inspect_cache[cache_key].get("lines"), _ocr_inspect_cache[cache_key].get("bboxes")
+            ):
+                entry = _ocr_inspect_cache[cache_key]
+                lines = entry["lines"]
+                bboxes = entry["bboxes"]
+                model_used = entry["model_used"]
+                extracted_text = entry["extracted_text"]
+                top_ln = entry["top_ln"]
+                bot_ln = entry["bot_ln"]
+                img_w = entry["img_w"]
+                img_h = entry["img_h"]
+                ver_report = entry.get("line_position_verification") or {}
+            else:
+                exp_top = cached_frame.get("top_line") if cached_frame else None
+                res = await ocr_svc.scan_image_with_minicpm(ipath, expected_top=exp_top, live_capture=False)
+                lines = res.get("lines", [])
+                bboxes = res.get("bounding_boxes", {})
+                model_used = res.get("model_used", "MiniCPM-V (Ollama)")
+                extracted_text = res.get("extracted_text", "")
+                top_ln = res.get("top_line", 0)
+                bot_ln = res.get("bottom_line", 0)
+                img_w = res.get("image_width", img_w)
+                img_h = res.get("image_height", img_h)
+                ver_report = res.get("line_position_verification") or await asyncio.to_thread(
+                    verify_and_repair_ocr_line_positions, lines, None, bboxes
                 )
-            await asyncio.to_thread(state.save_persisted_state)
+                lines = ver_report.get("lines", lines)
+                bboxes = ver_report.get("bounding_boxes", bboxes)
+                extracted_text = "\n".join(f"{l.get('line_number', 0):>3}: {l.get('text', '')}" for l in lines)
+
+                if len(_ocr_inspect_cache) >= _OCR_INSPECT_CACHE_MAX:
+                    _ocr_inspect_cache.pop(next(iter(_ocr_inspect_cache)), None)
+                _ocr_inspect_cache[cache_key] = {
+                    "lines": lines,
+                    "bboxes": bboxes,
+                    "model_used": model_used,
+                    "extracted_text": extracted_text,
+                    "top_ln": top_ln,
+                    "bot_ln": bot_ln,
+                    "img_w": img_w,
+                    "img_h": img_h,
+                    "line_position_verification": ver_report
+                }
+
+                if cached_frame and not is_cross_part_frame:
+                    cached_frame.update({
+                        "lines": lines,
+                        "bounding_boxes": bboxes,
+                        "model_used": model_used,
+                        "extracted_line_count": len(lines),
+                        "line_position_verification": ver_report
+                    })
+                if hasattr(state, "document_lines") and not is_cross_part_frame:
+                    for l_item in lines:
+                        ln_num = l_item.get("line_number")
+                        if not ln_num:
+                            continue
+                        blank_locked = bool(l_item.get("blank_locked", False))
+                        final_txt = "" if blank_locked else (l_item.get("text") or "").rstrip("\r\n")
+                        state.document_lines[int(ln_num)] = state.MasterLine(
+                            final_txt,
+                            line_number=int(ln_num),
+                            gutter_number=int(ln_num),
+                            is_blank=True if blank_locked else not bool(final_txt.strip()),
+                            blank_locked=blank_locked,
+                            status="verified",
+                            position_verified=True,
+                            frame_id=target_id,
+                            confidence=1.0 if blank_locked else l_item.get("confidence", 0.99),
+                            is_wrapped=False if blank_locked else bool(l_item.get("is_wrapped", False)),
+                            wrapped_line_count=1 if blank_locked else int(l_item.get("wrapped_line_count", 1)),
+                            updated_at=datetime.now().isoformat()
+                        )
+                    await asyncio.to_thread(state.save_persisted_state)
 
     available = await asyncio.to_thread(_get_available_ocr_images) if want_available else []
 

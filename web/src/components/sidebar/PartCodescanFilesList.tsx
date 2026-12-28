@@ -9,6 +9,8 @@ import {
   File,
   FileCode2,
   FileText,
+  Folder,
+  FolderOpen,
   Keyboard,
   Layers,
   RefreshCw,
@@ -578,11 +580,107 @@ export function buildValidationAttributeChips(
 function extractDisplayDirPath(entry: CodescanIndexEntry): string {
   const explicitDir = String(entry.dir_path || '').trim();
   if (explicitDir && explicitDir !== '.' && explicitDir.toLowerCase() !== 'root') {
-    return normalizeRelPath(explicitDir).replace(/\/+$/, '');
+    return normalizeRelPath(explicitDir).replace(/^\/+|\/+$/g, '');
   }
-  const norm = normalizeRelPath(entry.normalized_path || entry.path).replace(/^[a-zA-Z]:\//, '');
+  const norm = normalizeRelPath(entry.normalized_path || entry.path).replace(/^[a-zA-Z]:\//, '').replace(/^\/+/, '');
   const lastSlash = norm.lastIndexOf('/');
   return lastSlash > 0 ? norm.slice(0, lastSlash) : '';
+}
+
+interface PartFolderTreeNode {
+  name: string;
+  fullPath: string;
+  depth: number;
+  folders: PartFolderTreeNode[];
+  files: Array<{ entry: CodescanIndexEntry; idx: number }>;
+  totalFiles: number;
+  matchedCount: number;
+  issueCount: number;
+  hasCapturing: boolean;
+}
+
+function buildNestedPartFileTree(
+  entries: CodescanIndexEntry[],
+  opts: { projectId?: string; partNumber: number; activeCaptureMatchKey: string; isCapturingPart: boolean }
+): { rootFiles: Array<{ entry: CodescanIndexEntry; idx: number }>; rootFolders: PartFolderTreeNode[] } {
+  const rootFiles: Array<{ entry: CodescanIndexEntry; idx: number }> = [];
+  const rootFolderMap = new Map<string, PartFolderTreeNode>();
+  const rootFolders: PartFolderTreeNode[] = [];
+  const folderChildrenMap = new WeakMap<PartFolderTreeNode, Map<string, PartFolderTreeNode>>();
+
+  const getOrCreateFolder = (
+    parentNode: PartFolderTreeNode | null,
+    segment: string,
+    fullPath: string,
+    depth: number
+  ): PartFolderTreeNode => {
+    const bucket = parentNode ? folderChildrenMap.get(parentNode)! : rootFolderMap;
+    const key = segment.toLowerCase();
+    let existing = bucket.get(key);
+    if (!existing) {
+      existing = {
+        name: segment,
+        fullPath,
+        depth,
+        folders: [],
+        files: [],
+        totalFiles: 0,
+        matchedCount: 0,
+        issueCount: 0,
+        hasCapturing: false,
+      };
+      bucket.set(key, existing);
+      folderChildrenMap.set(existing, new Map());
+      if (parentNode) parentNode.folders.push(existing);
+      else rootFolders.push(existing);
+    }
+    return existing;
+  };
+
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const entry = entries[idx];
+    const dirPath = extractDisplayDirPath(entry);
+    const segments = dirPath
+      ? dirPath
+          .split('/')
+          .map((s) => s.trim())
+          .filter((s) => Boolean(s) && s !== '.')
+      : [];
+
+    if (segments.length === 0) {
+      rootFiles.push({ entry, idx });
+      continue;
+    }
+
+    const status = resolveEntryChipStatus(entry);
+    const stableKey = `${opts.projectId || 'part'}_${opts.partNumber}_${(
+      entry.normalized_path ||
+      entry.path ||
+      entry.short_name ||
+      `f_${idx}`
+    ).toLowerCase()}`;
+    const isCapturingThis = Boolean(
+      opts.isCapturingPart && opts.activeCaptureMatchKey && opts.activeCaptureMatchKey === stableKey && status !== 'skipped'
+    );
+
+    let parent: PartFolderTreeNode | null = null;
+    let runningPath = '';
+    for (let d = 0; d < segments.length; d += 1) {
+      const seg = segments[d];
+      runningPath = runningPath ? `${runningPath}/${seg}` : seg;
+      const folderNode = getOrCreateFolder(parent, seg, runningPath, d);
+      folderNode.totalFiles += 1;
+      if (status === 'matched') folderNode.matchedCount += 1;
+      else if (status === 'mismatch' || status === 'error' || status === 'partial') folderNode.issueCount += 1;
+      if (isCapturingThis) folderNode.hasCapturing = true;
+      parent = folderNode;
+    }
+    if (parent) {
+      parent.files.push({ entry, idx });
+    }
+  }
+
+  return { rootFiles, rootFolders };
 }
 
 const JSON_EXTS = new Set(['.json', '.jsonc']);
@@ -788,6 +886,13 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
       return new Set();
     }
   });
+  const [collapsedFolderKeys, setCollapsedFolderKeys] = useState<Set<string>>(() => {
+    try {
+      return new Set(loadExplorerTreeState().collapsedPartFolderKeys);
+    } catch {
+      return new Set();
+    }
+  });
   const capturingRowRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledCaptureKeyRef = useRef<string>('');
 
@@ -797,7 +902,25 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
     setFilterQuery(saved.partFileFilters[partScopeKey] || '');
     setPartFramesExpanded(saved.expandedPartOnlyFramesKeys.includes(partScopeKey));
     setExpandedFileFrameKeys(new Set(saved.expandedFileFrameKeys));
+    setCollapsedFolderKeys(new Set(saved.collapsedPartFolderKeys));
   }, [partScopeKey]);
+
+  const toggleFolderCollapsed = (folderScopeKey: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCollapsedFolderKeys((prev) => {
+      const next = new Set(prev);
+      const savedSet = new Set(loadExplorerTreeState().collapsedPartFolderKeys);
+      if (next.has(folderScopeKey)) {
+        next.delete(folderScopeKey);
+        savedSet.delete(folderScopeKey);
+      } else {
+        next.add(folderScopeKey);
+        savedSet.add(folderScopeKey);
+      }
+      saveExplorerTreeState({ collapsedPartFolderKeys: Array.from(savedSet) });
+      return next;
+    });
+  };
 
   const updateFilterQuery = (nextQ: string) => {
     setFilterQuery(nextQ);
@@ -1099,6 +1222,17 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
       capturingRowRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     } catch {}
   }, [isCapturingPart, activeCaptureMatchKey]);
+
+  const nestedFileTree = useMemo(
+    () =>
+      buildNestedPartFileTree(filteredEntries, {
+        projectId,
+        partNumber,
+        activeCaptureMatchKey,
+        isCapturingPart,
+      }),
+    [filteredEntries, projectId, partNumber, activeCaptureMatchKey, isCapturingPart]
+  );
 
   if (effectiveEntries.length === 0 && partOnlyFrames.length === 0) {
     return (
@@ -1421,172 +1555,171 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
         </div>
       )}
 
-      {/* Scrollable sleek file pills; single click expands selected chip slightly to show color-coded validation attribute chips */}
-      <div className="part-codescan-files-scroll">
+      {/* Scrollable hierarchical nested folder tree; single click expands selected file chip to show color-coded validation attribute chips */}
+      <div className="part-codescan-files-scroll" data-testid={`part-folder-tree-${partNumber}`}>
         {filteredEntries.length === 0 ? (
           <div className="part-files-filter-empty">
             No files matching "{filterQuery}"
           </div>
         ) : (
-          filteredEntries.map((entry, idx) => {
-            const status = resolveEntryChipStatus(entry);
-            const isSkipped = status === 'skipped';
-            const attrChips = buildValidationAttributeChips(entry, status);
-            const tooltip = buildEntryTooltip(entry, status, attrChips);
-            const stableNodeKey = `${projectId || 'part'}_${partNumber}_${(
-              entry.normalized_path ||
-              entry.path ||
-              entry.short_name ||
-              `f_${idx}`
-            ).toLowerCase()}`;
-            const isSelected = activeSelection === stableNodeKey;
-            const isMatchedCurrentFile = Boolean(activeCaptureMatchKey && activeCaptureMatchKey === stableNodeKey);
-            const isCapturingThisFile = Boolean(isCapturingPart && isMatchedCurrentFile && !isSkipped);
-            const isPausedCurrentFile = Boolean(!isCapturingPart && isMatchedCurrentFile && !isSkipped);
-            const shortName = entry.short_name || entry.normalized_path || entry.path;
-            const dirPath = extractDisplayDirPath(entry);
-            const isLargeFile = Number(entry.size || 0) >= 200_000 || Number(entry.chars || 0) >= 200_000;
-            const displayReason =
-              (entry.mismatch_reasons && entry.mismatch_reasons[0]) ||
-              (entry.p0_mismatch_reasons && entry.p0_mismatch_reasons[0]) ||
-              '';
+          (() => {
+            const renderFileRow = (entry: CodescanIndexEntry, idx: number) => {
+              const status = resolveEntryChipStatus(entry);
+              const isSkipped = status === 'skipped';
+              const attrChips = buildValidationAttributeChips(entry, status);
+              const tooltip = buildEntryTooltip(entry, status, attrChips);
+              const stableNodeKey = `${projectId || 'part'}_${partNumber}_${(
+                entry.normalized_path ||
+                entry.path ||
+                entry.short_name ||
+                `f_${idx}`
+              ).toLowerCase()}`;
+              const isSelected = activeSelection === stableNodeKey;
+              const isMatchedCurrentFile = Boolean(activeCaptureMatchKey && activeCaptureMatchKey === stableNodeKey);
+              const isCapturingThisFile = Boolean(isCapturingPart && isMatchedCurrentFile && !isSkipped);
+              const isPausedCurrentFile = Boolean(!isCapturingPart && isMatchedCurrentFile && !isSkipped);
+              const shortName = entry.short_name || (entry.normalized_path || entry.path || '').split('/').pop() || entry.path;
+              const isLargeFile = Number(entry.size || 0) >= 200_000 || Number(entry.chars || 0) >= 200_000;
+              const displayReason =
+                (entry.mismatch_reasons && entry.mismatch_reasons[0]) ||
+                (entry.p0_mismatch_reasons && entry.p0_mismatch_reasons[0]) ||
+                '';
 
-            const passCnt = attrChips.filter(c => c.state === 'pass').length;
-            const failCnt = attrChips.filter(c => c.state === 'fail').length;
-            const warnCnt = attrChips.filter(c => c.state === 'warning').length;
-            const unvCnt = attrChips.filter(c => c.state === 'unverified').length;
-            const swarmStats = entry.swarm_stats;
-            const isSwarmVerifying = String(entry.swarm_status || swarmStats?.status || '').toLowerCase() === 'verifying';
-            const hasSwarmStats = Boolean(swarmStats && Number(swarmStats.compared || 0) > 0);
-            const swarmAllMatched = Boolean(hasSwarmStats && Number(swarmStats?.mismatched || 0) === 0 && swarmStats?.map_accurate);
+              const passCnt = attrChips.filter(c => c.state === 'pass').length;
+              const failCnt = attrChips.filter(c => c.state === 'fail').length;
+              const warnCnt = attrChips.filter(c => c.state === 'warning').length;
+              const unvCnt = attrChips.filter(c => c.state === 'unverified').length;
+              const swarmStats = entry.swarm_stats;
+              const isSwarmVerifying = String(entry.swarm_status || swarmStats?.status || '').toLowerCase() === 'verifying';
+              const hasSwarmStats = Boolean(swarmStats && Number(swarmStats.compared || 0) > 0);
+              const swarmAllMatched = Boolean(hasSwarmStats && Number(swarmStats?.mismatched || 0) === 0 && swarmStats?.map_accurate);
 
-            const fileFrames = framesByFileKey.get(stableNodeKey) || [];
-            const isFileFramesOpen = expandedFileFrameKeys.has(stableNodeKey);
+              const fileFrames = framesByFileKey.get(stableNodeKey) || [];
+              const isFileFramesOpen = expandedFileFrameKeys.has(stableNodeKey);
 
-            const canToggleSkip = Boolean(onToggleSkipFile && (projectId || (bundleId && partNumber > 0)));
-            const triggerSkipToggle = (e: React.MouseEvent) => {
-              e.stopPropagation();
-              if (!canToggleSkip || !onToggleSkipFile) return;
-              onToggleSkipFile({
-                projectId,
-                bundleId,
-                partNumber,
-                entry,
-                skipped: !isSkipped,
-              });
-            };
+              const canToggleSkip = Boolean(onToggleSkipFile && (projectId || (bundleId && partNumber > 0)));
+              const triggerSkipToggle = (e: React.MouseEvent) => {
+                e.stopPropagation();
+                if (!canToggleSkip || !onToggleSkipFile) return;
+                onToggleSkipFile({
+                  projectId,
+                  bundleId,
+                  partNumber,
+                  entry,
+                  skipped: !isSkipped,
+                });
+              };
 
-            return (
-              <div
-                key={stableNodeKey}
-                ref={isCapturingThisFile ? capturingRowRef : undefined}
-                className={`sidebar-map-file-row status-${status} ${isSelected ? 'selected expanded' : ''} ${isCapturingThisFile ? 'is-capturing' : ''} ${isPausedCurrentFile ? 'is-current-file' : ''}`}
-                data-testid="codescan-file-chip"
-                data-part-number={partNumber}
-                data-file-number={entry.file_number}
-                data-normalized-path={entry.normalized_path || entry.path}
-                data-index-populated={entry.index_populated === false ? 'false' : 'true'}
-                data-verification-status={status}
-                data-capturing={isCapturingThisFile ? 'true' : 'false'}
-                data-skipped={isSkipped ? 'true' : 'false'}
-                data-expanded={isSelected ? 'true' : 'false'}
-                data-full-path={entry.path}
-                title={tooltip}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  // On single click: select & expand this chip (automatically collapsing all other file chips).
-                  // Ignore the 2nd click of a double-click so the chip stays expanded seamlessly.
-                  if (e.detail >= 2) {
+              return (
+                <div
+                  key={stableNodeKey}
+                  ref={isCapturingThisFile ? capturingRowRef : undefined}
+                  className={`sidebar-map-file-row status-${status} ${isSelected ? 'selected expanded' : ''} ${isCapturingThisFile ? 'is-capturing' : ''} ${isPausedCurrentFile ? 'is-current-file' : ''}`}
+                  data-testid="codescan-file-chip"
+                  data-part-number={partNumber}
+                  data-file-number={entry.file_number}
+                  data-normalized-path={entry.normalized_path || entry.path}
+                  data-index-populated={entry.index_populated === false ? 'false' : 'true'}
+                  data-verification-status={status}
+                  data-capturing={isCapturingThisFile ? 'true' : 'false'}
+                  data-skipped={isSkipped ? 'true' : 'false'}
+                  data-expanded={isSelected ? 'true' : 'false'}
+                  data-full-path={entry.path}
+                  title={tooltip}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (e.detail >= 2) {
+                      updateSelection(stableNodeKey);
+                      return;
+                    }
                     updateSelection(stableNodeKey);
-                    return;
-                  }
-                  updateSelection(stableNodeKey);
-                  onSelectFile?.(entry, projectId, partNumber);
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  updateSelection(stableNodeKey);
-                  onOpenFileInAnalyzer?.(entry, projectId, partNumber);
-                }}
-              >
-                <div className="sidebar-map-file-row-main">
-                  {isCapturingThisFile && (
-                    <span className="codescan-capturing-dot" title="Currently being captured" />
-                  )}
-                  {renderFileTypeIcon(shortName, entry.type)}
-                  <span
-                    className={`sidebar-map-file-name ${isSkipped ? 'is-skipped-text' : ''}`}
-                    data-testid="codescan-file-name"
-                    data-full-path={entry.path}
-                    title={entry.path || entry.normalized_path || shortName}
-                  >
-                    {shortName}
-                  </span>
-                  {isCapturingThisFile && (
-                    <span className="codescan-capturing-pill" data-testid="codescan-file-capturing-badge" title={`Actively capturing ${shortName}${activeCaptureLine > 0 ? ` at Line ${activeCaptureLine.toLocaleString()}` : ''}`}>
-                      CAPTURING{activeCaptureLine > 0 ? ` · L${activeCaptureLine.toLocaleString()}` : ''}
-                    </span>
-                  )}
-                  {isSkipped && (
-                    <span className="codescan-skipped-pill" data-testid="codescan-file-skipped-badge" title={entry.skip_reason || 'Flagged to skip during capture'}>
-                      SKIPPED
-                    </span>
-                  )}
-                  {!isSkipped && isSwarmVerifying && (
-                    <span
-                      className="codescan-swarm-stat-pill is-verifying"
-                      data-testid="codescan-swarm-stat-pill"
-                      title="Background agent swarm verifying OCR, recreating sandbox file, and comparing _map.md attributes..."
-                    >
-                      SWARM…
-                    </span>
-                  )}
-                  {!isSkipped && !isSwarmVerifying && hasSwarmStats && swarmStats && (
-                    <span
-                      className={`codescan-swarm-stat-pill ${swarmAllMatched ? 'is-matched' : 'is-mismatch'}`}
-                      data-testid="codescan-swarm-stat-pill"
-                      data-swarm-compared={swarmStats.compared}
-                      data-swarm-matched={swarmStats.matched}
-                      data-sandbox-matched={swarmStats.sandbox_matched ? 'true' : 'false'}
-                      title={[
-                        `File Swarm Verification: ${swarmStats.matched}/${swarmStats.compared} attributes matched (${swarmStats.accuracy_pct}%)`,
-                        `Sandbox File: ${swarmStats.sandbox_exists ? `${swarmStats.sandbox_lines}L · ${swarmStats.sandbox_bytes} B (${swarmStats.sandbox_matched ? 'EXACT ✔' : 'DELTA'})` : 'Not created'}`,
-                        `_map.md JSON Accuracy: ${swarmStats.map_accurate ? 'ACCURATE ✔' : 'DISCREPANCY'}`,
-                      ].join('\n')}
-                    >
-                      {swarmStats.matched}/{swarmStats.compared}{swarmAllMatched ? '✓' : 'Δ'}{swarmStats.sandbox_matched ? '·SBX' : ''}
-                    </span>
-                  )}
-                  {dirPath && !isCapturingThisFile && !isSkipped && !hasSwarmStats && !isSwarmVerifying && (
-                    <span className="sidebar-map-file-dir" title={dirPath}>
-                      {dirPath}
-                    </span>
-                  )}
-                  <span className="sidebar-map-file-metrics" data-testid="codescan-file-metrics">
-                    {fileFrames.length > 0 && (
-                      <button
-                        type="button"
-                        className={`file-frames-nest-pill ${isFileFramesOpen ? 'open' : ''}`}
-                        data-testid="file-frames-toggle-btn"
-                        data-file-number={entry.file_number}
-                        onClick={(e) => toggleFileFramesExpanded(stableNodeKey, e)}
-                        title={
-                          isFileFramesOpen
-                            ? `Hide ${fileFrames.length} nested frame(s) for ${shortName}`
-                            : `Show ${fileFrames.length} nested source frame(s) covering ${shortName}`
-                        }
-                      >
-                        {isFileFramesOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
-                        <Camera size={9} />
-                        <span>{fileFrames.length}</span>
-                      </button>
+                    onSelectFile?.(entry, projectId, partNumber);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    updateSelection(stableNodeKey);
+                    onOpenFileInAnalyzer?.(entry, projectId, partNumber);
+                  }}
+                >
+                  <div className="sidebar-map-file-row-main">
+                    {isCapturingThisFile && (
+                      <span className="codescan-capturing-dot" title="Currently being captured" />
                     )}
-                    <span data-testid="codescan-attr-lines">
-                      {Number(entry.lines || 0).toLocaleString()}L
+                    {renderFileTypeIcon(shortName, entry.type)}
+                    <span
+                      className={`sidebar-map-file-name ${isSkipped ? 'is-skipped-text' : ''}`}
+                      data-testid="codescan-file-name"
+                      data-full-path={entry.path}
+                      title={entry.path || entry.normalized_path || shortName}
+                    >
+                      {shortName}
                     </span>
-                    <span data-testid="codescan-attr-size">
-                      {formatBytesUltraCompact(Number(entry.size || 0))}
-                    </span>
+                    {isCapturingThisFile && (
+                      <span className="codescan-capturing-pill" data-testid="codescan-file-capturing-badge" title={`Actively capturing ${shortName}${activeCaptureLine > 0 ? ` at Line ${activeCaptureLine.toLocaleString()}` : ''}`}>
+                        CAPTURING{activeCaptureLine > 0 ? ` · L${activeCaptureLine.toLocaleString()}` : ''}
+                      </span>
+                    )}
+                    {isSkipped && (
+                      <span className="codescan-skipped-pill" data-testid="codescan-file-skipped-badge" title={entry.skip_reason || 'Flagged to skip during capture'}>
+                        SKIPPED
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="sidebar-map-file-subrow">
+                    <div className="sidebar-map-file-subrow-left">
+                      {fileFrames.length > 0 && (
+                        <button
+                          type="button"
+                          className={`file-frames-nest-pill ${isFileFramesOpen ? 'open' : ''}`}
+                          data-testid="file-frames-toggle-btn"
+                          data-file-number={entry.file_number}
+                          onClick={(e) => toggleFileFramesExpanded(stableNodeKey, e)}
+                          title={
+                            isFileFramesOpen
+                              ? `Hide ${fileFrames.length} nested frame(s) for ${shortName}`
+                              : `Show ${fileFrames.length} nested source frame(s) covering ${shortName}`
+                          }
+                        >
+                          {isFileFramesOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
+                          <Camera size={9} />
+                          <span>{fileFrames.length}</span>
+                        </button>
+                      )}
+                      <span className="sidebar-map-file-metrics" data-testid="codescan-file-metrics">
+                        <span data-testid="codescan-attr-lines">
+                          {Number(entry.lines || 0).toLocaleString()}L
+                        </span>
+                        <span data-testid="codescan-attr-size">
+                          {formatBytesUltraCompact(Number(entry.size || 0))}
+                        </span>
+                      </span>
+                      {!isSkipped && isSwarmVerifying && (
+                        <span
+                          className="codescan-swarm-stat-pill is-verifying"
+                          data-testid="codescan-swarm-stat-pill"
+                          title="Background agent swarm verifying OCR, recreating sandbox file, and comparing _map.md attributes..."
+                        >
+                          SWARM…
+                        </span>
+                      )}
+                      {!isSkipped && !isSwarmVerifying && hasSwarmStats && swarmStats && (
+                        <span
+                          className={`codescan-swarm-stat-pill ${swarmAllMatched ? 'is-matched' : 'is-mismatch'}`}
+                          data-testid="codescan-swarm-stat-pill"
+                          data-swarm-compared={swarmStats.compared}
+                          data-swarm-matched={swarmStats.matched}
+                          data-sandbox-matched={swarmStats.sandbox_matched ? 'true' : 'false'}
+                          title={[
+                            `File Swarm Verification: ${swarmStats.matched}/${swarmStats.compared} attributes matched (${swarmStats.accuracy_pct}%)`,
+                            `Sandbox File: ${swarmStats.sandbox_exists ? `${swarmStats.sandbox_lines}L · ${swarmStats.sandbox_bytes} B (${swarmStats.sandbox_matched ? 'EXACT ✔' : 'DELTA'})` : 'Not created'}`,
+                            `_map.md JSON Accuracy: ${swarmStats.map_accurate ? 'ACCURATE ✔' : 'DISCREPANCY'}`,
+                          ].join('\n')}
+                        >
+                          {swarmStats.matched}/{swarmStats.compared}{swarmAllMatched ? '✓' : 'Δ'}{swarmStats.sandbox_matched ? '·SBX' : ''}
+                        </span>
+                      )}
+                    </div>
                     {canToggleSkip && (
                       <button
                         type="button"
@@ -1604,84 +1737,143 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                         {isSkipped ? <RotateCcw size={10} /> : <SkipForward size={10} />}
                       </button>
                     )}
-                  </span>
-                </div>
-
-                {(status === 'mismatch' || status === 'error' || status === 'partial') && displayReason && (
-                  <div className="codescan-file-mismatch-note" data-testid="codescan-file-mismatch-note">
-                    {displayReason}
                   </div>
-                )}
 
-                {isSelected && (
-                  <div
-                    className="codescan-validation-details"
-                    data-testid="codescan-validation-details"
-                    onClick={e => e.stopPropagation()}
-                  >
-                    <div className="codescan-validation-header">
-                      <span
-                        className="codescan-validation-summary"
-                        title={`Validation attribute breakdown: ${passCnt} pass, ${failCnt} fail, ${warnCnt} other issue, ${unvCnt} unverified`}
-                      >
-                        {isSkipped
-                          ? `Skipped · L${entry.start_line}–L${entry.end_line} (capture jumps to next file)`
-                          : isLoadingValidation || isVerifying
-                          ? 'Loading validation…'
-                          : hasSwarmStats && swarmStats
-                          ? `Swarm ${swarmStats.matched}/${swarmStats.compared} (${swarmStats.accuracy_pct}%) · SBX ${swarmStats.sandbox_exists ? `${swarmStats.sandbox_lines}L/${formatBytesUltraCompact(swarmStats.sandbox_bytes)}` : '—'}`
-                          : `Exp / Det · ${passCnt}✓${failCnt > 0 ? ` ${failCnt}✕` : ''}${warnCnt > 0 ? ` ${warnCnt}!` : ''}${unvCnt > 0 ? ` ${unvCnt}?` : ''}`}
-                      </span>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        {canToggleSkip && (
-                          <button
-                            type="button"
-                            className={`codescan-validation-skip-pill ${isSkipped ? 'is-unskip' : ''}`}
-                            onClick={triggerSkipToggle}
-                            title={isSkipped ? 'Restore file to capture pipeline' : 'Flag file to skip & jump to next file start'}
-                          >
-                            {isSkipped ? <><RotateCcw size={9} /><span>Unskip</span></> : <><SkipForward size={9} /><span>Skip file</span></>}
-                          </button>
-                        )}
+                  {(status === 'mismatch' || status === 'error' || status === 'partial') && displayReason && (
+                    <div className="codescan-file-mismatch-note" data-testid="codescan-file-mismatch-note">
+                      {displayReason}
+                    </div>
+                  )}
+
+                  {isSelected && (
+                    <div
+                      className="codescan-validation-details"
+                      data-testid="codescan-validation-details"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <div className="codescan-validation-header">
                         <span
-                          className="codescan-validation-ide-hint"
-                          title="Double-click this file chip to switch to Analyzer & Sandbox IDE"
+                          className="codescan-validation-summary"
+                          title={`Validation attribute breakdown: ${passCnt} pass, ${failCnt} fail, ${warnCnt} other issue, ${unvCnt} unverified`}
                         >
-                          2× → IDE
+                          {isSkipped
+                            ? `Skipped · L${entry.start_line}–L${entry.end_line} (capture jumps to next file)`
+                            : isLoadingValidation || isVerifying
+                            ? 'Loading validation…'
+                            : hasSwarmStats && swarmStats
+                            ? `Swarm ${swarmStats.matched}/${swarmStats.compared} (${swarmStats.accuracy_pct}%) · SBX ${swarmStats.sandbox_exists ? `${swarmStats.sandbox_lines}L/${formatBytesUltraCompact(swarmStats.sandbox_bytes)}` : '—'}`
+                            : `Exp / Det · ${passCnt}✓${failCnt > 0 ? ` ${failCnt}✕` : ''}${warnCnt > 0 ? ` ${warnCnt}!` : ''}${unvCnt > 0 ? ` ${unvCnt}?` : ''}`}
                         </span>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          {canToggleSkip && (
+                            <button
+                              type="button"
+                              className={`codescan-validation-skip-pill ${isSkipped ? 'is-unskip' : ''}`}
+                              onClick={triggerSkipToggle}
+                              title={isSkipped ? 'Restore file to capture pipeline' : 'Flag file to skip & jump to next file start'}
+                            >
+                              {isSkipped ? <><RotateCcw size={9} /><span>Unskip</span></> : <><SkipForward size={9} /><span>Skip file</span></>}
+                            </button>
+                          )}
+                          <span
+                            className="codescan-validation-ide-hint"
+                            title="Double-click this file chip to switch to Analyzer & Sandbox IDE"
+                          >
+                            2× → IDE
+                          </span>
+                        </div>
+                      </div>
+                      <div className="codescan-validation-chips-row">
+                        {attrChips.map(chip => (
+                          <span
+                            key={chip.key}
+                            className={`codescan-attr-tiny-chip attr-chip-${chip.state}`}
+                            data-testid="codescan-validation-chip"
+                            data-attr-key={chip.key}
+                            data-chip-state={chip.state}
+                            title={chip.tooltip}
+                          >
+                            {chip.compactText}
+                          </span>
+                        ))}
                       </div>
                     </div>
-                    <div className="codescan-validation-chips-row">
-                      {attrChips.map(chip => (
-                        <span
-                          key={chip.key}
-                          className={`codescan-attr-tiny-chip attr-chip-${chip.state}`}
-                          data-testid="codescan-validation-chip"
-                          data-attr-key={chip.key}
-                          data-chip-state={chip.state}
-                          title={chip.tooltip}
-                        >
-                          {chip.compactText}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  )}
 
-                {/* Nested Source Frames directly under this file */}
-                {isFileFramesOpen && fileFrames.length > 0 && (
-                  <div
-                    className="sidebar-nested-frames-list file-level"
-                    data-testid="file-nested-frames-list"
-                    data-file-number={entry.file_number}
-                    onClick={(e) => e.stopPropagation()}
+                  {/* Nested Source Frames directly under this file */}
+                  {isFileFramesOpen && fileFrames.length > 0 && (
+                    <div
+                      className="sidebar-nested-frames-list file-level"
+                      data-testid="file-nested-frames-list"
+                      data-file-number={entry.file_number}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {fileFrames.map((ff, fIdx) => renderNestedFrameItem(ff, fIdx, `file_${entry.file_number}`))}
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            const renderFolderNode = (folder: PartFolderTreeNode): React.ReactNode => {
+              const folderScopeKey = `${partScopeKey}::${folder.fullPath.toLowerCase()}`;
+              const isExpanded = Boolean(filterQuery.trim()) || !collapsedFolderKeys.has(folderScopeKey);
+              const healthState = folder.hasCapturing
+                ? 'capturing'
+                : folder.issueCount > 0
+                ? 'issue'
+                : folder.matchedCount > 0 && folder.matchedCount === folder.totalFiles
+                ? 'matched'
+                : 'pending';
+
+              return (
+                <div
+                  key={folderScopeKey}
+                  className={`part-folder-tree-group depth-${Math.min(folder.depth, 6)} ${isExpanded ? 'is-open' : 'is-collapsed'}`}
+                  data-testid="codescan-folder-node"
+                  data-folder-path={folder.fullPath}
+                  data-depth={folder.depth}
+                  data-expanded={isExpanded ? 'true' : 'false'}
+                >
+                  <button
+                    type="button"
+                    className={`part-folder-row health-${healthState}`}
+                    data-testid="codescan-folder-toggle-btn"
+                    data-folder-path={folder.fullPath}
+                    aria-expanded={isExpanded}
+                    onClick={(e) => toggleFolderCollapsed(folderScopeKey, e)}
+                    title={`${folder.fullPath}/ (${folder.totalFiles} file${folder.totalFiles === 1 ? '' : 's'}${folder.matchedCount > 0 ? ` · ${folder.matchedCount} matched` : ''}${folder.issueCount > 0 ? ` · ${folder.issueCount} issue` : ''})`}
                   >
-                    {fileFrames.map((ff, fIdx) => renderNestedFrameItem(ff, fIdx, `file_${entry.file_number}`))}
-                  </div>
-                )}
-              </div>
+                    <span className="part-folder-chevron">
+                      {isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                    </span>
+                    {isExpanded ? (
+                      <FolderOpen size={12} color="#f59e0b" style={{ flexShrink: 0 }} />
+                    ) : (
+                      <Folder size={12} color="#d97706" style={{ flexShrink: 0 }} />
+                    )}
+                    <span className="part-folder-name">{folder.name}</span>
+                    <span className="part-folder-count">{folder.totalFiles}</span>
+                    <span className={`part-folder-health-dot dot-${healthState}`} />
+                  </button>
+
+                  {isExpanded && (
+                    <div className="part-folder-children" data-testid="codescan-folder-children">
+                      {folder.folders.map((sub) => renderFolderNode(sub))}
+                      {folder.files.map(({ entry, idx }) => renderFileRow(entry, idx))}
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            return (
+              <>
+                {nestedFileTree.rootFolders.map((folder) => renderFolderNode(folder))}
+                {nestedFileTree.rootFiles.map(({ entry, idx }) => renderFileRow(entry, idx))}
+              </>
             );
-          })
+          })()
         )}
       </div>
     </div>

@@ -720,6 +720,21 @@ class SessionManager:
         self._container_factory: Optional[Callable[[], Dict[str, Any]]] = None
         self._device_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
         self._session_counter: int = 1
+        # Short-TTL fingerprint-validated single-flight cache for list_sessions() so concurrent pollers
+        # never stampede SQLite or hold self._lock while summarizing sessions.
+        self._list_cache_lock = threading.Lock()
+        self._list_compute_lock = threading.Lock()
+        self._list_cache_ts: float = 0.0
+        self._list_cache_fp: Any = None
+        self._list_cache_items: Optional[List[Dict[str, Any]]] = None
+        self._list_cache_version: int = 0
+
+    def _invalidate_list_cache(self) -> None:
+        with self._list_cache_lock:
+            self._list_cache_version += 1
+            self._list_cache_ts = 0.0
+            self._list_cache_fp = None
+            self._list_cache_items = None
 
     def register_default_session(
         self,
@@ -765,9 +780,9 @@ class SessionManager:
         }
 
     def get_session(self, session_id: Optional[str] = None) -> Optional[SessionContext]:
+        # Lock-free O(1) dict lookup so FastAPI middleware / event loop NEVER stalls on worker threads.
         sid = sanitize_session_id(session_id or get_current_session_id())
-        with self._lock:
-            return self._sessions.get(sid)
+        return self._sessions.get(sid)
 
     def get_or_create_session(
         self,
@@ -813,6 +828,7 @@ class SessionManager:
                 ctx.touch()
 
         if created:
+            self._invalidate_list_cache()
             self._persist_session_metadata(ctx)
             if sid != DEFAULT_SESSION_ID and not ctx.hydrated:
                 self._hydrate_session_from_db(ctx)
@@ -875,11 +891,11 @@ class SessionManager:
             pass
 
     def get_current_session(self) -> SessionContext:
+        # Lock-free fast path prevents state.__getattribute__ on the event loop from blocking on self._lock.
         sid = get_current_session_id()
-        with self._lock:
-            ctx = self._sessions.get(sid)
-            if ctx is not None and not ctx.terminated:
-                return ctx
+        ctx = self._sessions.get(sid)
+        if ctx is not None and not ctx.terminated:
+            return ctx
         return self.get_or_create_session(sid, touch=False)
 
     def create_new_session(
@@ -923,6 +939,7 @@ class SessionManager:
             if device_serial is not None:
                 ctx.device_serial = device_serial.strip()
             ctx.touch()
+        self._invalidate_list_cache()
         self._persist_session_metadata(ctx)
         if active_project_id is not None:
             self._hydrate_session_from_db(ctx)
@@ -1650,6 +1667,7 @@ class SessionManager:
                 self.clear_deleted_project_from_sessions(d_pid)
             except Exception:
                 pass
+        self._invalidate_list_cache()
 
         return {
             "found": True,
@@ -1667,59 +1685,139 @@ class SessionManager:
 
     def remove_session(self, session_id: str) -> bool:
         res = self.remove_session_with_cleanup(session_id)
+        self._invalidate_list_cache()
         return bool(res.get("found"))
 
-    def list_sessions(self, current_session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list_sessions(self, current_session_id: Optional[str] = None, *, bypass_cache: bool = False) -> List[Dict[str, Any]]:
         eff_cur = sanitize_session_id(current_session_id or get_current_session_id())
+
+        # Snapshot live SessionContext references under self._lock for MICROSECONDS ONLY!
+        # NEVER hold self._lock while running ctx.to_summary_dict() (which executes SQLite & disk I/O),
+        # otherwise get_session()/get_current_session() on the FastAPI event loop stalls for 5+ seconds.
+        ensure_default = False
         with self._lock:
-            # Ensure default session is always present
             if DEFAULT_SESSION_ID not in self._sessions:
-                self.get_or_create_session(DEFAULT_SESSION_ID, touch=False)
+                ensure_default = True
+            else:
+                live_ctxs = [ctx for ctx in self._sessions.values() if not ctx.terminated]
+        if ensure_default:
+            self.get_or_create_session(DEFAULT_SESSION_ID, touch=False)
+            with self._lock:
+                live_ctxs = [ctx for ctx in self._sessions.values() if not ctx.terminated]
+
+        # Build an O(N) microsecond fingerprint combining DB mtime + live in-memory session state
+        # so the 1.2s single-flight cache coalesces concurrent polls with 0ms staleness on mutations.
+        db_sig: Tuple[str, int, int] = ("", 0, 0)
+        try:
+            import db as _db
+            db_p = Path(_db.DB_PATH)
+            st = db_p.stat() if db_p.exists() else None
+            wal_p = Path(str(db_p) + "-wal")
+            wst = wal_p.stat() if wal_p.exists() else None
+            db_sig = (
+                str(db_p),
+                int(st.st_mtime_ns) if st else 0,
+                int(wst.st_mtime_ns) if wst else 0,
+            )
+        except Exception:
+            pass
+        fp = (
+            db_sig,
+            self._list_cache_version,
+            tuple(
+                (
+                    c.session_id,
+                    c.name,
+                    c.active_project_id,
+                    c.detached,
+                    bool(c.capture_loop_running),
+                    bool(c.bundle_detect_running),
+                    c.is_any_dag_running(),
+                    len(c.captured_frames) if c.captured_frames is not None else 0,
+                    len(c.document_lines) if c.document_lines is not None else 0,
+                )
+                for c in live_ctxs
+            ),
+        )
+
+        def _try_cached() -> Optional[List[Dict[str, Any]]]:
+            if bypass_cache:
+                return None
+            now_m = time.monotonic()
+            with self._list_cache_lock:
+                if (
+                    self._list_cache_items is not None
+                    and self._list_cache_fp == fp
+                    and (now_m - self._list_cache_ts) < 1.2
+                ):
+                    return [
+                        {**item, "is_current": (item.get("session_id") == eff_cur)}
+                        for item in self._list_cache_items
+                    ]
+            return None
+
+        hit = _try_cached()
+        if hit is not None:
+            return hit
+
+        # Single-flight computation lock (completely separate from self._lock so event-loop reads never block!)
+        with self._list_compute_lock:
+            hit2 = _try_cached()
+            if hit2 is not None:
+                return hit2
+
+            ver_before = self._list_cache_version
             items = [
                 ctx.to_summary_dict(current_session_id=eff_cur)
-                for ctx in list(self._sessions.values())
+                for ctx in live_ctxs
                 if not ctx.terminated
             ]
-        items.sort(key=lambda s: (0 if s["is_default"] else 1, s.get("created_at") or ""))
+            items.sort(key=lambda s: (0 if s["is_default"] else 1, s.get("created_at") or ""))
 
-        # STRICT SINGLE-CAPTURE INVARIANT:
-        # Designate ONLY ONE single stage & ONE single project across all stages as "capturing",
-        # and designate ALL other stages and projects as "analyzing".
-        capturing_stage: Optional[Dict[str, Any]] = None
-        for item in items:
-            if item.get("capture_loop_running") or item.get("p0_running") or item.get("auto_pipeline_running"):
-                capturing_stage = item
-                break
-        if capturing_stage is None:
+            # STRICT SINGLE-CAPTURE INVARIANT:
+            # Designate ONLY ONE single stage & ONE single project across all stages as "capturing",
+            # and designate ALL other stages and projects as "analyzing".
+            capturing_stage: Optional[Dict[str, Any]] = None
             for item in items:
-                if item.get("is_any_dag_running"):
+                if item.get("capture_loop_running") or item.get("p0_running") or item.get("auto_pipeline_running"):
                     capturing_stage = item
                     break
-        if capturing_stage is None and items:
-            capturing_stage = next((item for item in items if item.get("is_default")), items[0])
+            if capturing_stage is None:
+                for item in items:
+                    if item.get("is_any_dag_running"):
+                        capturing_stage = item
+                        break
+            if capturing_stage is None and items:
+                capturing_stage = next((item for item in items if item.get("is_default")), items[0])
 
-        capturing_sid = capturing_stage.get("session_id") if capturing_stage else None
-        capturing_pid: Optional[str] = None
-        if capturing_stage:
-            capturing_pid = capturing_stage.get("active_project_id") or None
-            if not capturing_pid and isinstance(capturing_stage.get("projects_summary"), list) and capturing_stage["projects_summary"]:
-                first_act = next((p for p in capturing_stage["projects_summary"] if p.get("is_active")), capturing_stage["projects_summary"][0])
-                capturing_pid = first_act.get("project_id") or None
+            capturing_sid = capturing_stage.get("session_id") if capturing_stage else None
+            capturing_pid: Optional[str] = None
+            if capturing_stage:
+                capturing_pid = capturing_stage.get("active_project_id") or None
+                if not capturing_pid and isinstance(capturing_stage.get("projects_summary"), list) and capturing_stage["projects_summary"]:
+                    first_act = next((p for p in capturing_stage["projects_summary"] if p.get("is_active")), capturing_stage["projects_summary"][0])
+                    capturing_pid = first_act.get("project_id") or None
 
-        for item in items:
-            is_cap_stage = bool(capturing_sid and item.get("session_id") == capturing_sid)
-            item["stage_role"] = "capturing" if is_cap_stage else "analyzing"
-            item["capturing_project_id"] = capturing_pid if is_cap_stage else None
-            projs = item.get("projects_summary")
-            if isinstance(projs, list):
-                for pr in projs:
-                    if isinstance(pr, dict):
-                        pr["project_role"] = (
-                            "capturing"
-                            if (is_cap_stage and capturing_pid and pr.get("project_id") == capturing_pid)
-                            else "analyzing"
-                        )
-        return items
+            for item in items:
+                is_cap_stage = bool(capturing_sid and item.get("session_id") == capturing_sid)
+                item["stage_role"] = "capturing" if is_cap_stage else "analyzing"
+                item["capturing_project_id"] = capturing_pid if is_cap_stage else None
+                projs = item.get("projects_summary")
+                if isinstance(projs, list):
+                    for pr in projs:
+                        if isinstance(pr, dict):
+                            pr["project_role"] = (
+                                "capturing"
+                                if (is_cap_stage and capturing_pid and pr.get("project_id") == capturing_pid)
+                                else "analyzing"
+                            )
+
+            with self._list_cache_lock:
+                if self._list_cache_version == ver_before:
+                    self._list_cache_fp = fp
+                    self._list_cache_items = [dict(it) for it in items]
+                    self._list_cache_ts = time.monotonic()
+            return items
 
     def clear_deleted_project_from_sessions(
         self,

@@ -43,13 +43,17 @@ import type { ProjectData } from '../../types';
 export type PipelineGroupCode = 'G1' | 'G2' | 'G3' | 'G4' | 'G5' | 'R';
 export type GroupScopeFilter = 'all' | PipelineGroupCode;
 
-interface AtomicActionSpec {
+export type DagInspectionTarget =
+  | { kind: 'node'; nodeId: string }
+  | { kind: 'connector'; from: string; to: string };
+
+export interface AtomicActionSpec {
   key: string;
   label: string;
   handler: string;
 }
 
-interface NodeCanvasPlacement {
+export interface NodeCanvasPlacement {
   id: string;
   groupCode: PipelineGroupCode;
   x: number;
@@ -62,7 +66,7 @@ interface NodeCanvasPlacement {
   actions: AtomicActionSpec[];
 }
 
-interface GroupStageBox {
+export interface GroupStageBox {
   code: PipelineGroupCode;
   groupId: DagGroup;
   title: string;
@@ -74,7 +78,7 @@ interface GroupStageBox {
   h: number;
 }
 
-interface TriggerNodeBox {
+export interface TriggerNodeBox {
   id: string;
   title: string;
   subtitle: string;
@@ -86,7 +90,7 @@ interface TriggerNodeBox {
   targets: string[];
 }
 
-interface DataStoreBox {
+export interface DataStoreBox {
   id: string;
   title: string;
   tables: string;
@@ -104,7 +108,7 @@ interface DataStoreBox {
 const CANVAS_W = 1680;
 const CANVAS_H = 1044;
 
-const GROUP_STAGES: GroupStageBox[] = [
+export const GROUP_STAGES: GroupStageBox[] = [
   {
     code: 'G1',
     groupId: 'bundle_map_acquisition',
@@ -173,7 +177,7 @@ const GROUP_STAGES: GroupStageBox[] = [
   },
 ];
 
-const TRIGGER_NODES: TriggerNodeBox[] = [
+export const TRIGGER_NODES: TriggerNodeBox[] = [
   {
     id: 'trig_entry',
     title: 'Pipeline Entry & Auto-New',
@@ -231,7 +235,7 @@ const TRIGGER_NODES: TriggerNodeBox[] = [
   },
 ];
 
-const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
+export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   // G1 · Bundle & Map (5 nodes in 3 top + 2 bottom inside x:20..564, y:148..460)
   {
     id: 'markdown_file_change',
@@ -585,7 +589,7 @@ const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   },
 ];
 
-const DATA_STORES: DataStoreBox[] = [
+export const DATA_STORES: DataStoreBox[] = [
   {
     id: 'store_sessions_projects',
     title: 'stages & projects',
@@ -683,7 +687,7 @@ const DATA_STORES: DataStoreBox[] = [
   },
 ];
 
-interface FlowEdgeSpec {
+export interface FlowEdgeSpec {
   from: string;
   to: string;
   label?: string;
@@ -695,7 +699,7 @@ interface FlowEdgeSpec {
   hasSemaphore?: boolean;
 }
 
-const PIPELINE_EDGES: FlowEdgeSpec[] = [
+export const PIPELINE_EDGES: FlowEdgeSpec[] = [
   // G1 internal
   { from: 'markdown_file_change', to: 'part_metadata_scan', accent: '#a78bfa' },
   { from: 'part_metadata_scan', to: 'map_position_verify', accent: '#a78bfa' },
@@ -740,6 +744,7 @@ export interface ComprehensiveDagCanvasProps {
   targetTotalLines: number;
   frontierBottomLine: number;
   selectedNodeId?: string | null;
+  selectedConnector?: { from: string; to: string } | null;
   runningNodeId: string | null;
   runningPhase: number | string | null;
   stoppingPhase: PipelineGroupCode | null;
@@ -754,6 +759,7 @@ export interface ComprehensiveDagCanvasProps {
   isGroupRunning: (code: PipelineGroupCode) => boolean;
   isEdgeConnected: (from: string, to: string) => boolean;
   onClickNode: (nodeId: string) => void;
+  onSelectConnector?: (from: string, to: string) => void;
   onRunGroup: (code: PipelineGroupCode) => void;
   onStopGroup: (code: PipelineGroupCode) => void;
   onOpenGroupConfig: (groupId: DagGroup, code: PipelineGroupCode, title: string) => void;
@@ -783,6 +789,7 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
   targetTotalLines,
   frontierBottomLine,
   selectedNodeId,
+  selectedConnector,
   runningNodeId,
   runningPhase,
   stoppingPhase,
@@ -793,6 +800,7 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
   isGroupRunning,
   isEdgeConnected,
   onClickNode,
+  onSelectConnector,
   onRunGroup,
   onStopGroup,
   onOpenGroupConfig,
@@ -1411,7 +1419,6 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
             width={CANVAS_W}
             height={CANVAS_H}
             viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-            aria-hidden="true"
           >
             <defs>
               {[
@@ -1545,36 +1552,73 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
                             : edge.accent === '#f472b6'
                               ? 'url(#arr-pink)'
                               : 'url(#arr-sky)';
+              const isEdgeSelected = Boolean(
+                selectedConnector && selectedConnector.from === edge.from && selectedConnector.to === edge.to
+              );
+              const edgeTooltip = `${edge.bridgeLabel || edge.label || `${edge.from} → ${edge.to}`} (${connected ? 'LINKED' : 'SEVERED'}) — Click to inspect connector in right sidebar`;
+              const handleEdgeClick = (ev: React.MouseEvent) => {
+                ev.stopPropagation();
+                if (onSelectConnector) onSelectConnector(edge.from, edge.to);
+                else onToggleConnector(edge.from, edge.to, !connected);
+              };
               return (
-                <g key={`edge_${edge.from}_${edge.to}`} opacity={dimmed ? 0.14 : 1}>
+                <g
+                  key={`edge_${edge.from}_${edge.to}`}
+                  opacity={dimmed && !isEdgeSelected ? 0.14 : 1}
+                  className={`cdag-edge-group ${isEdgeSelected ? 'is-selected' : ''}`}
+                  data-interactive="true"
+                  data-testid={`dag-edge-${edge.from}-${edge.to}`}
+                  data-connector-selected={isEdgeSelected ? 'true' : 'false'}
+                  onClick={handleEdgeClick}
+                >
+                  <title>{edgeTooltip}</title>
+                  {/* Wide transparent hit target so every connector is effortless to click */}
                   <path
                     d={geom.d}
                     fill="none"
-                    stroke={strokeColor}
-                    strokeWidth={active ? 3 : edge.isBridge ? 2.4 : 1.8}
+                    stroke="transparent"
+                    strokeWidth={16}
+                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                  />
+                  {isEdgeSelected && (
+                    <path
+                      d={geom.d}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth={6}
+                      strokeOpacity={0.35}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  )}
+                  <path
+                    d={geom.d}
+                    fill="none"
+                    stroke={isEdgeSelected ? '#38bdf8' : strokeColor}
+                    strokeWidth={isEdgeSelected ? 3.4 : active ? 3 : edge.isBridge ? 2.4 : 1.8}
                     strokeDasharray={!connected ? '5 4' : edge.isLoopback || edge.isDetour ? '6 4' : 'none'}
-                    strokeOpacity={!connected ? 0.85 : active || done ? 1 : 0.7}
-                    markerEnd={marker}
+                    strokeOpacity={!connected ? 0.85 : active || done || isEdgeSelected ? 1 : 0.7}
+                    markerEnd={isEdgeSelected ? 'url(#arr-sky)' : marker}
                     className={active ? 'cdag-edge-animated' : ''}
+                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
                   />
                   {edge.label && !edge.isBridge && (
-                    <g transform={`translate(${geom.midX}, ${geom.midY})`}>
+                    <g transform={`translate(${geom.midX}, ${geom.midY})`} style={{ pointerEvents: 'all', cursor: 'pointer' }}>
                       <rect
-                        x={-30}
-                        y={-9}
-                        width={60}
-                        height={18}
-                        rx={9}
-                        fill="#0b101b"
-                        stroke={strokeColor}
-                        strokeWidth={1}
-                        strokeOpacity={0.65}
+                        x={-32}
+                        y={-10}
+                        width={64}
+                        height={20}
+                        rx={10}
+                        fill={isEdgeSelected ? '#0e243d' : '#0b101b'}
+                        stroke={isEdgeSelected ? '#38bdf8' : strokeColor}
+                        strokeWidth={isEdgeSelected ? 1.8 : 1}
+                        strokeOpacity={isEdgeSelected ? 1 : 0.7}
                       />
                       <text
                         x={0}
                         y={3.5}
                         textAnchor="middle"
-                        fill={strokeColor}
+                        fill={isEdgeSelected ? '#7dd3fc' : strokeColor}
                         fontSize={8.5}
                         fontWeight={800}
                         fontFamily="var(--font-mono, monospace)"
@@ -1588,30 +1632,41 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
             })}
           </svg>
 
-          {/* Interactive Bridge Link/Sever Pills */}
+          {/* Interactive Bridge Connector Pills (click to inspect in right sidebar; Shift+Click quick-toggles) */}
           {PIPELINE_EDGES.filter((e) => e.isBridge).map((edge) => {
             const geom = computeEdgeGeometry(edge);
             if (!geom) return null;
             const connected = isEdgeConnected(edge.from, edge.to);
             const toggling = togglingEdgeKey === `${edge.from}->${edge.to}`;
+            const isBridgeSelected = Boolean(
+              selectedConnector && selectedConnector.from === edge.from && selectedConnector.to === edge.to
+            );
             return (
               <button
                 key={`bridge_btn_${edge.from}_${edge.to}`}
                 type="button"
                 data-interactive="true"
                 data-testid={`dag-bridge-${edge.from}-${edge.to}`}
-                className={`cdag-bridge-pill ${connected ? 'linked' : 'severed'} ${edge.hasSemaphore ? 'semaphore' : ''}`}
+                data-connector-selected={isBridgeSelected ? 'true' : 'false'}
+                className={`cdag-bridge-pill ${connected ? 'linked' : 'severed'} ${edge.hasSemaphore ? 'semaphore' : ''} ${isBridgeSelected ? 'selected' : ''}`}
                 style={{
                   left: `${geom.midX}px`,
                   top: `${geom.midY}px`,
-                  borderColor: connected ? `${edge.accent}88` : '#f87171',
-                  color: connected ? edge.accent : '#fca5a5',
+                  borderColor: isBridgeSelected ? '#38bdf8' : connected ? `${edge.accent}88` : '#f87171',
+                  color: isBridgeSelected ? '#e0f2fe' : connected ? edge.accent : '#fca5a5',
                 }}
-                onClick={() => onToggleConnector(edge.from, edge.to, !connected)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.shiftKey || !onSelectConnector) {
+                    onToggleConnector(edge.from, edge.to, !connected);
+                  } else {
+                    onSelectConnector(edge.from, edge.to);
+                  }
+                }}
                 title={
                   connected
-                    ? `${edge.bridgeLabel} LINKED — Click to sever connector in SQLite`
-                    : `${edge.bridgeLabel} SEVERED — Click to reconnect`
+                    ? `${edge.bridgeLabel} LINKED — Click to inspect connector & gate in right sidebar (Shift+Click to sever)`
+                    : `${edge.bridgeLabel} SEVERED — Click to inspect connector in right sidebar (Shift+Click to reconnect)`
                 }
               >
                 <span className="cdag-bridge-dot" style={{ background: connected ? edge.accent : '#f87171' }} />

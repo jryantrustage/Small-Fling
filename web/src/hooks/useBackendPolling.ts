@@ -142,6 +142,7 @@ export function useBackendPolling(params: UseBackendPollingParams) {
   const consecutivePollFailuresRef = useRef<number>(0);
   const lastProxyRecoveryProbeRef = useRef<number>(0);
   const pollTickCounterRef = useRef<number>(0);
+  const lastPollElapsedMsRef = useRef<number>(0);
   const hasEverConnectedRef = useRef<boolean>(false);
   const retryAttemptRef = useRef<number>(0);
   const phaseRef = useRef<ConnectionLifecyclePhase>('establishing');
@@ -845,8 +846,9 @@ export function useBackendPolling(params: UseBackendPollingParams) {
     isFetchingRef.current = true;
     const t0 = performance.now();
     const tick = pollTickCounterRef.current++;
-    const fetchHeavyMeta = tick === 0 || tick % 4 === 0 || p.isCaptureLoopRunning;
-    const timedApi = (url: string) => api(url, withTimeoutInit(8000));
+    const prevWasSlow = lastPollElapsedMsRef.current >= 2500;
+    const fetchHeavyMeta = !prevWasSlow && (tick === 0 || tick % 4 === 0 || p.isCaptureLoopRunning);
+    const timedApi = (url: string) => api(url, withTimeoutInit(10000));
 
     try {
       const analyzingPidPoll = p.analyzingProjectIdRef?.current || null;
@@ -869,6 +871,7 @@ export function useBackendPolling(params: UseBackendPollingParams) {
 
       const settled = await Promise.allSettled(coreSpecs.map((s) => timedApi(s.url)));
       const elapsedMs = Math.round(performance.now() - t0);
+      lastPollElapsedMsRef.current = elapsedMs;
       setLatencyMs(elapsedMs);
 
       const resByKey: Record<string, Response | null> = {};

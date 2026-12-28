@@ -292,8 +292,16 @@ def install_asyncio_exception_handler(loop: Optional[asyncio.AbstractEventLoop] 
     def _handler(_loop, context: Dict[str, Any]):
         msg = context.get("message") or "Asyncio loop exception"
         exc = context.get("exception")
-        # Ignore benign Windows Proactor socket reset noise when clients close sockets early
-        if isinstance(exc, ConnectionResetError) or "WinError 10054" in str(exc or msg):
+        # Ignore benign Windows Proactor transient socket reset/abort noise when clients close sockets early
+        err_text = str(exc or msg)
+        if (
+            isinstance(exc, ConnectionResetError)
+            or getattr(exc, "winerror", None) in (64, 1236, 10053, 10054)
+            or "WinError 10054" in err_text
+            or "WinError 64" in err_text
+            or "WinError 1236" in err_text
+            or "WinError 10053" in err_text
+        ):
             return
         tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)) if exc else ""
         logger.error("ASYNCIO EXCEPTION: %s\n%s", msg, tb)
@@ -669,11 +677,18 @@ def get_runtime_diagnostics_snapshot() -> Dict[str, Any]:
             _route_stats.values(),
             key=lambda x: (-x["slow_count"], -x["count"]),
         )[:15]
+    proactor_stats: Dict[str, Any] = {}
+    try:
+        from services.windows_proactor_resilience import get_proactor_guard_stats
+        proactor_stats = get_proactor_guard_stats()
+    except Exception:
+        pass
     return {
         "status": "ok",
         "uptime_seconds": uptime_s,
         "log_file": str(BACKEND_LOG_PATH),
         "crash_log_file": str(CRASH_LOG_PATH),
+        "proactor_guard": proactor_stats,
         "process": {
             **mem,
             "baseline_private_mb": round(base_mb, 1),
