@@ -6314,12 +6314,26 @@ async def navigate_to_target_top_line(
     disp_pfx = f"-d {valid_d} " if valid_d else ""
 
     active_proj = db.get_active_project() or {}
-    target_total_lines = int(
-        state.latest_telemetry.get("target_total_lines")
-        or state.headless_telemetry_session.get("target_total_lines")
-        or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines")
-        or active_proj.get("target_total_lines")
-        or 0
+    _proj_idx_end = 0
+    try:
+        _pidx = active_proj.get("codescan_index") or []
+        if isinstance(_pidx, list):
+            for _it in _pidx:
+                if isinstance(_it, dict):
+                    _el = int(_it.get("end_line") or _it.get("endLine") or 0)
+                    if _el > _proj_idx_end:
+                        _proj_idx_end = _el
+    except Exception:
+        _proj_idx_end = 0
+    target_total_lines = max(
+        int(
+            state.latest_telemetry.get("target_total_lines")
+            or state.headless_telemetry_session.get("target_total_lines")
+            or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines")
+            or active_proj.get("target_total_lines")
+            or 0
+        ),
+        (_proj_idx_end + 1) if _proj_idx_end > 0 else 0,
     )
 
     prof = DEVICE_PROFILES.get(current_device_model, DEVICE_PROFILES.get("pixel_8", {"lines_per_page": 24}))
@@ -6368,6 +6382,8 @@ async def navigate_to_target_top_line(
     caret_pos: str = "top" if (target_top == 1 or actual_top == 1) else "bottom"
     stall_count = 0
     char_stall_count = 0
+    zero_gutter_ctrl_end_tried = False
+    zero_gutter_ctrl_home_tried = False
     caret_span = 23  # The 1080p editor viewport always contains 24 visual rows (0..23 -> 23 row traversal)
     pre_scroll_img: Optional[np.ndarray] = None
     if pre_scroll_image_bytes and len(pre_scroll_image_bytes) >= 1500:
@@ -6951,10 +6967,57 @@ async def navigate_to_target_top_line(
                 state.latest_alignment_status["wrap_telemetry"] = state.orchestration_state["active_wrap_telemetry"]
 
                 # When caller explicitly disabled character tracking (`character_tracking_mode is False`,
-                # e.g., G3 surgical gap-fill seeking a guttered target line past a mega-wrapped line like Ln 8,087),
-                # DO NOT falsely return reached=True inside the wrapped line — dispatch PageDown(93) or PageUp(92)
-                # to traverse cleanly out of the wrapped line until gutter numbers reappear!
-                if character_tracking_mode is False and attempt <= max_attempts:
+                # e.g., G3 auto-resume or surgical gap-fill seeking a guttered target line past a mega-wrapped
+                # line like L631 / L8087), DO NOT falsely return reached=True inside the wrapped line!
+                # First: if `target_top` is near EOF or near Line 1, leap straight out of the mega-wrap
+                # via Ctrl+End (113+123) or Ctrl+Home (113+122) instead of stepping 1 PageDown at a time!
+                if character_tracking_mode is False:
+                    if attempt > max_attempts:
+                        actions_taken.append(
+                            f"Attempt {attempt}: Exhausted retries still inside 0-gutter wrap while seeking gutter Ln {target_top} (refusing to mislabel wrap as Ln {eff_tracked})"
+                        )
+                        break
+                    if (
+                        not zero_gutter_ctrl_end_tried
+                        and target_total_lines > 0
+                        and 0 <= (target_total_lines - target_top) <= 250
+                    ):
+                        zero_gutter_ctrl_end_tried = True
+                        if not focus_refocused_this_attempt:
+                            await _refocus_inner_editor(
+                                f"Attempt {attempt}: refocusing inner editor before Ctrl+End escape from 0-gutter wrap",
+                                dir_hint="down",
+                            )
+                        await send_hid_keycombination(113, 123, serial=ser, caller_node=caller_node)
+                        await asyncio.sleep(0.45)
+                        await dismiss_keyboard(ser, valid_d)
+                        caret_pos = "bottom"
+                        last_dir = "up"
+                        prev_attempt_img = img
+                        actions_taken.append(
+                            f"Attempt {attempt}: Landed inside 0-gutter mega-wrap while seeking near-EOF Ln {target_top}/{target_total_lines} -> leaped via Ctrl+End (113+123)"
+                        )
+                        continue
+                    if (
+                        not zero_gutter_ctrl_home_tried
+                        and target_top <= 250
+                    ):
+                        zero_gutter_ctrl_home_tried = True
+                        if not focus_refocused_this_attempt:
+                            await _refocus_inner_editor(
+                                f"Attempt {attempt}: refocusing inner editor before Ctrl+Home escape from 0-gutter wrap",
+                                dir_hint="up",
+                            )
+                        await send_hid_keycombination(113, 122, serial=ser, caller_node=caller_node)
+                        await asyncio.sleep(0.45)
+                        await dismiss_keyboard(ser, valid_d)
+                        caret_pos = "top"
+                        last_dir = "down"
+                        prev_attempt_img = img
+                        actions_taken.append(
+                            f"Attempt {attempt}: Landed inside 0-gutter mega-wrap while seeking near-start Ln {target_top} -> leaped via Ctrl+Home (113+122)"
+                        )
+                        continue
                     if (not attempt_visual_moved or char_stall_count >= 1) and not focus_refocused_this_attempt:
                         await _refocus_inner_editor(
                             f"Attempt {attempt}: refocusing inner editor inside 0-gutter wrapped Ln {eff_tracked} before PageDown escape",
@@ -7016,6 +7079,35 @@ async def navigate_to_target_top_line(
                     prev_attempt_img = img
                     await asyncio.sleep(0.18)
                     await dismiss_keyboard(ser, valid_d)
+                    continue
+
+                # If a random-access seek (`not require_forward_progress` and not in active `char_mode`)
+                # lands inside an intermediate 0-gutter mega-wrap line (e.g. L631) while seeking a target
+                # near EOF (e.g. L904/909), NEVER mislabel the intermediate wrap as `eff_tracked` —
+                # leap straight to EOF via Ctrl+End!
+                if (
+                    not require_forward_progress
+                    and not char_mode
+                    and not zero_gutter_ctrl_end_tried
+                    and target_total_lines > 0
+                    and 0 <= (target_total_lines - target_top) <= 250
+                    and attempt <= max_attempts
+                ):
+                    zero_gutter_ctrl_end_tried = True
+                    if not focus_refocused_this_attempt:
+                        await _refocus_inner_editor(
+                            f"Attempt {attempt}: refocusing inner editor before Ctrl+End leap from 0-gutter wrap",
+                            dir_hint="down",
+                        )
+                    await send_hid_keycombination(113, 123, serial=ser, caller_node=caller_node)
+                    await asyncio.sleep(0.45)
+                    await dismiss_keyboard(ser, valid_d)
+                    caret_pos = "bottom"
+                    last_dir = "up"
+                    prev_attempt_img = img
+                    actions_taken.append(
+                        f"Attempt {attempt}: Hit intermediate 0-gutter mega-wrap while seeking near-EOF Ln {target_top}/{target_total_lines} -> leaped via Ctrl+End (113+123)"
+                    )
                     continue
 
                 state.orchestration_state.update({
@@ -7192,9 +7284,9 @@ async def navigate_to_target_top_line(
         # Fast-path on attempt 1 when target_top is much closer to EOF (Ctrl+End) or Line 1 (Ctrl+Home) than to cur_t
         if attempt == 1 and use_page_keys:
             if (
-                target_total_lines > 500
-                and target_top > cur_t + 1500
-                and 0 <= (target_total_lines - target_top) < (target_top - cur_t - 500)
+                target_total_lines > 100
+                and target_top > cur_t + 120
+                and 0 <= (target_total_lines - target_top) < int((target_top - cur_t) * 0.45)
             ):
                 await send_hid_keycombination(113, 123, serial=ser, caller_node=caller_node)
                 await asyncio.sleep(0.35)

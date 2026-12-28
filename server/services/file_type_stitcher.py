@@ -845,6 +845,15 @@ def verify_part_target_assurance(
     else:
         effective_target_lines = 0
 
+    # Never allow code-only `part_total_lines` (e.g. Part 7 = 901 vs endLine = 907) to mark a part
+    # complete before its final `<!-- CODESCAN_FILE_END -->` wrapper line (`max_idx_end`)!
+    if max_idx_end > 0 and effective_target_lines < max_idx_end + 1:
+        effective_target_lines = (
+            expected_md_lines
+            if (max_idx_end + 1 <= expected_md_lines <= max_idx_end + 15)
+            else (max_idx_end + 1)
+        )
+
     frames_list = list(frames or [])
     doc_map = document_lines if isinstance(document_lines, dict) else {}
     doc_line_nums = sorted(int(k) for k in doc_map.keys() if int(k) > 0)

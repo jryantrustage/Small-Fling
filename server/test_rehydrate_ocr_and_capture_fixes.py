@@ -397,3 +397,93 @@ def test_batch10_ts_sql_json_and_embedded_hexdump_parity_tuner():
     sf, _ = apply_filetype_tuning_rules(sql_lines, [1, 2], sql_cfg, ext=".sql")
     assert sf[0] == "  AND Product_Code = '2024 MSIWLALB'"
     assert sf[1] == "  AND REPLACE(States_List, ' ', '') LIKE '%,CA,%'"
+
+
+def test_verify_part_target_assurance_raises_underestimated_target_to_max_end_line():
+    # Part 7 bug: code-only line count `901` < markdown `endLine = 907` caused premature stop at L903!
+    proj = {
+        "target_total_lines": 901,
+        "declared_part_lines": 901,
+        "codescan_index": [{"file_number": 1, "start_line": 3, "end_line": 907}],
+    }
+    frames = [{"page_index": 1, "top_line": 1, "bottom_line": 903}]
+    ta = verify_part_target_assurance(project=proj, frames=frames, document_lines={}, require_exact_attributes=False)
+    assert ta["effective_target_lines"] == 908
+    assert ta["frame_coverage_assured"] is False
+
+
+def test_navigate_zero_gutter_mega_wrap_uses_ctrl_end_and_never_falsely_returns_reached():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+    import cv2
+    import numpy as np
+    from services import adb_service, state
+
+    # Encode a small dummy PNG (height < 500 so fast probe is bypassed and mocked detect_top_line_from_image runs)
+    dummy = np.full((300, 400, 3), 24, dtype=np.uint8)
+    ok, enc = cv2.imencode(".png", dummy)
+    assert ok
+    png_bytes = enc.tobytes()
+
+    combos = []
+    call_idx = {"n": 0}
+
+    async def fake_combo(k1, k2, serial=None, caller_node=""):
+        combos.append((k1, k2))
+
+    def fake_detect_top(_img, target_top=1, dpi_factor=1.0):
+        call_idx["n"] += 1
+        # Attempt 1: trapped inside 0-gutter L631 mega-wrap!
+        if call_idx["n"] == 1:
+            return 0, {"gutter": [], "avg_pitch": 27.0}
+        # Attempt 2 (after Ctrl+End 113+123): landed at EOF L887..L908!
+        g = [(100 + i * 10, 887 + i) for i in range(22)]
+        return 887, {"gutter": g, "avg_pitch": 10.0, "bottom_gutter_line": 908}
+
+    def fake_wrap_state(_img, dpi_factor=1.0, gutter=None):
+        if not gutter:
+            return {"content_row_count": 20, "top_text_anchor": "00003b00:", "bottom_text_anchor": "00003c90:"}
+        return {"is_bottom_wrapped": False, "content_row_count": 20}
+
+    orig_tel = state.latest_telemetry.get("target_total_lines")
+    try:
+        state.latest_telemetry["target_total_lines"] = 909
+        with patch.object(adb_service, "get_active_adb_serial", new=AsyncMock(return_value="192.168.86.98:40453")), \
+             patch.object(adb_service, "detect_external_display_id", new=AsyncMock(return_value=4)), \
+             patch.object(adb_service, "fetch_current_display_dpi_factor", new=AsyncMock(return_value=(1.0, 160))), \
+             patch.object(adb_service, "dismiss_keyboard", new=AsyncMock(return_value=None)), \
+             patch.object(adb_service, "run_adb_shell", new=AsyncMock(return_value="")), \
+             patch.object(adb_service, "capture_external_screenshot", new=AsyncMock(return_value=png_bytes)), \
+             patch.object(adb_service, "send_hid_keycombination", new=AsyncMock(side_effect=fake_combo)), \
+             patch("ocr_engine.detect_top_line_from_image", side_effect=fake_detect_top), \
+             patch("ocr_engine.find_gutter_numbers_cluster", return_value=[]), \
+             patch("ocr_engine.detect_line_wrap_state", side_effect=fake_wrap_state), \
+             patch("ocr_engine.detect_editor_outer_focus_ring_cv", return_value={"detected": False}), \
+             patch("ocr_engine.detect_offline_editor_overlay", return_value={"detected": False}):
+            res = asyncio.run(
+                adb_service.navigate_to_target_top_line(
+                    target_top=904,
+                    character_tracking_mode=False,
+                    max_attempts=4,
+                    caller_node="auto_resume",
+                )
+            )
+            assert (113, 123) in combos, f"Expected Ctrl+End (113,123) on 0-gutter near-EOF seek, got {combos}"
+            assert res.get("eof_reached") is True or res.get("actual_bottom", 0) >= 908
+
+            # Now verify when STILL stuck in 0-gutter after max_attempts with character_tracking_mode=False:
+            # MUST NEVER return reached=True or character_tracking_mode=True!
+            with patch("ocr_engine.detect_top_line_from_image", return_value=(0, {"gutter": [], "avg_pitch": 27.0})):
+                res_stuck = asyncio.run(
+                    adb_service.navigate_to_target_top_line(
+                        target_top=500,
+                        character_tracking_mode=False,
+                        max_attempts=2,
+                        caller_node="auto_resume",
+                    )
+                )
+                assert res_stuck.get("reached") is False
+                assert not res_stuck.get("character_tracking_mode")
+    finally:
+        state.latest_telemetry["target_total_lines"] = orig_tel
+

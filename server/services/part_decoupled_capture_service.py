@@ -304,12 +304,29 @@ async def run_decoupled_part_capture_group(
         or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines")
         or 0
     )
-    # Authoritative `_map.md` sanity guard: never let a stale/corrupted init_end `target_total_lines`
-    # wildly exceed `_map.md`'s last file `endLine` (`max_idx_end`, e.g. 20,459 vs true EOF 18,198).
+    # Authoritative `_map.md` sanity guard:
+    #  1) Never let a stale/corrupted init_end `target_total_lines` wildly exceed `_map.md`'s last
+    #     file `endLine` (`max_idx_end`, e.g. 20,459 vs true EOF 18,198 or 10,718 vs 4,048).
+    #  2) Never let `part_total_lines` (code-only line count, e.g. Part 7 = 901) truncate capture
+    #     BEFORE `_map.md`'s last file `endLine` (`max_idx_end` = 907, which includes wrapper tags/fences!).
     if max_idx_end > 0 and target_total_lines > max_idx_end + 15:
         reconciled_t = exp_md_hdr if (max_idx_end <= exp_md_hdr <= max_idx_end + 15) else (max_idx_end + 3)
         print(
             f"[G3 Capture] Reconciling inflated target_total_lines={target_total_lines} -> {reconciled_t} "
+            f"(authoritative _map.md max_idx_end={max_idx_end})"
+        )
+        target_total_lines = reconciled_t
+        proj["target_total_lines"] = reconciled_t
+        state.latest_telemetry["target_total_lines"] = reconciled_t
+        if pid:
+            try:
+                db.update_project_target_lines(pid, reconciled_t)
+            except Exception:
+                pass
+    elif max_idx_end > 0 and target_total_lines < max_idx_end + 1:
+        reconciled_t = exp_md_hdr if (max_idx_end + 1 <= exp_md_hdr <= max_idx_end + 15) else (max_idx_end + 1)
+        print(
+            f"[G3 Capture] Raising under-estimated target_total_lines={target_total_lines} -> {reconciled_t} "
             f"(authoritative _map.md max_idx_end={max_idx_end})"
         )
         target_total_lines = reconciled_t
@@ -1093,6 +1110,7 @@ async def run_decoupled_part_capture_group(
                             use_page_keys=True,
                             max_attempts=10,
                             caller_node="part_gutter_align",
+                            character_tracking_mode=False,
                         )
                         resume_navigation_info = {
                             "method": "gutter_target_nav",
@@ -1949,6 +1967,25 @@ async def run_decoupled_part_capture_group(
         wrap_res: Dict[str, Any] = {}
         bottom_wrapped_extra = int(cur_probe.get("bottom_wrapped_extra_rows") or 0)
         is_zero_gutter_dark = bool(cur_probe.get("is_zero_gutter_dark_editor"))
+        # Guard against mispositioned 0-gutter screen on step_iter == 1 of a GUTTERED resume:
+        # If the previous saved frame was guttered (`not char_track_mode` and `frontier_line > 0`),
+        # encountering a 0-gutter screen on step 1 means the viewport is trapped inside an earlier
+        # mega-wrap line (e.g. L631) rather than wrapping `frontier_line` — recover position first!
+        if (
+            step_iter == 1
+            and not is_mock
+            and not char_track_mode
+            and frontier_line > 0
+            and cur_top <= 0
+            and is_zero_gutter_dark
+            and not (prev_probe and int(prev_probe.get("bottom_wrapped_extra_rows") or 0) >= 1)
+        ):
+            actions_log.append(
+                f"[G3 Resume Guard] Step 1 landed on 0-gutter dark screen while resuming guttered frontier Ln {frontier_line} — recovering gutter position before saving!"
+            )
+            if await _recover_mid_part_position("mispositioned_zero_gutter_on_resume"):
+                continue
+
         if wrap_enabled and (
             cur_top <= 0
             or is_zero_gutter_dark

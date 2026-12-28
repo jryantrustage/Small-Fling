@@ -1507,11 +1507,40 @@ async def align_viewport_for_auto_resume(
             with open(temp_calib, "wb") as f:
                 f.write(nav_res["snapshot_bytes"])
 
-        actual_top = int(nav_res.get("actual_top") or expected_top)
+        actual_top = int(nav_res.get("actual_top") or 0)
         actual_bot = int(nav_res.get("actual_bottom") or 0)
+        nav_reached = bool(nav_res.get("reached", False))
         eof_reached = bool(nav_res.get("eof_reached"))
         offline_det = bool(nav_res.get("offline_overlay_detected"))
         occluded_cnt = int(nav_res.get("occluded_tail_lines", 0) or 0)
+        if not nav_reached and not eof_reached:
+            warn_msg = (
+                f"⚠️ Auto-Resume could not reach Line {expected_top:,} "
+                f"(status={nav_res.get('status')}, actual_top={actual_top or '?'}) — G3 will recover position"
+            )
+            state.latest_telemetry["status_message"] = warn_msg
+            state.record_diagnostics_trace_event(
+                event_type="LOOP_AUTO_RECOVERY_WARNING",
+                node_id="frame_acquire",
+                target_top_line=expected_top,
+                top_line=actual_top,
+                bottom_line=actual_bot,
+                reason=f"Auto-resume did not confirm alignment to Line {expected_top} (last bottom Line {last_bot})",
+                recovery_action=warn_msg,
+            )
+            await emit_dag_telemetry_event(
+                category="PACER", message=warn_msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
+            )
+            return {
+                "status": "unaligned",
+                "expected_top": expected_top,
+                "actual_top": actual_top,
+                "actual_bottom": actual_bot,
+                "last_bottom_line": last_bot,
+                "eof_reached": False,
+            }
+
+        actual_top = actual_top or expected_top
         if eof_reached:
             state.orchestration_state["offline_overlay_detected"] = offline_det
             state.dag_state.get("nodes", {}).get("arrow_down", {})["eof_reached"] = True
@@ -1529,8 +1558,8 @@ async def align_viewport_for_auto_resume(
             event_type="LOOP_AUTO_RECOVERED",
             node_id="frame_acquire",
             target_top_line=expected_top,
-            actual_top_line=actual_top,
-            actual_bottom_line=actual_bot,
+            top_line=actual_top,
+            bottom_line=actual_bot,
             reason=f"Auto-resumed project where it left off (last frame bottom Line {last_bot})",
             recovery_action=done_msg,
         )

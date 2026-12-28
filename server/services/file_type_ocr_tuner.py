@@ -956,12 +956,15 @@ def apply_filetype_tuning_rules(
             if re.search(r"=>\s*\(\{\s*$", cur2) and nxt.startswith(("return ", "return;", "const ", "let ", "var ", "if ", "if(", "try ", "try{", "throw ", "await ")):
                 cur2 = re.sub(r"=>\s*\(\{(\s*)$", r"=> {\1", cur2)
             cur2 = re.sub(r"=>\s*\(\s*$", "=> {", cur2) if not nxt.startswith("(") and (nxt.startswith(("const ", "let ", "var ", "return ", "if ", "try ", "await ", "res.", "throw ")) or re.match(r"^[A-Za-z_$][A-Za-z0-9_$.]*\(", nxt)) else cur2
-            # Missing `{` on `async()=>` / `async () =>` / `async ()">` (either standalone or end of `test('...', async()=>`) before an indented block body
-            if re.search(r"async\s*\(\s*\)\s*(?:=>|[\"\']>|->)\s*$", cur2) and (
+            # Missing `{` on `async()=>` / `async () =>` / `()=>` at end of `test(...)` / `it(...)` / `describe(...)` before an indented block body
+            if (
+                re.search(r"async\s*\(\s*\)\s*(?:=>|[\"\']>|->)\s*$", cur2)
+                or re.match(r"^\s*(?:test|it|describe)\s*\(.*,\s*(?:async\s*)?\(\s*\)\s*=>\s*$", cur2)
+            ) and (
                 nxt.startswith(("try", "const ", "let ", "var ", "return ", "if ", "await ", "throw ", "expect(", "handler.", "jest."))
                 or re.match(r"^[A-Za-z_$][A-Za-z0-9_$.]*\(", nxt)
             ):
-                cur2 = re.sub(r"async\s*\(\s*\)\s*(?:=>|[\"\']>|->)\s*$", "async () => {", cur2)
+                cur2 = re.sub(r"(async\s*)?\(\s*\)\s*(?:=>|[\"\']>|->)\s*$", lambda m: f"{'async ' if m.group(1) else ''}() => {{", cur2)
             # Empty object literal `{}` inside parens read as `(f}` / `(t}` (`init || (f} as RequestInit)`)
             cur2 = re.sub(r"\([ft]\}", "({}", cur2)
             # Object literal in array `[t prop:` -> `[{ prop:`
@@ -983,16 +986,29 @@ def apply_filetype_tuning_rules(
                 cur2 = re.sub(r":\s*\(\s*\)\s*=>\s*\([ft]?\s*$", ": () => ({", cur2)
             # Stray space in `jest. fn(` -> `jest.fn(`
             cur2 = re.sub(r"\bjest\.\s+fn\b", "jest.fn", cur2)
-            # Collapsed double-paren arrow callback: `jest.fn(key) => ...)` or `jest.fn() => '...')` -> `jest.fn((key) => ...)` / `jest.fn(() => '...')`
+            # Collapsed double-paren arrow callback: `jest.fn(key) => ...)` or `.mockImplementationOnce() => undefined);`
+            cur2 = re.sub(r"\.mockImplementationonce\b", ".mockImplementationOnce", cur2)
             if "=>" in cur2 and cur2.count(")") == cur2.count("(") + 1:
                 cur2 = re.sub(r"(\b(?:jest\.fn|mockImplementation|mockImplementationOnce|map|filter|forEach|find|some|every|reduce)\()([A-Za-z_$][A-Za-z0-9_$,\s:?=]*)\)\s*=>", r"\1(\2) =>", cur2)
                 cur2 = re.sub(r"(\b(?:jest\.fn|mockImplementation|mockImplementationOnce)\()\(\)\s*=>", r"\1() =>", cur2)
-                if "jest.fn() =>" in cur2:
-                    cur2 = cur2.replace("jest.fn() =>", "jest.fn(() =>")
-            # Collapsed `expect((x as any).prop)` read as `expect(x as any).prop)`
-            cur2 = re.sub(r"\bexpect\(([A-Za-z_$][A-Za-z0-9_$.]*\s+as\s+[^)\n]+)\)(\.[A-Za-z_$][A-Za-z0-9_$.]*)\)", r"expect((\1)\2)", cur2)
-            # Empty array `[]` whose `]` was read as `1`/`I`/`l` before `)` / `;` / `,` (`mockResolvedValue([1);` / `buildMap([l))`)
-            cur2 = re.sub(r"\[[1Il](?=[);,])", "[]", cur2)
+                cur2 = re.sub(r"(\b(?:jest\.fn|mockImplementation|mockImplementationOnce))\(\)\s*=>", r"\1(() =>", cur2)
+            # Collapsed `expect((x as any).prop)` / `expect((arr[0] as any).prop)` read as `expect(arr[0] as any).prop)`
+            cur2 = re.sub(r"\bexpect\(([A-Za-z_$][A-Za-z0-9_$.\[\]]*\s+as\s+[^)\n]+)\)(\.[A-Za-z_$][A-Za-z0-9_$.]*)\)", r"expect((\1)\2)", cur2)
+            # `expect(ident].to...` (`)` misread as `]` when no `[` inside `expect(...)`)
+            cur2 = re.sub(r"\bexpect\(([A-Za-z_$][A-Za-z0-9_$.]*)\]\.", r"expect(\1).", cur2)
+            # Array method `[(param) =>` where `(` before `(` was misread as `[` (`.some[(segment) =>` -> `.some((segment) =>`)
+            cur2 = re.sub(r"(\.(?:some|every|filter|map|find|forEach|reduce))\[\(", r"\1((", cur2)
+            # Object inside array `[{ ... ]]` / `[{ ... J]` -> `[{ ... }]`
+            if "[{" in cur2 and cur2.count("{") > cur2.count("}"):
+                cur2 = re.sub(r"(\[\{[^}\n]+?)\s*(?:\]\]|J\])(?=\s*[,;)\]]|$)", r"\1 }]", cur2)
+            # `expect.arrayContaining([expect.objectContaining({ ... })))` -> `}])`
+            if "expect.arrayContaining([" in cur2 and cur2.count("[") == cur2.count("]") + 1:
+                cur2 = re.sub(r"\}\)\)\)(\s*[,;]?)$", r"}])\1", cur2)
+                cur2 = re.sub(r":\s*\}\)\]\)", "' }])", cur2)
+            # Empty array `[]` whose `]` was read as `1`/`I`/`l` before `)` / `;` / `,` / `}` (NEVER match valid `arr[1]`!)
+            cur2 = re.sub(r"(\bmock(?:Resolved|Return|Rejected)Value\w*)\(\[[1Il]\];", r"\1([]);", cur2)
+            if cur2.count("[") > cur2.count("]"):
+                cur2 = re.sub(r"\[[1Il](?=[);,]|\s*\})", "[]", cur2)
             # Method or function call opening `([` read as `[[` (`.mockResolvedValue[[x]` / `buildMap[[])` / `createMockSegment[[[a], [b]]);`)
             cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*)\[\[", r"\1([", cur2)
             if cur2.count("[") > cur2.count("]") and cur2.count(")") >= cur2.count("("):
@@ -1085,9 +1101,12 @@ def apply_filetype_tuning_rules(
             if cur2.count("{") == cur2.count("}") + 1 and re.search(r"\s\);\s*$", cur2):
                 cur2 = re.sub(r",\.\.\.", ", ...", cur2)
                 cur2 = re.sub(r"\s\);(\s*)$", r" });\1", cur2)
-            # Missing `)` inside `expect(() => fn(...).toThrow(` / `.toEqual(` / `.toBe(` (works even when `.toThrow(` spans multiple lines!)
+            # Missing `)` inside `expect(() => fn(...).toThrow(` / `.toEqual(` / `.toBe(` / `.toStrictEqual(` (works even when matcher spans multiple lines!)
             if "expect(" in cur2:
-                m_exp = re.search(r"(\bexpect\([^\n]+?\))(\.(?:toThrow|toEqual|toBe|toMatch|toContain|toHaveBeenCalled|rejects|resolves)\b)", cur2)
+                m_exp = re.search(
+                    r"(\bexpect\([^\n]+?\))(\.(?:toThrow|toEqual|toStrictEqual|toBe|toBeTruthy|toBeFalsy|toBeNull|toBeUndefined|toBeDefined|toMatch|toContain|toHaveLength|toHaveBeenCalled\w*|rejects|resolves)\b)",
+                    cur2,
+                )
                 if m_exp:
                     pre_exp = cur2[: m_exp.start(2)]
                     if pre_exp.count("(") == pre_exp.count(")") + 1:
@@ -1138,12 +1157,14 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=\.|;|:|\s*$)", r"\1)", cur)
             # Also `Number(process.env.PORT},` -> `Number(process.env.PORT),`
             cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=[,.;:\s)])", r"\1)", cur2)
-            # Single missing `)` at end of nested call `app.use(helmet();` -> `app.use(helmet());` or `app.use(fn({ ... });` -> `app.use(fn({ ... }));`
+            # Single missing `)` at end of nested call `app.use(helmet();` / `expect(spy).toHaveBeenCalledWith('x', expect.any(Object);`
             if cur2.count("(") == cur2.count(")") + 1:
                 if cur2.rstrip().endswith("();"):
                     cur2 = re.sub(r"\(\);(\s*)$", r"());\1", cur2)
                 elif cur2.rstrip().endswith("});"):
                     cur2 = re.sub(r"\}\);(\s*)$", r"}));\1", cur2)
+                elif cur2.lstrip().startswith("expect(") and cur2.rstrip().endswith(");"):
+                    cur2 = re.sub(r"\);(\s*)$", r"));\1", cur2)
             # Trailing `():` / `(...):` / `= expr():` -> `;` on statement lines (e.g. `const app = express():`, `next():`, `json(x):`)
             if re.search(r"\)\s*:\s*$", cur2) and not re.match(r"^\s*(?:case\b|default\b)", cur2):
                 if re.match(r"^\s*(?:(?:const|let|var|return|await)\s+|[A-Za-z_$][A-Za-z0-9_$.]*\s*=|[A-Za-z_$][A-Za-z0-9_$.]+\(|\.[A-Za-z_$][A-Za-z0-9_$]*\()", cur2):
@@ -1365,8 +1386,12 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur2, "TS_PROP_PERIOD_TO_COMMA")
                     cur = cur2
 
-            # Garbled opening single quote `°/v1';` -> `'/v1';`
-            cur2 = re.sub(r"(=\s*)°([^'\n]+')", r"\1'\2", cur)
+            # Garbled opening single quote `°/v1';` / `toEqual(°2001:db8::1');` -> `'/v1';` / `'2001:db8::1'`
+            cur2 = re.sub(r"([=(\[,:\s])°([^'\n]+')", r"\1'\2", cur)
+            # Stray `↑` artifact inside import/export braces (`import type { Foo ↑ }`) or arrow param (`({↑ field ) =>`)
+            if "↑" in cur2:
+                cur2 = re.sub(r"\s*↑(\s*\})", r"\1", cur2)
+                cur2 = re.sub(r"\{\s*↑\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*=>", r"(\1) =>", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_DEGREE_TO_SQUOTE")
                 cur = cur2

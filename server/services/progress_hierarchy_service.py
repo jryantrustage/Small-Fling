@@ -430,6 +430,14 @@ def _compute_part_progress(
             )
         )
 
+    # Reconcile `target_lines` against `_map.md` authoritative `max(end_line)` so neither a stale
+    # inflated target (e.g. 10,718 vs true EOF 4,048) nor an under-estimated code-only count
+    # (e.g. Part 7 901 vs endLine 907) distorts Image Capture / OCR percentages!
+    max_file_end = max((int(rf.get("end_line") or 0) for rf in raw_files), default=0)
+    if max_file_end > 0:
+        if target_lines <= 0 or target_lines > max_file_end + 15 or target_lines < max_file_end + 1:
+            target_lines = max_file_end + 1
+
     # Part-level Image Capture %
     if target_lines > 0:
         cap_lines_done = _range_covered_lines(frame_ranges, 1, target_lines)
