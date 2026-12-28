@@ -13243,6 +13243,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
    ========================================================================== */
 
 .unified-top-navbar.static-command-navbar {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -13252,7 +13253,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   background: linear-gradient(180deg, #0d1320 0%, #090d16 100%);
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
   flex-shrink: 0;
-  z-index: 60;
+  z-index: 500;
 }
 
 .static-command-navbar .navbar-left {
@@ -13403,6 +13404,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   min-width: 0;
   overflow: hidden;
   background: #060911;
+  z-index: 1;
 }
 
 .simultaneous-workbench {
@@ -13445,6 +13447,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   border-right: none !important;
   box-shadow: none !important;
   animation: none !important;
+  z-index: 1 !important;
 }
 .sw-explorer-column .projects-sidebar-header {
   padding: 7px 8px;
