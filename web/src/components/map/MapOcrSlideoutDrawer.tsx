@@ -1,0 +1,680 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Code2,
+  Copy,
+  Cpu,
+  Download,
+  FileJson,
+  FileText,
+  Layers,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  Search,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { BundleMapArtifact, BundleMapFrame, BundleMapOcrLine } from '../../types';
+import { formatBytesCompact } from '../../utils/formatters';
+import { startDrag } from '../../utils/apiClient';
+import {
+  classifyMapOcrLineKind,
+  computeFrameGapIndices,
+  isOcrLineInFrame,
+  resolveImageSrc,
+  triggerTextDownload,
+  type MapDrawerViewMode,
+} from './mapArtifactUtils';
+
+const DRAWER_WIDTH_STORAGE_KEY = 'rehydrate_map_slideout_width_v1';
+const MAX_RENDER_OCR_LINES = 800;
+
+export interface MapOcrSlideoutDrawerProps {
+  apiBase: string;
+  bundleId: string;
+  bundleName: string;
+  mapFileName: string;
+  /** Shared cached artifact (if already fetched by SidebarBundleMapSection) */
+  artifact: BundleMapArtifact | null;
+  selectedFrameIndex: number;
+  viewMode: MapDrawerViewMode;
+  leftOffsetPx: number;
+  onChangeFrameIndex: (nextIdx: number) => void;
+  onChangeViewMode: (mode: MapDrawerViewMode) => void;
+  onArtifactChange: (bundleId: string, artifact: BundleMapArtifact) => void;
+  onClose: () => void;
+}
+
+export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
+  apiBase,
+  bundleId,
+  bundleName,
+  mapFileName,
+  artifact,
+  selectedFrameIndex,
+  viewMode,
+  leftOffsetPx,
+  onChangeFrameIndex,
+  onChangeViewMode,
+  onArtifactChange,
+  onClose,
+}) => {
+  const [loading, setLoading] = useState(!artifact);
+  const [error, setError] = useState<string | null>(null);
+  const [reocring, setReocring] = useState(false);
+
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(DRAWER_WIDTH_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved >= 460 && saved <= 1400) return saved;
+    } catch {}
+    return 780;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+
+  const [zoomed, setZoomed] = useState(false);
+  const [onlySelectedFrameLines, setOnlySelectedFrameLines] = useState(false);
+  const [ocrSearch, setOcrSearch] = useState('');
+  const [ocrWindowStart, setOcrWindowStart] = useState(0);
+  const [jsonSearch, setJsonSearch] = useState('');
+  const [copiedJson, setCopiedJson] = useState(false);
+
+  const ocrListRef = useRef<HTMLDivElement | null>(null);
+
+  const fetchMapArtifact = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams();
+      if (bundleName) qs.set('bundle_name', bundleName);
+      if (mapFileName) qs.set('map_file_name', mapFileName);
+      const url = `${apiBase}/api/projects/bundle/${encodeURIComponent(bundleId)}/map${qs.toString() ? `?${qs.toString()}` : ''}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load bundle map`);
+      const data: BundleMapArtifact = await res.json();
+      onArtifactChange(bundleId, data);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to load bundle map');
+    } finally {
+      setLoading(false);
+    }
+  }, [apiBase, bundleId, bundleName, mapFileName, onArtifactChange]);
+
+  useEffect(() => {
+    if (!artifact || artifact.bundle_id !== bundleId) {
+      void fetchMapArtifact();
+    } else {
+      setLoading(false);
+    }
+  }, [artifact, bundleId, fetchMapArtifact]);
+
+  // Escape exits maximize first, then closes the slide-out drawer cleanly
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (isMaximized) setIsMaximized(false);
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isMaximized, onClose]);
+
+  const handleResizeMouseDown = (e: React.MouseEvent) => {
+    if (isMaximized) return;
+    e.preventDefault();
+    setIsResizing(true);
+    const startX = e.clientX;
+    const startW = drawerWidth;
+    let latestW = startW;
+    const maxW = Math.max(540, window.innerWidth - leftOffsetPx - 48);
+    startDrag(
+      (m) => {
+        latestW = Math.max(460, Math.min(maxW, Math.round(startW + (m.clientX - startX))));
+        setDrawerWidth(latestW);
+      },
+      () => {
+        setIsResizing(false);
+        try {
+          localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(latestW));
+        } catch {}
+      }
+    );
+  };
+
+  const handleReocrFromDrawer = async () => {
+    if (reocring) return;
+    setReocring(true);
+    setError(null);
+    try {
+      const res = await fetch(`${apiBase}/api/projects/bundle/${encodeURIComponent(bundleId)}/map/reocr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle_name: bundleName || artifact?.bundle_name || '',
+          map_file_name: mapFileName || artifact?.map_file_name || '',
+          hydrate_sqlite: true,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: Re-OCR failed`);
+      const data = await res.json();
+      if (data?.artifact) onArtifactChange(bundleId, data.artifact as BundleMapArtifact);
+      else await fetchMapArtifact();
+    } catch (e: any) {
+      setError(e?.message || 'Re-OCR failed');
+    } finally {
+      setReocring(false);
+    }
+  };
+
+  const mapFrames: BundleMapFrame[] = artifact?.map_frames || [];
+  const clampedIdx = mapFrames.length > 0 ? Math.max(0, Math.min(selectedFrameIndex, mapFrames.length - 1)) : 0;
+  const activeFrame: BundleMapFrame | null = mapFrames.length > 0 ? mapFrames[clampedIdx] : null;
+  const frameGapIndices = useMemo(() => computeFrameGapIndices(mapFrames), [mapFrames]);
+
+  const ocrLines: BundleMapOcrLine[] = artifact?.ocr_map_lines || [];
+  const filteredOcrLines = useMemo(() => {
+    const q = ocrSearch.trim().toLowerCase();
+    return ocrLines.filter((ln) => {
+      if (onlySelectedFrameLines && activeFrame && !isOcrLineInFrame(ln, activeFrame)) {
+        return false;
+      }
+      if (!q) return true;
+      return String(ln.line_number).includes(q) || (ln.text || '').toLowerCase().includes(q);
+    });
+  }, [ocrLines, ocrSearch, onlySelectedFrameLines, activeFrame]);
+
+  // Auto-sync OCR line window whenever the selected map image changes
+  useEffect(() => {
+    if (!activeFrame || onlySelectedFrameLines || ocrSearch.trim()) {
+      setOcrWindowStart(0);
+      return;
+    }
+    const targetIdx = filteredOcrLines.findIndex(
+      (ln) =>
+        (activeFrame.frame_id && ln.frame_id === activeFrame.frame_id) ||
+        (activeFrame.top_line > 0 && ln.line_number >= activeFrame.top_line)
+    );
+    if (targetIdx >= 0) {
+      setOcrWindowStart(Math.max(0, targetIdx - 12));
+      requestAnimationFrame(() => {
+        if (ocrListRef.current) ocrListRef.current.scrollTop = 0;
+      });
+    }
+  }, [activeFrame?.frame_id, activeFrame?.top_line, onlySelectedFrameLines, ocrSearch, filteredOcrLines]);
+
+  const visibleOcrLines = useMemo(
+    () => filteredOcrLines.slice(ocrWindowStart, ocrWindowStart + MAX_RENDER_OCR_LINES),
+    [filteredOcrLines, ocrWindowStart]
+  );
+
+  const recreatedJsonString = useMemo(() => {
+    if (!artifact?.recreated_map_json) return '{}';
+    try {
+      return JSON.stringify(artifact.recreated_map_json, null, 2);
+    } catch {
+      return '{}';
+    }
+  }, [artifact?.recreated_map_json]);
+
+  const rawJsonLines = useMemo(() => {
+    const all = recreatedJsonString.split('\n');
+    const q = jsonSearch.trim().toLowerCase();
+    if (!q) {
+      return all.slice(0, 1400).map((text, idx) => ({ num: idx + 1, text }));
+    }
+    const matched: Array<{ num: number; text: string }> = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].toLowerCase().includes(q)) {
+        matched.push({ num: i + 1, text: all[i] });
+        if (matched.length >= 700) break;
+      }
+    }
+    return matched;
+  }, [recreatedJsonString, jsonSearch]);
+
+  const handleClickOcrLine = (ln: BundleMapOcrLine) => {
+    if (mapFrames.length === 0) return;
+    let idx = -1;
+    if (ln.frame_id) idx = mapFrames.findIndex((f) => f.frame_id === ln.frame_id);
+    if (idx < 0 && ln.page_index && ln.page_index > 0) idx = mapFrames.findIndex((f) => f.page_index === ln.page_index);
+    if (idx < 0 && ln.line_number > 0) {
+      idx = mapFrames.findIndex(
+        (f) => f.top_line > 0 && f.bottom_line >= f.top_line && ln.line_number >= f.top_line && ln.line_number <= f.bottom_line
+      );
+    }
+    if (idx >= 0) onChangeFrameIndex(idx);
+  };
+
+  const displayMapName = artifact?.map_file_name || mapFileName || `${bundleName}_map.md`;
+  const needsReocr = Boolean(artifact?.needs_reocr || artifact?.ocr_lines_source === 'unscanned_captures');
+
+  const drawerStyle: React.CSSProperties = isMaximized
+    ? { left: `${leftOffsetPx}px`, right: 0 }
+    : {
+        left: `${leftOffsetPx}px`,
+        width: `min(${drawerWidth}px, calc(100% - ${leftOffsetPx + 12}px))`,
+      };
+
+  return (
+    <section
+      className={`map-ocr-slideout-drawer ${isMaximized ? 'is-maximized' : ''} ${isResizing ? 'is-resizing' : ''}`}
+      data-testid="map-ocr-slideout-drawer"
+      data-bundle-id={bundleId}
+      data-maximized={isMaximized ? 'true' : 'false'}
+      style={drawerStyle}
+      aria-label={`Map Image & OCR Stitched Drawer for ${displayMapName}`}
+    >
+      {/* Top Drawer Bar */}
+      <header className="map-drawer-header">
+        <div className="map-drawer-title-group">
+          <Layers size={14} color="#f59e0b" style={{ flexShrink: 0 }} />
+          <span className="sidebar-map-badge">MAP</span>
+          <span className="map-drawer-filename" data-testid="map-drawer-title" title={displayMapName}>
+            {displayMapName}
+          </span>
+          {activeFrame && (
+            <span className="map-drawer-page-pill" data-testid="map-drawer-page-pill">
+              Pg {activeFrame.page_index}/{mapFrames.length}
+              {activeFrame.top_line > 0 ? ` · L${activeFrame.top_line}–${activeFrame.bottom_line}` : ''}
+            </span>
+          )}
+        </div>
+
+        <div className="map-drawer-controls">
+          <div className="map-drawer-mode-toggle" role="group" aria-label="Map drawer view">
+            <button
+              type="button"
+              className={viewMode === 'image_ocr' ? 'active' : ''}
+              data-testid="map-drawer-mode-image-ocr"
+              onClick={() => onChangeViewMode('image_ocr')}
+              title="Show Selected Map Image alongside OCR Stitched _map.md"
+            >
+              <Camera size={11} />
+              <span>Image + OCR</span>
+            </button>
+            <button
+              type="button"
+              className={viewMode === 'image_json' ? 'active' : ''}
+              data-testid="map-drawer-mode-image-json"
+              onClick={() => onChangeViewMode('image_json')}
+              title="Show Selected Map Image alongside Raw recreated map.json"
+            >
+              <FileJson size={11} />
+              <span>Image + map.json</span>
+            </button>
+            <button
+              type="button"
+              className={viewMode === 'ocr_only' ? 'active' : ''}
+              data-testid="map-drawer-mode-ocr-only"
+              onClick={() => onChangeViewMode('ocr_only')}
+              title="Show full-width Stitched OCR _map.md"
+            >
+              <Code2 size={11} />
+              <span>OCR Only</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={`sw-tile-btn ${isMaximized ? 'active' : ''}`}
+            data-testid="map-drawer-maximize-btn"
+            onClick={() => setIsMaximized((m) => !m)}
+            title={isMaximized ? 'Restore to slide-out drawer (Esc)' : 'Maximize drawer across workspace'}
+            aria-label={isMaximized ? 'Restore slide-out drawer' : 'Maximize slide-out drawer'}
+          >
+            {isMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+          </button>
+
+          <button
+            type="button"
+            className="sw-tile-btn close"
+            data-testid="map-drawer-close-btn"
+            onClick={onClose}
+            title="Close Map OCR Slide-Out Drawer (Esc)"
+            aria-label="Close Map OCR Drawer"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      </header>
+
+      {/* Drawer Content */}
+      {loading && !artifact ? (
+        <div className="bundle-map-loading-state">
+          <RefreshCw size={16} className="spin" color="#f59e0b" />
+          <span>Loading captured image &amp; stitched OCR for {displayMapName}...</span>
+        </div>
+      ) : error ? (
+        <div className="bundle-map-error-state">
+          <span>{error}</span>
+          <button type="button" className="bundle-map-action-btn" onClick={() => void fetchMapArtifact()}>
+            Retry
+          </button>
+        </div>
+      ) : (
+        <div className={`map-drawer-body mode-${viewMode}`}>
+          {/* LEFT PANE: Selected Captured Map Image */}
+          {viewMode !== 'ocr_only' && (
+            <section className="map-drawer-pane pane-image" data-testid="map-drawer-image-pane">
+              <div className="bundle-map-pane-header">
+                <div className="bundle-map-pane-title">
+                  <Camera size={13} color="#f59e0b" />
+                  <span>Selected Map Capture ({mapFrames.length})</span>
+                  {frameGapIndices.length > 0 && (
+                    <button
+                      type="button"
+                      className="bundle-map-next-gap-btn"
+                      onClick={() => {
+                        const next = frameGapIndices.find((i) => i > clampedIdx) ?? frameGapIndices[0];
+                        onChangeFrameIndex(next);
+                      }}
+                      title="Jump to next transition gap"
+                    >
+                      Next Gap →
+                    </button>
+                  )}
+                </div>
+
+                {mapFrames.length > 0 && (
+                  <div className="bundle-map-frame-nav">
+                    <button
+                      type="button"
+                      disabled={clampedIdx <= 0}
+                      onClick={() => onChangeFrameIndex(0)}
+                      title="First page"
+                    >
+                      <ChevronsLeft size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="map-drawer-prev-frame-btn"
+                      disabled={clampedIdx <= 0}
+                      onClick={() => onChangeFrameIndex(clampedIdx - 1)}
+                      title="Previous page"
+                    >
+                      <ChevronLeft size={12} />
+                    </button>
+                    <span>
+                      Pg {activeFrame?.page_index ?? clampedIdx + 1} / {mapFrames.length}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="map-drawer-next-frame-btn"
+                      disabled={clampedIdx >= mapFrames.length - 1}
+                      onClick={() => onChangeFrameIndex(clampedIdx + 1)}
+                      title="Next page"
+                    >
+                      <ChevronRight size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clampedIdx >= mapFrames.length - 1}
+                      onClick={() => onChangeFrameIndex(mapFrames.length - 1)}
+                      title="Last page"
+                    >
+                      <ChevronsRight size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="map-drawer-zoom-btn"
+                      onClick={() => setZoomed((z) => !z)}
+                      title={zoomed ? 'Fit image' : 'Zoom image'}
+                    >
+                      {zoomed ? <ZoomOut size={12} /> : <ZoomIn size={12} />}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {!activeFrame ? (
+                <div className="bundle-map-pane-empty">
+                  <Camera size={22} color="#64748b" />
+                  <p>No PNG screen captures recorded for this map snapshot yet.</p>
+                </div>
+              ) : (
+                <div className="map-drawer-active-stage">
+                  <div className="bundle-map-stage-meta">
+                    <span className="stage-fid" title={activeFrame.filename}>
+                      {activeFrame.filename}
+                    </span>
+                    <div className="stage-badges">
+                      {activeFrame.top_line > 0 && (
+                        <span className="stage-badge badge-lines">
+                          L{activeFrame.top_line}–L{activeFrame.bottom_line}
+                        </span>
+                      )}
+                      {activeFrame.has_codescan_map_start && <span className="stage-badge badge-start">MAP_START</span>}
+                      {activeFrame.has_codescan_map_end && <span className="stage-badge badge-end">MAP_END</span>}
+                      {activeFrame.file_size ? (
+                        <span className="stage-badge">{formatBytesCompact(activeFrame.file_size)}</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className={`bundle-map-stage-img-wrap map-drawer-img-wrap ${zoomed ? 'zoomed' : ''}`}>
+                    <img
+                      key={`${activeFrame.frame_id}:${activeFrame.captured_at || activeFrame.file_size || ''}`}
+                      src={resolveImageSrc(apiBase, activeFrame.image_url, activeFrame.captured_at)}
+                      alt={`Map capture page ${activeFrame.page_index}`}
+                      data-testid="map-drawer-active-image"
+                      className="bundle-map-stage-img"
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* RIGHT PANE: Stitched OCR `_map.md` OR Raw `map.json` */}
+          {viewMode === 'image_json' ? (
+            <section className="map-drawer-pane pane-json" data-testid="map-drawer-raw-json-pane">
+              <div className="bundle-map-pane-header">
+                <div className="bundle-map-pane-title">
+                  <FileJson size={13} color="#34d399" />
+                  <span>Recreated map.json</span>
+                </div>
+                <div className="map-drawer-json-actions">
+                  <button
+                    type="button"
+                    className="smap-action-btn"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(recreatedJsonString);
+                        setCopiedJson(true);
+                        window.setTimeout(() => setCopiedJson(false), 1800);
+                      } catch {}
+                    }}
+                    title="Copy recreated map.json"
+                  >
+                    {copiedJson ? <Check size={10} color="#34d399" /> : <Copy size={10} />}
+                    <span>{copiedJson ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="smap-action-btn"
+                    onClick={() =>
+                      triggerTextDownload(`${displayMapName.replace(/\.md$/i, '')}.json`, recreatedJsonString, 'application/json')
+                    }
+                    title="Download map.json"
+                  >
+                    <Download size={10} />
+                    <span>Save</span>
+                  </button>
+                </div>
+              </div>
+              <div className="bundle-map-pane-search">
+                <Search size={12} color="#64748b" />
+                <input
+                  type="text"
+                  value={jsonSearch}
+                  onChange={(e) => setJsonSearch(e.target.value)}
+                  placeholder="Filter recreated map.json lines..."
+                  data-testid="map-drawer-json-search"
+                />
+              </div>
+              <div className="bundle-map-raw-json" data-testid="map-drawer-raw-json">
+                {rawJsonLines.map((item) => (
+                  <div key={`md_jln_${item.num}`} className="bundle-map-json-line">
+                    <span className="ocr-ln-gutter">{item.num}</span>
+                    <span className="ocr-ln-text">{item.text}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : (
+            <section className="map-drawer-pane pane-ocr" data-testid="map-drawer-ocr-pane">
+              <div className="bundle-map-pane-header">
+                <div className="bundle-map-pane-title">
+                  <Code2 size={13} color="#38bdf8" />
+                  <span>OCR Map &amp; Stitched _map.md ({filteredOcrLines.length.toLocaleString()} ln)</span>
+                </div>
+                <div className="bundle-map-ocr-tools">
+                  {activeFrame && (
+                    <label
+                      className="bundle-map-checkbox-pill"
+                      title="Filter stitched OCR lines to the currently selected map capture image"
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid="map-drawer-only-active-page"
+                        checked={onlySelectedFrameLines}
+                        onChange={(e) => setOnlySelectedFrameLines(e.target.checked)}
+                      />
+                      <span>Pg {activeFrame.page_index} only</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div className="bundle-map-pane-search">
+                <Search size={12} color="#64748b" />
+                <input
+                  type="text"
+                  value={ocrSearch}
+                  onChange={(e) => {
+                    setOcrSearch(e.target.value);
+                    setOcrWindowStart(0);
+                  }}
+                  placeholder="Search stitched OCR _map.md lines..."
+                  data-testid="map-drawer-ocr-search"
+                />
+                {artifact?.ocr_lines_source && (
+                  <span className="ocr-source-pill" title="Source of stitched OCR lines">
+                    {artifact.ocr_lines_source === 'captured_ocr'
+                      ? 'LIVE OCR'
+                      : artifact.ocr_lines_source === 'reconstructed_from_snapshot'
+                      ? 'SNAPSHOT'
+                      : artifact.ocr_lines_source.toUpperCase()}
+                  </span>
+                )}
+              </div>
+
+              {filteredOcrLines.length > MAX_RENDER_OCR_LINES && (
+                <div className="bundle-map-window-bar">
+                  <span>
+                    Showing lines {ocrWindowStart + 1}–{Math.min(filteredOcrLines.length, ocrWindowStart + MAX_RENDER_OCR_LINES)} of{' '}
+                    {filteredOcrLines.length.toLocaleString()}
+                  </span>
+                  <div style={{ display: 'inline-flex', gap: '4px' }}>
+                    <button
+                      type="button"
+                      disabled={ocrWindowStart <= 0}
+                      onClick={() => setOcrWindowStart((s) => Math.max(0, s - MAX_RENDER_OCR_LINES))}
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={ocrWindowStart + MAX_RENDER_OCR_LINES >= filteredOcrLines.length}
+                      onClick={() => setOcrWindowStart((s) => s + MAX_RENDER_OCR_LINES)}
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="bundle-map-ocr-lines" ref={ocrListRef} data-testid="map-drawer-ocr-lines">
+                {needsReocr && visibleOcrLines.length === 0 ? (
+                  <div className="bundle-map-reocr-banner">
+                    <AlertTriangle size={20} color="#f59e0b" />
+                    <strong>{mapFrames.length} Captured _map.md Screenshots Not Yet OCR-Stitched</strong>
+                    <p>
+                      Run the tuned precision <code>_map.md</code> OCR engine to extract all lines and rebuild{' '}
+                      <code>map.json</code>.
+                    </p>
+                    <button
+                      type="button"
+                      className="bundle-map-action-btn reocr-highlight"
+                      onClick={() => void handleReocrFromDrawer()}
+                      disabled={reocring}
+                    >
+                      {reocring ? <RefreshCw size={12} className="spin" /> : <Cpu size={12} />}
+                      <span>{reocring ? 'Re-OCR Running...' : 'Run Tuned _map.md Re-OCR'}</span>
+                    </button>
+                  </div>
+                ) : visibleOcrLines.length === 0 ? (
+                  <div className="bundle-map-pane-empty">
+                    <FileText size={20} color="#64748b" />
+                    <p>No stitched OCR lines available.</p>
+                  </div>
+                ) : (
+                  visibleOcrLines.map((ln) => {
+                    const inFrame = isOcrLineInFrame(ln, activeFrame);
+                    const kind = classifyMapOcrLineKind(ln.text);
+                    return (
+                      <div
+                        key={`drawer_ocr_ln_${ln.line_number}`}
+                        className={`bundle-map-ocr-row kind-${kind} ${inFrame ? 'in-active-frame' : ''}`}
+                        data-testid="map-drawer-ocr-row"
+                        data-line-number={ln.line_number}
+                        data-in-active-frame={inFrame ? 'true' : 'false'}
+                        onClick={() => handleClickOcrLine(ln)}
+                        title={
+                          ln.frame_id
+                            ? `Line ${ln.line_number} • Captured on Pg ${ln.page_index || '?'} (${ln.frame_id}) • Click to jump to image`
+                            : `Line ${ln.line_number}`
+                        }
+                      >
+                        <span className="ocr-ln-gutter">{ln.line_number}</span>
+                        {ln.page_index ? (
+                          <span className="ocr-ln-pg-pill">P{ln.page_index}</span>
+                        ) : (
+                          <span className="ocr-ln-pg-spacer" />
+                        )}
+                        <span className="ocr-ln-text">{ln.text || ' '}</span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Draggable Right Edge Width Resizer */}
+      {!isMaximized && (
+        <div
+          className={`map-drawer-resizer ${isResizing ? 'dragging' : ''}`}
+          data-testid="map-drawer-resizer"
+          onMouseDown={handleResizeMouseDown}
+          onDoubleClick={() => setDrawerWidth(780)}
+          role="separator"
+          aria-orientation="vertical"
+          title="Drag to resize Map OCR Slide-Out Drawer · Double-click to reset"
+        />
+      )}
+    </section>
+  );
+};
