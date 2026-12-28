@@ -1681,6 +1681,44 @@ class SessionManager:
                 if not ctx.terminated
             ]
         items.sort(key=lambda s: (0 if s["is_default"] else 1, s.get("created_at") or ""))
+
+        # STRICT SINGLE-CAPTURE INVARIANT:
+        # Designate ONLY ONE single stage & ONE single project across all stages as "capturing",
+        # and designate ALL other stages and projects as "analyzing".
+        capturing_stage: Optional[Dict[str, Any]] = None
+        for item in items:
+            if item.get("capture_loop_running") or item.get("p0_running") or item.get("auto_pipeline_running"):
+                capturing_stage = item
+                break
+        if capturing_stage is None:
+            for item in items:
+                if item.get("is_any_dag_running"):
+                    capturing_stage = item
+                    break
+        if capturing_stage is None and items:
+            capturing_stage = next((item for item in items if item.get("is_default")), items[0])
+
+        capturing_sid = capturing_stage.get("session_id") if capturing_stage else None
+        capturing_pid: Optional[str] = None
+        if capturing_stage:
+            capturing_pid = capturing_stage.get("active_project_id") or None
+            if not capturing_pid and isinstance(capturing_stage.get("projects_summary"), list) and capturing_stage["projects_summary"]:
+                first_act = next((p for p in capturing_stage["projects_summary"] if p.get("is_active")), capturing_stage["projects_summary"][0])
+                capturing_pid = first_act.get("project_id") or None
+
+        for item in items:
+            is_cap_stage = bool(capturing_sid and item.get("session_id") == capturing_sid)
+            item["stage_role"] = "capturing" if is_cap_stage else "analyzing"
+            item["capturing_project_id"] = capturing_pid if is_cap_stage else None
+            projs = item.get("projects_summary")
+            if isinstance(projs, list):
+                for pr in projs:
+                    if isinstance(pr, dict):
+                        pr["project_role"] = (
+                            "capturing"
+                            if (is_cap_stage and capturing_pid and pr.get("project_id") == capturing_pid)
+                            else "analyzing"
+                        )
         return items
 
     def clear_deleted_project_from_sessions(

@@ -23,6 +23,7 @@ import type { VisiblePanesMap, WorkbenchPaneId } from '../../hooks/useWorkspaceL
 import type { ConnectionSyncState } from '../../hooks/useBackendPolling';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
 import { SessionManagerPopover } from '../session/SessionManagerPopover';
+import type { SessionProjectSummary } from '../../utils/sessionClient';
 import type { OcrAndCorrectionScores } from '../../types/dag';
 import type { ProjectBundleGroup, ProjectData } from '../../types';
 
@@ -65,6 +66,7 @@ export interface StudioNavbarProps {
   runningGroupCodes?: string[];
   onSessionSwitched?: (sessionId: string) => void;
   onSessionDataCleared?: (opts?: { deletedAllSessions?: boolean; sessionId?: string }) => void;
+  onSelectStageProject?: (sessionId: string, project: SessionProjectSummary) => Promise<void> | void;
   framesCount: number;
   liveAnalyzerScores: OcrAndCorrectionScores | null;
   headlessMode: boolean;
@@ -102,6 +104,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   runningGroupCodes = [],
   onSessionSwitched,
   onSessionDataCleared,
+  onSelectStageProject,
   framesCount,
   globalCurrentLine,
   globalTargetLines,
@@ -138,6 +141,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           apiBase={apiBase}
           onSessionSwitched={onSessionSwitched}
           onSessionDataCleared={onSessionDataCleared}
+          onSelectStageProject={onSelectStageProject}
         />
       </div>
 

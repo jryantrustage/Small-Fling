@@ -8051,31 +8051,105 @@ async def switch_active_bundle_part_and_resume(
     total_parts: Optional[int] = None,
     serial: Optional[str] = None,
     display_id: Optional[int] = None,
-    switch_device_file: bool = True,
-    resume_scan_if_running: bool = True,
+    switch_device_file: bool = False,
+    resume_scan_if_running: bool = False,
     align_viewport_if_idle: bool = False,
+    abort_active_capture: bool = False,
+    read_only_analyze: bool = False,
 ) -> Dict[str, Any]:
     """
     Interactive bundle part switch with automatic target-file resolution and
     resume-where-left-off handoff.
 
-    Critically, UI/database project activation completes and returns in <150ms so clicking
-    parts in the sidebar or OCR Inspector can NEVER block browser HTTP/1.1 connections.
-    Any physical Android/Teams file switch (`open_specific_bundle_part_in_teams`) executes
-    in a single cancellable, timeout-bounded background task superseded automatically by
-    newer clicks.
+    DATA-SAFETY INVARIANT:
+    When a capture/DAG pipeline is actively running on another project/part, navigating to
+    inspect/analyze a different project or part MUST NEVER cancel `capture_loop_task`,
+    mutate `state.active_project_id` / `multipart_bundle_state`, or send Teams/ADB commands
+    unless `abort_active_capture=True` was explicitly confirmed by the user.
     """
     global _part_switch_seq, _active_device_switch_task
     import routers.orchestration as orch_mod
     from services.ui_automator_service import open_specific_bundle_part_in_teams
+    from routers.projects import _get_active_capture_lock_info, _build_readonly_inspect_payload
+
+    target_part = max(1, int(part_number or 1))
+    cap_info = _get_active_capture_lock_info()
+    was_running = bool(cap_info.get("is_capturing") or getattr(state, "capture_loop_running", False))
+
+    # Resolve any existing SQLite project row matching (bundle_id / bundle_name, target_part) read-only first
+    existing_target_proj: Optional[Dict[str, Any]] = None
+    all_db_projs = db.get_projects()
+    for p_row in all_db_projs:
+        if int(p_row.get("part_number") or 0) != target_part:
+            continue
+        p_bid = str(p_row.get("bundle_id") or "").strip()
+        p_bname = str(p_row.get("bundle_name") or "").strip()
+        p_fn = str(p_row.get("part_file_name") or p_row.get("name") or "").strip()
+        if bundle_id and p_bid and p_bid == str(bundle_id).strip():
+            existing_target_proj = p_row
+            break
+        if bundle_name and p_bname and p_bname.lower() == str(bundle_name).strip().lower():
+            existing_target_proj = p_row
+            break
+        if file_name and p_fn and p_fn.lower() == str(file_name).strip().lower():
+            existing_target_proj = p_row
+            break
+
+    cap_pid = str(cap_info.get("project_id") or "")
+    cap_part_num = int((db.get_project(cap_pid) or {}).get("part_number") or 0) if cap_pid else 0
+    target_is_different_from_capturing = bool(
+        was_running
+        and (
+            (existing_target_proj and str(existing_target_proj.get("id") or "") != cap_pid)
+            or (
+                not existing_target_proj
+                and cap_info.get("bundle_id")
+                and bundle_id
+                and str(bundle_id) != str(cap_info.get("bundle_id"))
+            )
+            or (
+                not existing_target_proj
+                and cap_info.get("bundle_name")
+                and bundle_name
+                and str(bundle_name).lower() != str(cap_info.get("bundle_name")).lower()
+            )
+            or (
+                not existing_target_proj
+                and cap_part_num > 0
+                and cap_part_num != target_part
+            )
+        )
+    )
+
+    # STRICT DATA-SAFETY GUARD: Return read-only analysis payload without interrupting active capture!
+    if read_only_analyze or (target_is_different_from_capturing and not abort_active_capture):
+        if existing_target_proj and existing_target_proj.get("id"):
+            ro = _build_readonly_inspect_payload(str(existing_target_proj["id"]), cap_info)
+            ro["part_number"] = target_part
+            ro["device_switch_queued"] = False
+            ro["message"] = (
+                f"Analyzing {existing_target_proj.get('name') or file_name or f'Part {target_part}'} "
+                f"(read-only — keeping {cap_info.get('project_name') or 'active capture'} running uninterrupted)"
+            )
+            return ro
+        return {
+            "status": "analyzing_readonly",
+            "read_only": True,
+            "capture_protected": True,
+            "capturing": cap_info,
+            "project": None,
+            "projects": all_db_projs,
+            "frames": [],
+            "document": {"total_lines": 0, "issue_count": 0, "min_line": 0, "max_line": 0, "lines": []},
+            "part_number": target_part,
+            "device_switch_queued": False,
+            "message": f"Part {target_part} has not been captured yet — active capture protected.",
+        }
 
     _part_switch_seq += 1
     my_seq = _part_switch_seq
     if _active_device_switch_task is not None and not _active_device_switch_task.done():
         _active_device_switch_task.cancel()
-
-    target_part = max(1, int(part_number or 1))
-    was_running = bool(getattr(state, "capture_loop_running", False))
 
     # 1. Resolve exact target part filename from predetermined manifest / sibling DB projects / param
     mp_snapshot = dict(getattr(state, "multipart_bundle_state", {}) or {})
@@ -8115,8 +8189,15 @@ async def switch_active_bundle_part_and_resume(
             stem = re.sub(r"\.(md|markdown)$", "", resolved_bundle_name or "Bundle", flags=re.IGNORECASE)
             resolved_file_name = f"{stem}_part{target_part}.md"
 
-    # 2. If a scan loop is currently running, cleanly pause/cancel it before switching part
+    # 2. If a scan loop or DAG group is currently running and the user explicitly confirmed abort, cleanly stop it before switching part
     if was_running:
+        if abort_active_capture:
+            try:
+                await stop_all_dag_groups(
+                    reason=f"User confirmed aborting capture to switch to Part {target_part} ('{resolved_file_name}')"
+                )
+            except Exception:
+                pass
         state.capture_loop_running = False
         state.latest_telemetry["is_pacing"] = False
         existing_task = getattr(orch_mod, "capture_loop_task", None)
@@ -8128,7 +8209,7 @@ async def switch_active_bundle_part_and_resume(
                 pass
         state.record_diagnostics_trace_event(
             event_type="PART_SWITCH_PAUSE",
-            reason=f"User clicked bundle Part {target_part} ('{resolved_file_name}') while scan running — handing off",
+            reason=f"User confirmed switching to bundle Part {target_part} ('{resolved_file_name}') while scan running — handing off",
         )
 
     # 3. Switch / create the SQLite project row for the clicked part (loads its frames & document_lines)

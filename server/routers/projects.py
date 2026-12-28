@@ -977,8 +977,107 @@ async def verify_project_home(project_id: str, request: Request):
         })
         return {"status": "success", "verified": is_verified, "first_line": detected_first}
 
+def _get_active_capture_lock_info() -> Dict[str, Any]:
+    """Returns live capture ownership metadata for the current stage so project/part navigation
+    never accidentally aborts, overwrites, or redirects an in-progress capture."""
+    from services.session_manager import session_manager
+    sess = session_manager.get_current_session()
+    is_loop = bool(getattr(state, "capture_loop_running", False))
+    running_groups: List[str] = []
+    is_full = False
+    if sess is not None:
+        try:
+            running_groups = list(sess.get_running_groups() or [])
+            is_full = bool(sess.is_full_pipeline_active())
+        except Exception:
+            pass
+    is_capturing = bool(is_loop or is_full or len(running_groups) > 0)
+    cap_pid = (sess.active_project_id if sess is not None else None) or state.get_current_project_id()
+    cap_proj = db.get_project(cap_pid) if cap_pid else None
+    mp = state.multipart_bundle_state if isinstance(state.multipart_bundle_state, dict) else {}
+    cap_bundle_id = str((cap_proj or {}).get("bundle_id") or mp.get("bundle_id") or "").strip() or None
+    cap_bundle_name = str((cap_proj or {}).get("bundle_name") or mp.get("base_prefix") or (cap_proj or {}).get("name") or "").strip() or None
+    cap_proj_name = str((cap_proj or {}).get("name") or cap_bundle_name or "").strip() or None
+    frames_count = len(state.captured_frames) if state.captured_frames else int((cap_proj or {}).get("frame_count") or 0)
+    lines_count = len(state.document_lines) if state.document_lines else int((cap_proj or {}).get("line_count") or 0)
+    return {
+        "is_capturing": is_capturing,
+        "project_id": cap_pid,
+        "bundle_id": cap_bundle_id,
+        "bundle_name": cap_bundle_name,
+        "project_name": cap_proj_name,
+        "frames_count": frames_count,
+        "lines_count": lines_count,
+        "running_groups": running_groups,
+    }
+
+
+def _build_readonly_inspect_payload(project_id: str, cap_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Builds a complete read-only analysis payload for `project_id` strictly from SQLite
+    without touching `db.activate_project`, `state.active_project_id`, `state.captured_frames`,
+    `state.document_lines`, `state.multipart_bundle_state`, or any running DAG task."""
+    from routers.frames_document import _build_project_readonly_doc_payload, _annotate_frame_image_availability
+    from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
+
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    frames_list = db.get_frames(project_id, include_boxes=False)
+    enrich_frames_with_wrap_telemetry(
+        frames_list,
+        target_total_lines=int(proj.get("target_total_lines") or 0),
+        declared_part_chars=int(proj.get("declared_part_chars") or 0),
+    )
+    _annotate_frame_image_availability(frames_list)
+    doc_payload = _build_project_readonly_doc_payload(project_id, summary_only=False, limit=120)
+    all_projs = db.get_projects()
+    return {
+        "status": "analyzing_readonly",
+        "read_only": True,
+        "capture_protected": bool(cap_info and cap_info.get("is_capturing")),
+        "capturing": cap_info or _get_active_capture_lock_info(),
+        "project": proj,
+        "projects": all_projs,
+        "frames": frames_list,
+        "document": doc_payload,
+    }
+
+
+@router.get("/api/projects/{project_id}/inspect-view")
+async def inspect_project_readonly(project_id: str):
+    """Non-disruptive read-only analysis view of any project/part while another project captures."""
+    from services.session_manager import run_in_session_thread
+    cap_info = _get_active_capture_lock_info()
+    return await run_in_session_thread(_build_readonly_inspect_payload, project_id, cap_info)
+
+
 @router.post("/api/projects/{project_id}/activate")
-async def activate_project(project_id: str):
+async def activate_project(project_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)):
+    payload = payload or {}
+    read_only_analyze = bool(payload.get("read_only_analyze", False))
+    abort_active_capture = bool(payload.get("abort_active_capture", False))
+
+    cap_info = _get_active_capture_lock_info()
+    is_different_from_capturing = bool(
+        cap_info["is_capturing"]
+        and cap_info["project_id"]
+        and str(cap_info["project_id"]) != str(project_id)
+    )
+
+    # Data-Safety Guard: NEVER clobber an active capture unless the user explicitly confirmed abort!
+    if read_only_analyze or (is_different_from_capturing and not abort_active_capture):
+        from services.session_manager import run_in_session_thread
+        return await run_in_session_thread(_build_readonly_inspect_payload, project_id, cap_info)
+
+    if is_different_from_capturing and abort_active_capture:
+        try:
+            from routers.dag_helpers import stop_all_dag_groups
+            await stop_all_dag_groups(
+                reason=f"User confirmed aborting capture of {cap_info.get('project_name') or cap_info.get('project_id')} to switch to {project_id}"
+            )
+        except Exception:
+            pass
+
     if not db.activate_project(project_id):
         raise HTTPException(status_code=404, detail="Project not found")
     try:
@@ -1045,6 +1144,7 @@ async def activate_project(project_id: str):
 
     return {
         "status": "success",
+        "read_only": False,
         "project": proj,
         "projects": all_projs,
         "frames": frames_list,

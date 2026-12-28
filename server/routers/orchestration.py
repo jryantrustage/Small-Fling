@@ -1272,9 +1272,11 @@ async def api_activate_multipart_part(payload: Optional[Dict[str, Any]] = None):
         total_parts=payload.get("total_parts"),
         serial=payload.get("serial"),
         display_id=payload.get("display_id"),
-        switch_device_file=bool(payload.get("switch_device_file", True)),
-        resume_scan_if_running=bool(payload.get("resume_scan_if_running", True)),
+        switch_device_file=bool(payload.get("switch_device_file", False)),
+        resume_scan_if_running=bool(payload.get("resume_scan_if_running", False)),
         align_viewport_if_idle=bool(payload.get("align_viewport_if_idle", False)),
+        abort_active_capture=bool(payload.get("abort_active_capture", False)),
+        read_only_analyze=bool(payload.get("read_only_analyze", False)),
     )
 
 

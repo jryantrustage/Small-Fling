@@ -34,6 +34,7 @@ export interface UseStudioWebSocketParams {
   activeApiBase: string;
   wsReconnectNowRef: MutableRefObject<(() => void) | null>;
   activeProjectRef: MutableRefObject<ProjectData | null>;
+  analyzingProjectIdRef?: MutableRefObject<string | null>;
   deletedProjectIdsRef: MutableRefObject<Set<string>>;
   deviceInfoRef: MutableRefObject<DeviceInfoData | null>;
   deviceModelRef: MutableRefObject<'pixel_10' | 'pixel_8'>;
@@ -174,10 +175,11 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
 
           if (msg.type === 'new_frame' && newF) {
             p.onLiveStreamActivity?.();
+            const analyzingPid = p.analyzingProjectIdRef?.current || null;
             const curActivePid = p.activeProjectRef.current?.id;
-            if (newF.project_id && curActivePid && newF.project_id !== curActivePid) return;
-            p.setFrames((prev) => [...prev.filter((f) => f.frame_id !== newF.frame_id), newF]);
-            p.setSelectedFrameId((curr) => curr || newF.frame_id);
+            const frameMatchesViewed = analyzingPid
+              ? Boolean(newF.project_id && newF.project_id === analyzingPid)
+              : (!newF.project_id || !curActivePid || newF.project_id === curActivePid);
             if (msg.alignment) {
               p.setAlignmentData(msg.alignment);
             } else if (newF.top_line > 0 || newF.bottom_line > 0) {
@@ -202,22 +204,31 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               { frame_id: newF.frame_id, top_line: newF.top_line, bottom_line: newF.bottom_line, page_index: newF.page_index },
               'capture_entire_markdown'
             );
+            if (!frameMatchesViewed) return;
+            p.setFrames((prev) => [...prev.filter((f) => f.frame_id !== newF.frame_id), newF]);
+            p.setSelectedFrameId((curr) => curr || newF.frame_id);
             apiJson<any>('/api/document').then((d) => {
-              if (!d) return;
+              if (!d || (p.analyzingProjectIdRef?.current && p.analyzingProjectIdRef.current !== newF.project_id)) return;
               p.setDocumentData(d);
               if (d.token_stats) p.setTokenStats(d.token_stats);
             });
           } else if (msg.type === 'frame_deleted') {
-            if (Array.isArray(msg.frames)) p.setFrames(msg.frames);
-            else if (msg.frame_id) p.setFrames((prev) => prev.filter((f) => f.frame_id !== msg.frame_id));
+            const analyzingPid = p.analyzingProjectIdRef?.current || null;
+            if (!analyzingPid || (msg.project_id && msg.project_id === analyzingPid)) {
+              if (Array.isArray(msg.frames)) p.setFrames(msg.frames);
+              else if (msg.frame_id) p.setFrames((prev) => prev.filter((f) => f.frame_id !== msg.frame_id));
+            }
             if (msg.recovery?.frontier_bottom_line !== undefined) {
               p.setTelemetry((prev) => ({ ...prev, current_bottom_line: msg.recovery.frontier_bottom_line }));
             }
             p.addTelemetryEvent('FRAME', msg.recovery?.message || `Frame ${msg.frame_id?.slice(0, 8)} deleted`);
           } else if (msg.type === 'frames_purged') {
-            p.setFrames([]);
-            p.setSelectedFrameId(null);
-            p.setSelectedFrameIds(new Set());
+            const analyzingPid = p.analyzingProjectIdRef?.current || null;
+            if (!analyzingPid || (msg.project_id && msg.project_id === analyzingPid)) {
+              p.setFrames([]);
+              p.setSelectedFrameId(null);
+              p.setSelectedFrameIds(new Set());
+            }
           } else if (msg.type === 'project_deleted') {
             if (msg.project_id) p.deletedProjectIdsRef.current.add(msg.project_id);
             if (msg.projects) {
@@ -257,6 +268,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               }
             }
           } else if (msg.type === 'project_switched' || msg.type === 'project_updated') {
+            const analyzingPid = p.analyzingProjectIdRef?.current || null;
             if (msg.type === 'project_updated' && msg.project?.id) {
               p.deletedProjectIdsRef.current.delete(msg.project.id);
               if (Array.isArray(msg.projects)) {
@@ -269,7 +281,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
                     : [msg.project, ...prev]
                 );
               }
-              if (p.activeProjectRef.current?.id === msg.project.id || msg.project.is_active) {
+              if ((!analyzingPid && (p.activeProjectRef.current?.id === msg.project.id || msg.project.is_active)) || (analyzingPid && msg.project.id === analyzingPid)) {
                 p.setActiveProject(msg.project);
                 if (msg.project.bundle_id) p.autoExpandBundleOnce(msg.project.bundle_id);
               }
@@ -279,15 +291,17 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
                 msg.projects.forEach((pr: any) => { if (pr?.id) p.deletedProjectIdsRef.current.delete(pr.id); });
                 p.setProjects(msg.projects.filter((item: any) => item && !p.deletedProjectIdsRef.current.has(item.id)));
               }
-              p.setActiveProject(msg.project || null);
-              if (msg.project?.bundle_id) p.autoExpandBundleOnce(msg.project.bundle_id);
               if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
               if (msg.multipart_state) p.setMultipartState((prev) => ({ ...prev, ...msg.multipart_state }));
-              if (isDifferentProject) {
-                p.setInspectorMode('live');
-                p.setOcrInspectImageId('');
+              if (!analyzingPid || msg.project?.id === analyzingPid) {
+                p.setActiveProject(msg.project || null);
+                if (msg.project?.bundle_id) p.autoExpandBundleOnce(msg.project.bundle_id);
+                if (isDifferentProject) {
+                  p.setInspectorMode('live');
+                  p.setOcrInspectImageId('');
+                }
+                p.fetchData();
               }
-              p.fetchData();
             }
           } else if (msg.type === 'map_frame_captured' && msg.frame?.frame_id) {
             p.onLiveStreamActivity?.();
@@ -339,8 +353,9 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               window.dispatchEvent(new CustomEvent('rehydrate:map-frame-captured', { detail: msg }));
             } catch {}
           } else if (msg.type === 'document_updated') {
+            const analyzingPid = p.analyzingProjectIdRef?.current || null;
             const docObj = msg.data || msg.document;
-            if (docObj) {
+            if (docObj && (!analyzingPid || (msg.project_id && msg.project_id === analyzingPid))) {
               p.setDocumentData((prev) => ({
                 ...prev,
                 total_lines: docObj.total_lines ?? prev.total_lines,
@@ -350,7 +365,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
                 lines: Array.isArray(docObj.lines) ? docObj.lines : prev.lines,
               }));
               if (docObj.token_stats) p.setTokenStats(docObj.token_stats);
-              if (p.followCurrentProcess) p.fetchLazyLines(undefined, undefined, true);
+              if (p.followCurrentProcess && !analyzingPid) p.fetchLazyLines(undefined, undefined, true);
             }
           } else if (msg.type === 'rescan_all_frames_progress') {
             p.setSequentialRescanStatus({
@@ -535,7 +550,10 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             }
             if (msg.project?.id) {
               p.deletedProjectIdsRef.current.delete(msg.project.id);
-              p.setActiveProject(msg.project);
+              const analyzingPid = p.analyzingProjectIdRef?.current || null;
+              if (!analyzingPid || msg.project.id === analyzingPid) {
+                p.setActiveProject(msg.project);
+              }
               const bid = msg.project.bundle_id || (msg.bundle_name ? `bundle_${String(msg.bundle_name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}` : '');
               if (bid) p.autoExpandBundleOnce(bid);
             }
@@ -582,7 +600,10 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             }
             if (msg.project) {
               if (msg.project.id) p.deletedProjectIdsRef.current.delete(msg.project.id);
-              p.setActiveProject(msg.project);
+              const analyzingPid = p.analyzingProjectIdRef?.current || null;
+              if (!analyzingPid || msg.project.id === analyzingPid) {
+                p.setActiveProject(msg.project);
+              }
               if (msg.project.bundle_id) p.autoExpandBundleOnce(msg.project.bundle_id);
             } else if (msg.multipart_state?.bundle_id) {
               p.autoExpandBundleOnce(msg.multipart_state.bundle_id);

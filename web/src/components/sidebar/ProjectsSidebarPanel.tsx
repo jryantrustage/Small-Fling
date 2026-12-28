@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Camera,
@@ -30,6 +30,7 @@ import { PartCodescanFilesList } from './PartCodescanFilesList';
 import { ProjectHierarchyProgressPanel } from './ProjectHierarchyProgressPanel';
 import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { formatBytesCompact, formatSizeKb } from '../../utils/formatters';
+import { loadProjectSelectionChain, saveProjectSelectionChain } from '../../utils/workspaceStateStore';
 
 export interface SelectedBundleMapTarget {
   bundleId: string;
@@ -58,6 +59,10 @@ interface ProjectsSidebarPanelProps {
   verifyingCodescanProjectId: string | null;
   loadingValidationProjectId?: string | null;
   isCaptureLoopRunning?: boolean;
+  capturingProjectId?: string | null;
+  analyzingProjectId?: string | null;
+  selectedFileKey?: string | null;
+  onSelectedFileKeyChange?: (nextKey: string | null) => void;
   onCollapseSidebar: () => void;
   onOpenNewProject: () => void;
   onTriggerImport: () => void;
@@ -316,6 +321,7 @@ interface BundlePartCardProps {
   techStackBadge?: string;
   isActive: boolean;
   isCapturingPart?: boolean;
+  isAnalyzingPart?: boolean;
   activeCaptureLine?: number;
   activeCaptureFilePath?: string;
   isExpanded: boolean;
@@ -377,7 +383,7 @@ interface BundlePartCardProps {
 
 const BundlePartCard: React.FC<BundlePartCardProps> = ({
   isQueued, bundleId, partNumber, totalParts, partId, fileName, techStackBadge,
-  isActive, isCapturingPart = false, activeCaptureLine = 0, activeCaptureFilePath = '', isExpanded, statusDotClass, statusTitle,
+  isActive, isCapturingPart = false, isAnalyzingPart = false, activeCaptureLine = 0, activeCaptureFilePath = '', isExpanded, statusDotClass, statusTitle,
   filesCount, linesCount, charsCount, sizeStr, capturesCount = 0,
   isExportingMarkdown, isDeleting, onActivate, onToggleExpand, onExportMd, onDelete,
   entries, summary, isVerifying, isLoadingValidation, onVerifyNow, onToggleSkipFile,
@@ -411,6 +417,16 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
         </button>
         <FileText size={14} color={isActive || (!isQueued && isExpanded) ? '#a78bfa' : isQueued ? '#64748b' : '#7c8aa5'} style={{ flexShrink: 0 }} />
         <span className="sidebar-part-filename" title={fileName}>{fileName}</span>
+        {isCapturingPart && (
+          <span className="sidebar-role-badge capturing" data-testid={`part-role-capturing-${partNumber}`} title="Actively capturing via DAG">
+            CAPTURING
+          </span>
+        )}
+        {!isCapturingPart && isAnalyzingPart && (
+          <span className="sidebar-role-badge analyzing" data-testid={`part-role-analyzing-${partNumber}`} title="Analyzing (read-only) while another project captures">
+            ANALYZING
+          </span>
+        )}
         {techStackBadge && (
           <span className="sidebar-tech-stack-pill" data-testid={`part-tech-stack-badge-${partNumber}`} title={`Tech-stack folder: ${techStackBadge}`}>
             {techStackBadge}
@@ -497,6 +513,10 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   isImportingProject, isExportingMarkdown, isExportingProject, isScanningFolderBundle,
   isAutoCreatingProject = false, deletingProjectId, isDeletingAllProjects = false, verifyingCodescanProjectId, loadingValidationProjectId = null,
   isCaptureLoopRunning = false,
+  capturingProjectId = null,
+  analyzingProjectId = null,
+  selectedFileKey: controlledSelectedFileKey,
+  onSelectedFileKeyChange,
   onCollapseSidebar, onOpenNewProject, onTriggerImport, onBundleDetect, onToggleAutoChain,
   onToggleBundleExpanded, onTogglePartExpanded, onSelectBundleMap, onActivateBundlePart,
   onSwitchProject, onExportMarkdown, onExportBundleMarkdown, onExportProject, onExportBundle,
@@ -506,8 +526,37 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   onStartSequentialRescan, onCancelSequentialRescan, onOpenFramesReport, onReprocessAllFailed,
   doesMultipartMatchBundleUI, normalizeBundleStemUI, bundleStemsMatchUI, stripTechStackSuffixUI,
 }) => {
-  const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
+  const [localSelectedFileKey, setLocalSelectedFileKey] = useState<string | null>(() => {
+    try {
+      return loadProjectSelectionChain(activeProject?.id).selectedFileKey ?? null;
+    } catch {
+      return null;
+    }
+  });
   const [showHierarchyProgress, setShowHierarchyProgress] = useState<boolean>(false);
+
+  // Restore saved file selection whenever activeProject switches
+  useEffect(() => {
+    if (controlledSelectedFileKey !== undefined) return;
+    if (!activeProject?.id) {
+      setLocalSelectedFileKey(null);
+      return;
+    }
+    const saved = loadProjectSelectionChain(activeProject.id);
+    setLocalSelectedFileKey(saved.selectedFileKey ?? null);
+  }, [activeProject?.id, controlledSelectedFileKey]);
+
+  const selectedFileKey = controlledSelectedFileKey !== undefined ? controlledSelectedFileKey : localSelectedFileKey;
+  const handleSelectedFileKeyChange = (nextKey: string | null) => {
+    if (onSelectedFileKeyChange) {
+      onSelectedFileKeyChange(nextKey);
+    } else {
+      setLocalSelectedFileKey(nextKey);
+    }
+    if (activeProject?.id) {
+      saveProjectSelectionChain(activeProject.id, { selectedFileKey: nextKey });
+    }
+  };
 
   const hierarchyRefreshSignal = `${projectGroups.length}:${activeProject?.id || ''}:${activeProject?.frame_count || 0}:${activeProject?.line_count || 0}:${(telemetry as any)?.current_page || 0}:${(telemetry as any)?.current_bottom_line || 0}`;
 
@@ -761,8 +810,15 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
               const mapFramesCount = Math.max(Number(liveMapSummary?.map_frames_captured || 0), Number(liveTotals?.map_frames_captured || 0), Number(mapSummary?.map_frames_captured || 0));
               const isMapSelected = selectedBundleMap?.bundleId === group.bundle_id;
 
+              const isBundleCapturing = Boolean(
+                capturingProjectId && group.parts.some((pt) => pt.id === capturingProjectId)
+              );
+              const isBundleAnalyzing = Boolean(
+                analyzingProjectId && !isBundleCapturing && group.parts.some((pt) => pt.id === analyzingProjectId)
+              );
+
               return (
-                <div key={group.bundle_id} className={`sidebar-bundle-card ${group.is_active ? 'active' : ''} ${isExpanded ? 'expanded' : ''}`} data-testid="project-bundle-card" data-bundle-id={group.bundle_id}>
+                <div key={group.bundle_id} className={`sidebar-bundle-card ${group.is_active ? 'active' : ''} ${isExpanded ? 'expanded' : ''} ${isBundleCapturing ? 'is-capturing-bundle' : ''} ${isBundleAnalyzing ? 'is-analyzing-bundle' : ''}`} data-testid="project-bundle-card" data-bundle-id={group.bundle_id}>
                   <div className="bundle-card-header" data-testid="bundle-card-header" onClick={(e) => onToggleBundleExpanded(group.bundle_id, e)}>
                     <div className="bundle-card-top-row">
                       <div className="bundle-card-identity">
@@ -798,6 +854,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                     </div>
 
                     <div className="bundle-card-tlc-row" data-testid="bundle-card-tlc-row">
+                      {isBundleCapturing && (
+                        <span className="sidebar-role-badge capturing" data-testid={`bundle-role-capturing-${group.bundle_id}`} title="Actively capturing">
+                          CAPTURING
+                        </span>
+                      )}
+                      {isBundleAnalyzing && (
+                        <span className="sidebar-role-badge analyzing" data-testid={`bundle-role-analyzing-${group.bundle_id}`} title="Analyzing read-only">
+                          ANALYZING
+                        </span>
+                      )}
                       <span className="bundle-tlc-value">{totalProjLines.toLocaleString()} TLC</span>
                       <span className="bundle-tlc-sep">•</span>
                       <span className="bundle-files-value">{totalProjFiles > 0 ? `${totalProjFiles.toLocaleString()}f` : `${group.total_frames} img`}</span>
@@ -862,6 +928,14 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                               (Array.isArray(dagP0Row?.codescan_index) && dagP0Row.codescan_index.length > 0 ? dagP0Row.codescan_index : null) ||
                               [];
 
+                            const isThisPartCapturing = Boolean(
+                              (capturingProjectId && part.id === capturingProjectId) ||
+                                (!capturingProjectId && isPartActive && isActivelyCapturingAny)
+                            );
+                            const isThisPartAnalyzing = Boolean(
+                              analyzingProjectId && part.id === analyzingProjectId && !isThisPartCapturing
+                            );
+
                             return (
                               <BundlePartCard
                                 key={part.id}
@@ -873,9 +947,10 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                 fileName={partFileLabel}
                                 techStackBadge={part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack}
                                 isActive={isPartActive}
-                                isCapturingPart={Boolean(isPartActive && isActivelyCapturingAny)}
-                                activeCaptureLine={isPartActive ? liveCaptureLine : 0}
-                                activeCaptureFilePath={isPartActive ? liveCaptureFilePath : ''}
+                                isCapturingPart={isThisPartCapturing}
+                                isAnalyzingPart={isThisPartAnalyzing}
+                                activeCaptureLine={isThisPartCapturing ? liveCaptureLine : 0}
+                                activeCaptureFilePath={isThisPartCapturing ? liveCaptureFilePath : ''}
                                 isExpanded={isPartFilesExpanded}
                                 statusDotClass={isPartActive ? 'dot-active' : isCompletedPart ? 'dot-done' : isPausedPart ? 'dot-paused' : 'dot-ready'}
                                 statusTitle={isPartActive ? 'Active part' : isCompletedPart ? 'Completed' : isPausedPart ? 'In progress / Paused' : 'Ready'}
@@ -904,7 +979,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                 p0Verification={part.p0_verification || predPt?.p0_verification || dagP0Row?.p0_verification}
                                 frameCount={part.frame_count ?? predPt?.frame_count}
                                 selectedFileKey={selectedFileKey}
-                                onSelectedFileKeyChange={setSelectedFileKey}
+                                onSelectedFileKeyChange={handleSelectedFileKeyChange}
                                 onSelectFile={onSelectFile}
                                 onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                                 apiBase={apiBase}
@@ -969,7 +1044,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                               p0Verification={predPt?.p0_verification || queuedDagP0Row?.p0_verification}
                               frameCount={predPt?.frame_count}
                               selectedFileKey={selectedFileKey}
-                              onSelectedFileKeyChange={setSelectedFileKey}
+                              onSelectedFileKeyChange={handleSelectedFileKeyChange}
                               onSelectFile={onSelectFile}
                               onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                             />
@@ -1001,8 +1076,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             const resolvedSingleMapBundleId = singleMapSummary?.bundle_id || p.bundle_id || p.id;
             const isSingleMapSelected = selectedBundleMap?.bundleId === resolvedSingleMapBundleId || selectedBundleMap?.bundleId === p.id;
 
+            const isSingleCapturing = Boolean(
+              (capturingProjectId && p.id === capturingProjectId) ||
+                (!capturingProjectId && isSingleActive && isActivelyCapturingAny)
+            );
+            const isSingleAnalyzing = Boolean(
+              analyzingProjectId && p.id === analyzingProjectId && !isSingleCapturing
+            );
+
             return (
-              <div key={p.id} className={`sidebar-bundle-card sidebar-single-card ${isSingleActive ? 'active' : ''}`} data-testid="project-card" onClick={() => onSwitchProject(p.id)}>
+              <div key={p.id} className={`sidebar-bundle-card sidebar-single-card ${isSingleActive ? 'active' : ''} ${isSingleCapturing ? 'is-capturing-bundle' : ''} ${isSingleAnalyzing ? 'is-analyzing-bundle' : ''}`} data-testid="project-card" onClick={() => onSwitchProject(p.id)}>
                 <div className="bundle-card-header">
                   <div className="bundle-card-top-row">
                     <div className="bundle-card-identity">
@@ -1020,6 +1103,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                       </button>
                       <FolderOpen size={14} color={isSingleActive ? '#a78bfa' : '#7c8aa5'} style={{ flexShrink: 0 }} />
                       <span className="bundle-card-title" title={p.name}>{p.name}</span>
+                      {isSingleCapturing && (
+                        <span className="sidebar-role-badge capturing" data-testid={`project-role-capturing-${p.id}`}>
+                          CAPTURING
+                        </span>
+                      )}
+                      {isSingleAnalyzing && (
+                        <span className="sidebar-role-badge analyzing" data-testid={`project-role-analyzing-${p.id}`}>
+                          ANALYZING
+                        </span>
+                      )}
                       {pSizeShort && <span className="bundle-size-compact">{pSizeShort}</span>}
                     </div>
                     <SidebarExportControls
@@ -1079,7 +1172,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                     p0Verification={p.p0_verification}
                     frameCount={p.frame_count}
                     selectedFileKey={selectedFileKey}
-                    onSelectedFileKeyChange={setSelectedFileKey}
+                    onSelectedFileKeyChange={handleSelectedFileKeyChange}
                     onSelectFile={onSelectFile}
                     onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                     apiBase={apiBase}

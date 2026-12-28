@@ -789,6 +789,45 @@ def _doc_payload() -> Dict[str, Any]:
         "lines": sl
     }
 
+def _build_project_readonly_doc_payload(project_id: str, summary_only: bool = False, limit: int = 120) -> Dict[str, Any]:
+    """Read-only document summary/lines builder for analyzing any project directly from SQLite
+    without touching live capture memory (`state.document_lines`, `state.captured_frames`, or `active_project_id`)."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        return {
+            "total_lines": 0,
+            "verified_lines_count": 0,
+            "min_line": 0,
+            "max_line": 0,
+            "total_frames": 0,
+            "issue_count": 0,
+            "lines": [],
+        }
+    db_win = db.get_document_lines_window(
+        project_id=pid,
+        from_line=1,
+        to_line=max(1, int(limit or 120)) if not summary_only else 1,
+        limit=max(1, int(limit or 120)) if not summary_only else 1,
+        offset=0,
+    )
+    frames_rows = db.get_frames(pid, include_boxes=False)
+    lines_out = [] if summary_only else list(db_win.get("lines") or [])
+    issue_statuses = {"flagged", "missing", "gap", "overlap_conflict", "issue", "unaligned"}
+    issue_count = sum(1 for item in lines_out if isinstance(item, dict) and item.get("status") in issue_statuses)
+    total_lines = int(db_win.get("total_lines") or 0)
+    return {
+        "total_lines": total_lines,
+        "verified_lines_count": total_lines,
+        "min_line": int(db_win.get("min_line") or 0),
+        "max_line": int(db_win.get("max_line") or 0),
+        "total_frames": len(frames_rows),
+        "issue_count": issue_count,
+        "lines": lines_out,
+        "project_id": pid,
+        "read_only": True,
+    }
+
+
 def _doc_summary_payload() -> Dict[str, Any]:
     """Lightweight document metrics summary without serializing full lines array."""
     if not getattr(state, "_state_initialized", False):
@@ -1312,12 +1351,31 @@ def _find_disk_thumbnail_fallback(frame_id: str) -> Optional[tuple]:
 
 
 @router.get("/api/frames")
-async def get_frames(include_boxes: bool = Query(False, description="Include full bounding_boxes JSON per frame")):
+async def get_frames(
+    include_boxes: bool = Query(False, description="Include full bounding_boxes JSON per frame"),
+    project_id: Optional[str] = Query(None, description="Optional explicit project_id for read-only analysis without switching active capture project"),
+):
     def _build_frames_json_sync() -> str:
         import time as _t
         from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
 
-        pid = state.get_current_project_id()
+        current_pid = state.get_current_project_id()
+        explicit_pid = str(project_id or "").strip()
+        is_readonly_other = bool(explicit_pid and explicit_pid != str(current_pid or ""))
+        pid = explicit_pid or current_pid
+        if is_readonly_other:
+            proj = db.get_project(pid) if pid else None
+            tgt_lines = int((proj or {}).get("target_total_lines") or 0)
+            decl_chars = int((proj or {}).get("declared_part_chars") or 0)
+            ro_frames = db.get_frames(pid, include_boxes=include_boxes) if pid else []
+            enrich_frames_with_wrap_telemetry(
+                ro_frames,
+                target_total_lines=tgt_lines,
+                declared_part_chars=decl_chars,
+            )
+            _annotate_frame_image_availability(ro_frames)
+            return state.fast_json_dumps_safe(ro_frames)
+
         try:
             db_p = Path(db.DB_PATH)
             st = db_p.stat() if db_p.exists() else None
@@ -1755,10 +1813,18 @@ async def reprocess_failed(background_tasks: BackgroundTasks, model_target: Opti
     return {"status": "success", "reprocessed_frames": reprocessed, "count": len(reprocessed), "model_target": mt}
 
 @router.get("/api/document")
-async def get_document(summary_only: bool = Query(False, description="Return document metrics without transmitting full lines array")):
+async def get_document(
+    summary_only: bool = Query(False, description="Return document metrics without transmitting full lines array"),
+    project_id: Optional[str] = Query(None, description="Optional explicit project_id for read-only analysis without interrupting active capture"),
+):
     from services.session_manager import run_in_session_thread
     def _build_doc_json_sync() -> str:
-        payload = _doc_summary_payload() if summary_only else _doc_payload()
+        explicit_pid = str(project_id or "").strip()
+        current_pid = str(state.get_current_project_id() or "")
+        if explicit_pid and explicit_pid != current_pid:
+            payload = _build_project_readonly_doc_payload(explicit_pid, summary_only=summary_only)
+        else:
+            payload = _doc_summary_payload() if summary_only else _doc_payload()
         return state.fast_json_dumps_safe(payload)
     raw_json = await run_in_session_thread(_build_doc_json_sync)
     return Response(content=raw_json, media_type="application/json")
@@ -1771,7 +1837,8 @@ async def get_document_lines_endpoint(
     limit: int = Query(100, ge=1, le=1000, description="Max lines to return in window"),
     offset: int = Query(0, ge=0, description="Offset for pagination"),
     follow_current: bool = Query(False, description="Auto-track current capture/rescan position"),
-    source: str = Query("db", description="Source: 'db' (SQLite) or 'memory' (state.document_lines)")
+    source: str = Query("db", description="Source: 'db' (SQLite) or 'memory' (state.document_lines)"),
+    project_id: Optional[str] = Query(None, description="Optional explicit project_id for read-only analysis without interrupting active capture"),
 ):
     """
     Asynchronously lazy loads a window of verified lines directly from the local DB.
@@ -1781,7 +1848,42 @@ async def get_document_lines_endpoint(
         _from_ln = from_line
         _to_ln = to_line
         _limit = limit
-        pid = state.get_current_project_id()
+        current_pid = state.get_current_project_id()
+        explicit_pid = str(project_id or "").strip()
+        is_readonly_other = bool(explicit_pid and explicit_pid != str(current_pid or ""))
+        pid = explicit_pid or current_pid
+
+        if is_readonly_other:
+            if around_line is not None and around_line > 0:
+                half = _limit // 2
+                _from_ln = max(1, around_line - half)
+                _to_ln = _from_ln + _limit - 1
+            elif _from_ln is None and _to_ln is None and not offset:
+                _from_ln = 1
+                _to_ln = _limit
+            if _from_ln is not None and _to_ln is not None and _to_ln >= _from_ln:
+                _limit = max(_limit, min(1000, int(_to_ln) - int(_from_ln) + 1))
+            db_res = db.get_document_lines_window(
+                project_id=pid,
+                from_line=_from_ln,
+                to_line=_to_ln,
+                limit=_limit,
+                offset=offset,
+            )
+            ro_lines = list(db_res.get("lines") or [])
+            return state.fast_json_dumps_safe({
+                "status": "success",
+                "read_only": True,
+                "project_id": pid,
+                "total_lines": int(db_res.get("total_lines") or 0),
+                "min_line": int(db_res.get("min_line") or 0),
+                "max_line": int(db_res.get("max_line") or 0),
+                "from_line": _from_ln if _from_ln is not None else (ro_lines[0]["line_number"] if ro_lines else 0),
+                "to_line": _to_ln if _to_ln is not None else (ro_lines[-1]["line_number"] if ro_lines else 0),
+                "count": len(ro_lines),
+                "lines": ro_lines,
+            })
+
         if not getattr(state, "_state_initialized", False):
             state.load_persisted_state()
 

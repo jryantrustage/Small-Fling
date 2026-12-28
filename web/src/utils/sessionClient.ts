@@ -8,6 +8,7 @@ export interface SessionProjectSummary {
   total_parts?: number;
   status?: string;
   is_active?: boolean;
+  project_role?: 'capturing' | 'analyzing';
   completion_pct: number;
   capture_pct?: number;
   ocr_pct?: number;
@@ -38,6 +39,8 @@ export interface SessionSummary {
   short_description?: string;
   is_default: boolean;
   is_current: boolean;
+  stage_role?: 'capturing' | 'analyzing';
+  capturing_project_id?: string | null;
   db_backend?: string;
   db_name?: string;
   created_at: string;

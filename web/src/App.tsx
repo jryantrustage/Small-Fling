@@ -57,7 +57,17 @@ import { HeadlessTelemetryModal, type HeadlessTelemetryData } from './components
 import { OcrLineInspectorWorkspace } from './components/ocr/OcrLineInspectorWorkspace';
 import { AnalyzerSandboxWorkspace } from './components/analyzer/AnalyzerSandboxWorkspace';
 import { api, apiJson } from './utils/apiClient';
-import { SESSION_CHANGED_EVENT } from './utils/sessionClient';
+import {
+  getCurrentSessionId,
+  SESSION_CHANGED_EVENT,
+  setCurrentSessionId,
+  type SessionProjectSummary,
+} from './utils/sessionClient';
+import {
+  saveOcrInspectorState,
+  saveProjectSelectionChain,
+  type ProjectChainedSelection,
+} from './utils/workspaceStateStore';
 import {
   bundleStemsMatchUI,
   doesMultipartMatchBundleUI,
@@ -149,6 +159,7 @@ function AppContent() {
   const [syncedLineSelection, setSyncedLineSelection] = useState<CrossSurfaceLineSync | null>(null);
   const [liveAnalyzerScores, setLiveAnalyzerScores] = useState<OcrAndCorrectionScores | null>(null);
   const [inspectedFileAudit, setInspectedFileAudit] = useState<{ entry: CodescanIndexEntry; projectId?: string; partNumber?: number } | null>(null);
+  const [selectedSidebarFileKey, setSelectedSidebarFileKey] = useState<string | null>(null);
   const [reproductionReadyBanner, setReproductionReadyBanner] = useState<{
     projectId: string;
     vfsFilesCount: number;
@@ -195,6 +206,7 @@ function AppContent() {
   // Shared refs
   const isDocVisibleRef = useRef(true);
   const activeProjectRef = useRef(activeProject);
+  const analyzingProjectIdRef = useRef<string | null>(null);
   const selectedFrameIdRef = useRef(selectedFrameId);
   const liveMapMetaRef = useRef(liveMapMeta);
   const liveMapFramesCountRef = useRef(0);
@@ -282,7 +294,7 @@ function AppContent() {
     ocrInspectImageId, setOcrInspectImageId, documentData, setDocumentData,
     setTokenStats, setTelemetry, selectedFrameIds, setSelectedFrameIds,
     selectedLineNumbers, setSelectedLineNumbers, sequentialRescanStatus, setSequentialRescanStatus,
-    scrollToLineRef, fetchData: fetchDataProxy, addTelemetryEvent, confirm, showAlert,
+    scrollToLineRef, analyzingProjectIdRef, fetchData: fetchDataProxy, addTelemetryEvent, confirm, showAlert,
   });
 
   const deviceActions = useDeviceActions({
@@ -293,6 +305,55 @@ function AppContent() {
     setDesktopVerification, setLiveMode, setAlignmentData, setStreamKey,
     addTelemetryEvent, fetchData: fetchDataProxy, showAlert,
   });
+
+  const handleProjectSelectionRestored = useCallback((
+    project: ProjectData,
+    chain: ProjectChainedSelection,
+    restoredFrameId: string | null
+  ) => {
+    setSelectedSidebarFileKey(chain.selectedFileKey ?? null);
+    const csList = Array.isArray(project.codescan_index) ? project.codescan_index : [];
+    const targetPathNorm = (chain.selectedFilePath || '').replace(/^\/+/, '').toLowerCase();
+    const matchedEntry = targetPathNorm
+      ? csList.find((e) => {
+          const en = (e.normalized_path || e.path || e.short_name || '').replace(/^\/+/, '').toLowerCase();
+          return en === targetPathNorm || en.endsWith(`/${targetPathNorm}`) || targetPathNorm.endsWith(`/${en}`);
+        })
+      : undefined;
+
+    if (matchedEntry) {
+      setInspectedFileAudit({ entry: matchedEntry, projectId: project.id, partNumber: project.part_number });
+      const targetLine = chain.selectedLineNumber || (matchedEntry.start_line > 0 ? matchedEntry.start_line : 1);
+      setPendingInspectorTarget({
+        frameId: restoredFrameId || matchedEntry.source_frame_ids?.[0] || '',
+        lineNumber: targetLine,
+        sourceLabel: matchedEntry.normalized_path || matchedEntry.path || matchedEntry.short_name,
+      });
+      setPendingAnalyzerTarget({
+        filePath: matchedEntry.normalized_path || matchedEntry.path || matchedEntry.short_name,
+        fileLine: 1,
+        bundleLine: targetLine,
+        viewMode: 'bridge',
+        projectId: project.id,
+        partNumber: project.part_number,
+      });
+      lineSyncSeqRef.current += 1;
+      setSyncedLineSelection({
+        seq: lineSyncSeqRef.current,
+        source: 'ocr_inspector',
+        frameId: restoredFrameId || matchedEntry.source_frame_ids?.[0],
+        gutterLine: targetLine,
+      });
+    } else {
+      setInspectedFileAudit((prev) => (prev && prev.projectId === project.id ? prev : null));
+      if (restoredFrameId || (chain.selectedLineNumber && chain.selectedLineNumber > 0)) {
+        setPendingInspectorTarget({
+          frameId: restoredFrameId || '',
+          lineNumber: chain.selectedLineNumber || 1,
+        });
+      }
+    }
+  }, []);
 
   const lifecycle = useProjectLifecycle({
     projects, setProjects, activeProject, setActiveProject, activeProjectRef, deletedProjectIdsRef,
@@ -305,10 +366,12 @@ function AppContent() {
     setProjectInitProgress, setSequentialRescanStatus, setStreamKey, setBundleMapSummaries,
     lazyWindowSize: frameActions.lazyWindowSize, fetchLazyLines: frameActions.fetchLazyLines,
     fetchData: fetchDataProxy, addTelemetryEvent, confirm, showAlert, projectImportInputRef,
+    analyzingProjectIdRef,
+    onProjectSelectionRestored: handleProjectSelectionRestored,
   });
 
   const polling = useBackendPolling({
-    isDocVisibleRef, activeProjectRef, selectedFrameIdRef, deletedProjectIdsRef,
+    isDocVisibleRef, activeProjectRef, analyzingProjectIdRef, selectedFrameIdRef, deletedProjectIdsRef,
     isPinDirtyRef: deviceActions.isPinDirtyRef, wsReconnectNowRef,
     isCaptureLoopRunning, projectInitProgress,
     mergePreservingCodescanChecks: lifecycle.mergePreservingCodescanChecks,
@@ -335,7 +398,7 @@ function AppContent() {
   const hid = useDeviceHidSettings({ activeProject, setActiveProject, deviceInfo, onRefresh: polling.fetchData });
 
   useStudioWebSocket({
-    activeApiBase: API_BASE, wsReconnectNowRef, activeProjectRef, deletedProjectIdsRef,
+    activeApiBase: API_BASE, wsReconnectNowRef, activeProjectRef, analyzingProjectIdRef, deletedProjectIdsRef,
     deviceInfoRef, deviceModelRef, multipartStateRef,
     isPinDirtyRef: deviceActions.isPinDirtyRef, isCreatingProjectRef: lifecycle.isCreatingProjectRef,
     followCurrentProcess: frameActions.followCurrentProcess, addTelemetryEvent,
@@ -546,7 +609,7 @@ function AppContent() {
     [projects, activeProject?.id, multipartState]
   );
 
-  const { autoExpandBundleOnce, resetTransientPipelineUiState, clearActiveWorkspaceState, setSelectedBundleMap, handleDagStatusChange } = lifecycle;
+  const { autoExpandBundleOnce, resetTransientPipelineUiState, clearActiveWorkspaceState, setSelectedBundleMap, handleDagStatusChange, setAnalyzingProjectId } = lifecycle;
   const { fetchData } = polling;
 
   useEffect(() => {
@@ -566,12 +629,28 @@ function AppContent() {
   }, [multipartState.predetermined_parts, projectGroups, autoExpandBundleOnce]);
 
   const handleSessionSwitched = useCallback(() => {
+    setAnalyzingProjectId(null);
     setSelectedBundleMap(null);
+    setSelectedSidebarFileKey(null);
     resetTransientPipelineUiState();
     clearActiveWorkspaceState({ clearMultipart: true, clearTelemetry: true, clearAlignment: false });
     deletedProjectIdsRef.current.clear();
     void fetchData();
-  }, [clearActiveWorkspaceState, fetchData, resetTransientPipelineUiState, setSelectedBundleMap]);
+  }, [clearActiveWorkspaceState, fetchData, resetTransientPipelineUiState, setAnalyzingProjectId, setSelectedBundleMap]);
+
+  const handleSelectStageProject = useCallback(async (sessionId: string, proj: SessionProjectSummary) => {
+    const curSid = getCurrentSessionId();
+    if (sessionId && sessionId !== curSid) {
+      setCurrentSessionId(sessionId);
+      handleSessionSwitched();
+      // Give session switch a tick to connect, then safely inspect/switch to the requested project
+      window.setTimeout(() => {
+        void lifecycle.handleSwitchProject(proj.project_id);
+      }, 120);
+      return;
+    }
+    await lifecycle.handleSwitchProject(proj.project_id);
+  }, [handleSessionSwitched, lifecycle]);
 
   useEffect(() => {
     const onSessChanged = () => {
@@ -649,11 +728,20 @@ function AppContent() {
   };
 
   const handleOcrInspectorRefresh = useCallback(() => {
-    apiJson<any>('/api/document').then((d) => { if (d) setDocumentData(d); });
-    apiJson<any>('/api/frames').then((d) => { if (d?.frames) setFrames(d.frames); });
+    const apid = analyzingProjectIdRef.current;
+    const qs = apid ? `?project_id=${encodeURIComponent(apid)}` : '';
+    apiJson<any>(`/api/document${qs}`).then((d) => { if (d) setDocumentData(d); });
+    apiJson<any>(`/api/frames${qs}`).then((d) => { if (Array.isArray(d)) setFrames(d); else if (d?.frames) setFrames(d.frames); });
   }, []);
 
-  const handleSelectFrameStable = useCallback((fid: string) => setSelectedFrameId(fid), []);
+  const handleSelectFrameStable = useCallback((fid: string) => {
+    setSelectedFrameId(fid);
+    const pid = activeProjectRef.current?.id;
+    if (pid) {
+      saveProjectSelectionChain(pid, { selectedFrameId: fid });
+      saveOcrInspectorState(pid, { selectedFrameId: fid });
+    }
+  }, []);
   const handleClearInspectorTarget = useCallback(() => setPendingInspectorTarget(null), []);
   const handleClearAnalyzerTarget = useCallback(() => setPendingAnalyzerTarget(null), []);
   const handleScoresUpdatedStable = useCallback((scores: OcrAndCorrectionScores | null) => setLiveAnalyzerScores(scores), []);
@@ -662,6 +750,13 @@ function AppContent() {
     lineSyncSeqRef.current += 1;
     setSyncedLineSelection({ ...payload, seq: lineSyncSeqRef.current });
     if (payload.source !== 'ocr_inspector' && payload.frameId) setSelectedFrameId(payload.frameId);
+    const pid = activeProjectRef.current?.id;
+    if (pid) {
+      saveProjectSelectionChain(pid, {
+        ...(payload.frameId ? { selectedFrameId: payload.frameId } : {}),
+        ...(payload.gutterLine && payload.gutterLine > 0 ? { selectedLineNumber: payload.gutterLine } : {}),
+      });
+    }
   }, []);
 
   const handleJumpToAnalyzerStable = useCallback((target: CrossSurfaceAnalyzerTarget) => {
@@ -682,29 +777,44 @@ function AppContent() {
     layout.openPane('bundle_map');
   }, [layout, lifecycle]);
 
-  const handleSelectSidebarFileSimultaneous = useCallback((entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
+  const handleSelectSidebarFileSimultaneous = useCallback(async (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
     const targetProjectId = partProjectId || activeProjectRef.current?.id;
-    if (partProjectId && partProjectId !== activeProjectRef.current?.id) void lifecycle.handleSwitchProject(partProjectId);
+    if (partProjectId && partProjectId !== activeProjectRef.current?.id) {
+      await lifecycle.handleSwitchProject(partProjectId, { skipRestoreSelection: true });
+    }
     if (targetProjectId) void lifecycle.handleLoadPartFileValidationDetails(targetProjectId, entry);
+    const filePath = entry.normalized_path || entry.path || entry.short_name;
+    const stableFileKey = `${targetProjectId || 'part'}_${partNumber || activeProjectRef.current?.part_number || 1}_${filePath.toLowerCase()}`;
+    setSelectedSidebarFileKey(stableFileKey);
     setInspectedFileAudit({ entry, projectId: targetProjectId, partNumber });
+    const targetFrameId = entry.source_frame_ids?.[0] || undefined;
+    const targetLine = entry.start_line > 0 ? entry.start_line : 1;
+    if (targetProjectId) {
+      saveProjectSelectionChain(targetProjectId, {
+        selectedFileKey: stableFileKey,
+        selectedFilePath: filePath,
+        ...(targetFrameId ? { selectedFrameId: targetFrameId } : {}),
+        selectedLineNumber: targetLine,
+      });
+    }
     if (entry.start_line > 0) {
       setSelectedLineNumbers(new Set([entry.start_line]));
       handleCrossSurfaceLineSyncStable({
         source: 'ocr_inspector',
-        frameId: entry.source_frame_ids?.[0],
+        frameId: targetFrameId,
         gutterLine: entry.start_line,
       });
     }
-    if (entry.source_frame_ids?.[0] || entry.start_line > 0) {
-      if (entry.source_frame_ids?.[0]) setSelectedFrameId(entry.source_frame_ids[0]);
+    if (targetFrameId || entry.start_line > 0) {
+      if (targetFrameId) setSelectedFrameId(targetFrameId);
       setPendingInspectorTarget({
-        frameId: entry.source_frame_ids?.[0] || '',
-        lineNumber: entry.start_line > 0 ? entry.start_line : 1,
-        sourceLabel: entry.normalized_path || entry.path || entry.short_name,
+        frameId: targetFrameId || '',
+        lineNumber: targetLine,
+        sourceLabel: filePath,
       });
     }
     setPendingAnalyzerTarget({
-      filePath: entry.normalized_path || entry.path || entry.short_name,
+      filePath,
       fileLine: 1,
       bundleLine: entry.start_line > 0 ? entry.start_line : undefined,
       viewMode: 'bridge',
@@ -715,7 +825,7 @@ function AppContent() {
   }, [handleCrossSurfaceLineSyncStable, layout, lifecycle]);
 
   const handleOpenSidebarFileInAnalyzer = useCallback((entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
-    handleSelectSidebarFileSimultaneous(entry, partProjectId, partNumber);
+    void handleSelectSidebarFileSimultaneous(entry, partProjectId, partNumber);
   }, [handleSelectSidebarFileSimultaneous]);
 
   const handleOpenPromptModal = useCallback(async (nodeId: string) => {
@@ -807,6 +917,15 @@ function AppContent() {
     setOcrInspectImageId(f.frame_id);
     setInspectorMode('single');
     setPendingInspectorTarget({ frameId: f.frame_id, lineNumber: f.top_line || 1 });
+    const pid = activeProjectRef.current?.id;
+    if (pid) {
+      saveProjectSelectionChain(pid, {
+        selectedFrameId: f.frame_id,
+        selectedLineNumber: f.top_line || 1,
+        inspectorMode: 'single',
+      });
+      saveOcrInspectorState(pid, { selectedFrameId: f.frame_id, activeLineNumber: f.top_line || 1 });
+    }
   }, []);
 
   const handleSidebarDoubleClickFrame = useCallback((f: FrameData, e: React.MouseEvent) => {
@@ -815,15 +934,36 @@ function AppContent() {
     setOcrInspectImageId(f.frame_id);
     setInspectorMode('single');
     setPendingInspectorTarget({ frameId: f.frame_id, lineNumber: f.top_line || 1 });
+    const pid = activeProjectRef.current?.id;
+    if (pid) {
+      saveProjectSelectionChain(pid, {
+        selectedFrameId: f.frame_id,
+        selectedLineNumber: f.top_line || 1,
+        inspectorMode: 'single',
+      });
+      saveOcrInspectorState(pid, { selectedFrameId: f.frame_id, activeLineNumber: f.top_line || 1 });
+    }
     layout.openPane('ocr_inspector');
   }, [layout]);
+
+  const capturingProject = useMemo(
+    () =>
+      (lifecycle.capturingProjectId
+        ? projects.find((pr) => pr.id === lifecycle.capturingProjectId) || null
+        : null) ||
+      (lifecycle.isAnalyzingDuringCapture ? projects.find((pr) => pr.is_active) || null : null),
+    [lifecycle.capturingProjectId, lifecycle.isAnalyzingDuringCapture, projects]
+  );
+
+  // While analyzing another project read-only, keep the Comprehensive DAG Flow locked onto the uninterrupted capturing project!
+  const dagTargetProject = lifecycle.isAnalyzingDuringCapture && capturingProject ? capturingProject : activeProject;
 
   const centerDagElement = (
     <FlowDag
       variant="center_canvas"
       apiBase={API_BASE}
-      activeProjectId={activeProject?.id}
-      activeProject={activeProject}
+      activeProjectId={dagTargetProject?.id}
+      activeProject={dagTargetProject}
       onOpenSettings={(tab) => { if (tab) setSettingsTab(tab as StudioSettingsTab); setShowConfigModal(true); }}
       activeDeviceSerial={deviceInfo?.active_serial}
       currentTopLine={telemetry.current_top_line !== undefined ? telemetry.current_top_line : (documentData.min_line ?? 0)}
@@ -885,6 +1025,15 @@ function AppContent() {
       verifyingCodescanProjectId={lifecycle.verifyingCodescanProjectId}
       loadingValidationProjectId={lifecycle.loadingValidationProjectId}
       isCaptureLoopRunning={isCaptureLoopRunning}
+      capturingProjectId={lifecycle.capturingProjectId}
+      analyzingProjectId={lifecycle.analyzingProjectId}
+      selectedFileKey={selectedSidebarFileKey}
+      onSelectedFileKeyChange={(nextKey) => {
+        setSelectedSidebarFileKey(nextKey);
+        if (activeProjectRef.current?.id) {
+          saveProjectSelectionChain(activeProjectRef.current.id, { selectedFileKey: nextKey });
+        }
+      }}
       onCollapseSidebar={() => layout.closePane('explorer')}
       onOpenNewProject={() => handleTriggerAutoNewProject()}
       onTriggerImport={() => projectImportInputRef.current?.click()}
@@ -1336,6 +1485,7 @@ function AppContent() {
           }
           handleSessionSwitched();
         }}
+        onSelectStageProject={handleSelectStageProject}
         framesCount={frames.length}
         liveAnalyzerScores={liveAnalyzerScores}
         headlessMode={headlessMode}
@@ -1368,6 +1518,40 @@ function AppContent() {
         connectionSync={polling.connectionSync}
         onRetryNow={() => { polling.triggerRetryNow(); }}
       />
+
+      {lifecycle.isAnalyzingDuringCapture && (
+        <div
+          className="analyzing-during-capture-banner"
+          data-testid="analyzing-during-capture-banner"
+          role="status"
+        >
+          <div className="analyzing-banner-left">
+            <span className="analyzing-banner-pill capturing">
+              <span className="analyzing-live-dot" />
+              <span>CAPTURING</span>
+            </span>
+            <strong className="analyzing-banner-proj" data-testid="analyzing-banner-capturing-name">
+              {capturingProject?.bundle_name || capturingProject?.name || lifecycle.capturingProjectId || 'Active Project'}
+            </strong>
+            <span className="analyzing-banner-sep">·</span>
+            <span className="analyzing-banner-pill analyzing">ANALYZING (READ-ONLY)</span>
+            <strong className="analyzing-banner-proj" data-testid="analyzing-banner-analyzing-name">
+              {activeProject?.part_file_name || activeProject?.name || lifecycle.analyzingProjectId}
+            </strong>
+            <span className="analyzing-banner-note">
+              DAG &amp; Capture continue uninterrupted while you browse and analyze.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="analyzing-banner-return-btn"
+            data-testid="return-to-capturing-btn"
+            onClick={() => { void lifecycle.handleReturnToCapturingProject(); }}
+          >
+            Return to Capturing
+          </button>
+        </div>
+      )}
 
       {reproductionReadyBanner && (
         <div

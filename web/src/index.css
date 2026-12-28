@@ -14094,3 +14094,202 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
     left: 102%;
   }
 }
+
+/* ==========================================================================
+   STAGE CAPTURING / ANALYZING ROLE BADGES & NON-DISRUPTIVE ANALYSIS BANNER
+   ========================================================================== */
+
+.session-tag.role-capturing {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.35px;
+}
+
+.session-tag.role-capturing.live {
+  background: rgba(16, 185, 129, 0.24);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.28);
+}
+
+.session-tag.role-analyzing {
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.session-project-role-pill {
+  flex-shrink: 0;
+  font-size: 8.5px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  padding: 1px 5px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.session-manager-popover .session-row-top {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.session-manager-popover .session-row-identity {
+  min-width: 120px;
+}
+
+.session-manager-popover .session-project-pct-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 58px 32px;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-manager-popover .session-project-pct-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-manager-popover .session-project-pct-bar-wrap {
+  width: 58px;
+  flex-shrink: 0;
+}
+
+.session-manager-popover .session-project-pct-val {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.session-project-role-pill.capturing {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.session-project-role-pill.analyzing {
+  background: rgba(56, 189, 248, 0.11);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.sidebar-role-badge {
+  flex-shrink: 0;
+  font-size: 8.5px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  padding: 1px 5px;
+  border-radius: 999px;
+  letter-spacing: 0.3px;
+  line-height: 1.3;
+}
+
+.sidebar-role-badge.capturing {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.5);
+}
+
+.sidebar-role-badge.analyzing {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+
+.analyzing-during-capture-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 14px;
+  min-height: 30px;
+  flex-shrink: 0;
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.13) 0%, rgba(14, 165, 233, 0.12) 100%);
+  border-bottom: 1px solid rgba(52, 211, 153, 0.34);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  z-index: 50;
+}
+
+.analyzing-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.analyzing-banner-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.35px;
+}
+
+.analyzing-banner-pill.capturing {
+  background: rgba(16, 185, 129, 0.22);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.48);
+}
+
+.analyzing-banner-pill.analyzing {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+}
+
+.analyzing-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 6px #34d399;
+}
+
+.analyzing-banner-proj {
+  color: #f8fafc;
+  font-weight: 700;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.analyzing-banner-sep {
+  color: #64748b;
+}
+
+.analyzing-banner-note {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.analyzing-banner-return-btn {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 5px;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.2);
+  color: #a7f3d0;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.analyzing-banner-return-btn:hover {
+  background: rgba(16, 185, 129, 0.34);
+  color: #ffffff;
+  border-color: rgba(52, 211, 153, 0.85);
+}

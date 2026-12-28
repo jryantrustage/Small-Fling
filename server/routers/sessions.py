@@ -61,9 +61,14 @@ async def list_sessions_endpoint():
         session_manager.get_or_create_session(cur_sid, touch=True)
         return session_manager.list_sessions(current_session_id=cur_sid)
     sessions = await run_in_session_thread(_load)
+    cap_stage = next((s for s in sessions if s.get("stage_role") == "capturing"), None)
     return {
         "status": "success",
         "current_session_id": cur_sid,
+        "capturing_session_id": cap_stage.get("session_id") if cap_stage else None,
+        "capturing_project_id": cap_stage.get("capturing_project_id") if cap_stage else None,
+        "capturing_project_name": cap_stage.get("active_project_name") if cap_stage else None,
+        "is_capture_active": bool(cap_stage and cap_stage.get("is_any_dag_running")),
         "sessions": sessions,
     }
 

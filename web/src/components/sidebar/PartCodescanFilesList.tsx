@@ -32,6 +32,7 @@ import type {
 } from '../../types';
 import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { formatBytesCompact, normalizeRelPath } from '../../utils/formatters';
+import { loadExplorerTreeState, saveExplorerTreeState } from '../../utils/workspaceStateStore';
 
 export interface PartHeaderStats {
   files_in_part?: number;
@@ -763,20 +764,75 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
   onOpenFramesReport,
   onReprocessAllFailed,
 }) => {
-  const [filterQuery, setFilterQuery] = useState('');
+  const partScopeKey = `${projectId || bundleId || 'part'}_p${partNumber}`;
+  const [filterQuery, setFilterQuery] = useState<string>(() => {
+    try {
+      return loadExplorerTreeState().partFileFilters[partScopeKey] || '';
+    } catch {
+      return '';
+    }
+  });
   const [localSelectedKey, setLocalSelectedKey] = useState<string | null>(null);
   const [triageExpanded, setTriageExpanded] = useState(false);
-  const [partFramesExpanded, setPartFramesExpanded] = useState(false);
-  const [expandedFileFrameKeys, setExpandedFileFrameKeys] = useState<Set<string>>(() => new Set());
+  const [partFramesExpanded, setPartFramesExpanded] = useState<boolean>(() => {
+    try {
+      return loadExplorerTreeState().expandedPartOnlyFramesKeys.includes(partScopeKey);
+    } catch {
+      return false;
+    }
+  });
+  const [expandedFileFrameKeys, setExpandedFileFrameKeys] = useState<Set<string>>(() => {
+    try {
+      return new Set(loadExplorerTreeState().expandedFileFrameKeys);
+    } catch {
+      return new Set();
+    }
+  });
   const capturingRowRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledCaptureKeyRef = useRef<string>('');
+
+  // Re-sync per-part filter & part-only frames expansion if partScopeKey changes
+  useEffect(() => {
+    const saved = loadExplorerTreeState();
+    setFilterQuery(saved.partFileFilters[partScopeKey] || '');
+    setPartFramesExpanded(saved.expandedPartOnlyFramesKeys.includes(partScopeKey));
+    setExpandedFileFrameKeys(new Set(saved.expandedFileFrameKeys));
+  }, [partScopeKey]);
+
+  const updateFilterQuery = (nextQ: string) => {
+    setFilterQuery(nextQ);
+    const saved = loadExplorerTreeState();
+    const nextFilters = { ...saved.partFileFilters };
+    if (nextQ) nextFilters[partScopeKey] = nextQ;
+    else delete nextFilters[partScopeKey];
+    saveExplorerTreeState({ partFileFilters: nextFilters });
+  };
+
+  const togglePartFramesExpanded = () => {
+    setPartFramesExpanded((prev) => {
+      const nextVal = !prev;
+      const saved = loadExplorerTreeState();
+      const nextSet = new Set(saved.expandedPartOnlyFramesKeys);
+      if (nextVal) nextSet.add(partScopeKey);
+      else nextSet.delete(partScopeKey);
+      saveExplorerTreeState({ expandedPartOnlyFramesKeys: Array.from(nextSet) });
+      return nextVal;
+    });
+  };
 
   const toggleFileFramesExpanded = (key: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setExpandedFileFrameKeys((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      const savedSet = new Set(loadExplorerTreeState().expandedFileFrameKeys);
+      if (next.has(key)) {
+        next.delete(key);
+        savedSet.delete(key);
+      } else {
+        next.add(key);
+        savedSet.add(key);
+      }
+      saveExplorerTreeState({ expandedFileFrameKeys: Array.from(savedSet) });
       return next;
     });
   };
@@ -1160,7 +1216,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
             className="part-files-filter-input"
             data-testid={`part-files-filter-input-${partNumber}`}
             value={filterQuery}
-            onChange={e => setFilterQuery(e.target.value)}
+            onChange={e => updateFilterQuery(e.target.value)}
             placeholder={`Filter ${total.toLocaleString()} files ...`}
             aria-label={`Filter Part ${partNumber} files`}
           />
@@ -1168,7 +1224,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
             <button
               type="button"
               className="part-files-filter-clear"
-              onClick={() => setFilterQuery('')}
+              onClick={() => updateFilterQuery('')}
               title="Clear filter"
             >
               <X size={11} />
@@ -1201,7 +1257,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
               type="button"
               className="part-only-frames-toggle-btn"
               data-testid={`part-only-frames-toggle-${partNumber}`}
-              onClick={() => setPartFramesExpanded((v) => !v)}
+              onClick={togglePartFramesExpanded}
               title="Captured frames belonging to this part outside file begin/end markers (preamble, header, TOC, or unmapped ranges)"
             >
               {partFramesExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}

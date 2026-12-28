@@ -26,6 +26,7 @@ export interface UseFrameAndLineActionsParams {
   sequentialRescanStatus: SequentialRescanStatus;
   setSequentialRescanStatus: Dispatch<SetStateAction<SequentialRescanStatus>>;
   scrollToLineRef: MutableRefObject<((lineNumber: number) => void) | null>;
+  analyzingProjectIdRef?: MutableRefObject<string | null>;
   fetchData: () => Promise<void>;
   addTelemetryEvent: (category: TelemetryEvent['category'], message: string, data?: any, dag?: TelemetryEvent['dag']) => void;
   confirm: (opts: { title: string; message: string; variant?: 'info' | 'warning' | 'danger'; confirmText?: string }) => Promise<boolean>;
@@ -55,15 +56,18 @@ export function useFrameAndLineActions(p: UseFrameAndLineActionsParams) {
 
   const pRef = useLatestRef(p);
 
-  const fetchLazyLines = useCallback(async (from?: number, to?: number, follow?: boolean) => {
+  const fetchLazyLines = useCallback(async (from?: number, to?: number, follow?: boolean, explicitProjectId?: string) => {
     try {
       setIsLoadingLazyLines(true);
       const params = new URLSearchParams();
-      if (follow) params.set('follow_current', 'true');
+      const targetPid = explicitProjectId || pRef.current.analyzingProjectIdRef?.current || null;
+      const effectiveFollow = Boolean(follow && !targetPid);
+      if (effectiveFollow) params.set('follow_current', 'true');
       else {
         if (from !== undefined && from > 0) params.set('from_line', String(from));
         if (to !== undefined && to > 0) params.set('to_line', String(to));
       }
+      if (targetPid) params.set('project_id', targetPid);
       params.set('limit', String(lazyWindowSize));
       const res = await api(`/api/document/lines?${params.toString()}`);
       if (res.ok) {

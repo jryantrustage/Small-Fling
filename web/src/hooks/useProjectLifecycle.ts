@@ -21,6 +21,13 @@ import type { WorkspaceMode } from '../components/workspace/StudioNavbar';
 import { api, apiJson, getActiveApiBase } from '../utils/apiClient';
 import { getCurrentSessionId } from '../utils/sessionClient';
 import { triggerFileDownload } from '../utils/formatters';
+import {
+  loadExplorerTreeState,
+  loadOcrInspectorState,
+  loadProjectSelectionChain,
+  saveExplorerTreeState,
+  type ProjectChainedSelection,
+} from '../utils/workspaceStateStore';
 import { useLatestRef } from './useLatestRef';
 
 export interface SelectedBundleMapState {
@@ -68,12 +75,27 @@ export interface UseProjectLifecycleParams {
   setStreamKey: Dispatch<SetStateAction<number>>;
   setBundleMapSummaries: Dispatch<SetStateAction<Record<string, BundleMapSummary>>>;
   lazyWindowSize: number;
-  fetchLazyLines: (from?: number, to?: number, follow?: boolean) => Promise<void>;
+  fetchLazyLines: (from?: number, to?: number, follow?: boolean, explicitProjectId?: string) => Promise<void>;
   fetchData: () => Promise<void>;
   addTelemetryEvent: (category: TelemetryEvent['category'], message: string, data?: any, dag?: TelemetryEvent['dag']) => void;
-  confirm: (opts: { title: string; message: string; variant?: 'info' | 'warning' | 'danger'; confirmText?: string }) => Promise<boolean>;
+  confirm: (opts: {
+    title: string;
+    subtitle?: string;
+    message: string;
+    details?: string;
+    variant?: 'info' | 'warning' | 'danger';
+    confirmText?: string;
+    cancelText?: string;
+    autoFocus?: 'confirm' | 'cancel';
+  }) => Promise<boolean>;
   showAlert: (opts: { title: string; message: string; variant?: 'info' | 'warning' | 'danger' }) => Promise<unknown>;
   projectImportInputRef: MutableRefObject<HTMLInputElement | null>;
+  analyzingProjectIdRef?: MutableRefObject<string | null>;
+  onProjectSelectionRestored?: (
+    project: ProjectData,
+    chain: ProjectChainedSelection,
+    restoredFrameId: string | null
+  ) => void;
 }
 
 const EMPTY_DOC = { total_lines: 0, issue_count: 0, min_line: 0, max_line: 0, lines: [] as LineData[] };
@@ -92,8 +114,22 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
   const [isAnyDagRunning, setIsAnyDagRunning] = useState(false);
   const [isScanHaltedOrPaused, setIsScanHaltedOrPaused] = useState(false);
   const [runningDagGroupCodes, setRunningDagGroupCodes] = useState<string[]>([]);
-  const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(new Set());
-  const [expandedPartKeys, setExpandedPartKeys] = useState<Set<string>>(new Set());
+  const [analyzingProjectId, setAnalyzingProjectIdState] = useState<string | null>(null);
+  const [capturingProjectId, setCapturingProjectIdState] = useState<string | null>(null);
+  const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(() => {
+    try {
+      return new Set(loadExplorerTreeState().expandedBundleIds);
+    } catch {
+      return new Set();
+    }
+  });
+  const [expandedPartKeys, setExpandedPartKeys] = useState<Set<string>>(() => {
+    try {
+      return new Set(loadExplorerTreeState().expandedPartKeys);
+    } catch {
+      return new Set();
+    }
+  });
   const [dagP0PartsByNum, setDagP0PartsByNum] = useState<Record<number, any>>({});
   const [selectedBundleMap, setSelectedBundleMap] = useState<SelectedBundleMapState | null>(null);
   const [verifyingCodescanProjectId, setVerifyingCodescanProjectId] = useState<string | null>(null);
@@ -101,13 +137,76 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
 
   const isCreatingProjectRef = useRef(false);
   const activatePartAbortRef = useRef<AbortController | null>(null);
+  const internalAnalyzingProjectIdRef = useRef<string | null>(null);
+  const capturingProjectIdRef = useRef<string | null>(null);
+  const keepCapturingChoiceRef = useRef<string | null>(null);
+  const isDagP0ActiveRef = useRef(false);
+  const isAnyDagRunningRef = useRef(false);
+  const isAutoCreatingProjectRef = useRef(false);
+  const isScanningFolderBundleRef = useRef(false);
   const manuallyCollapsedBundleIdsRef = useRef<Set<string>>(new Set());
-  const autoExpandedBundleIdsRef = useRef<Set<string>>(new Set());
+  const autoExpandedBundleIdsRef = useRef<Set<string>>(new Set(loadExplorerTreeState().expandedBundleIds));
   const manuallyCollapsedPartKeysRef = useRef<Set<string>>(new Set());
-  const autoExpandedPartKeysRef = useRef<Set<string>>(new Set());
+  const autoExpandedPartKeysRef = useRef<Set<string>>(new Set(loadExplorerTreeState().expandedPartKeys));
   const lastP0SummaryRefreshKeyRef = useRef('');
   const validationFetchTsRef = useRef<Record<string, number>>({});
   const pRef = useLatestRef(p);
+
+  useEffect(() => { isDagP0ActiveRef.current = isDagP0Active; }, [isDagP0Active]);
+  useEffect(() => { isAnyDagRunningRef.current = isAnyDagRunning; }, [isAnyDagRunning]);
+  useEffect(() => { isAutoCreatingProjectRef.current = isAutoCreatingProject; }, [isAutoCreatingProject]);
+  useEffect(() => { isScanningFolderBundleRef.current = isScanningFolderBundle; }, [isScanningFolderBundle]);
+
+  // Persist Explorer tree expansion state across switches and reloads
+  useEffect(() => {
+    saveExplorerTreeState({ expandedBundleIds: Array.from(expandedBundleIds) });
+  }, [expandedBundleIds]);
+
+  useEffect(() => {
+    saveExplorerTreeState({ expandedPartKeys: Array.from(expandedPartKeys) });
+  }, [expandedPartKeys]);
+
+  const setAnalyzingProjectIdSynced = useCallback((pid: string | null) => {
+    internalAnalyzingProjectIdRef.current = pid;
+    if (pRef.current.analyzingProjectIdRef) {
+      pRef.current.analyzingProjectIdRef.current = pid;
+    }
+    setAnalyzingProjectIdState(pid);
+  }, [pRef]);
+
+  const setCapturingProjectIdSynced = useCallback((pid: string | null) => {
+    capturingProjectIdRef.current = pid;
+    setCapturingProjectIdState(pid);
+  }, []);
+
+  // Track the single actively capturing project ID while any capture/DAG group is running
+  const isPipelineActivelyCapturing = Boolean(
+    p.isCaptureLoopRunning || isDagP0Active || isAnyDagRunning || isAutoCreatingProject || isScanningFolderBundle
+  );
+
+  useEffect(() => {
+    if (isPipelineActivelyCapturing) {
+      const serverActivePid = p.projects.find((pr) => pr.is_active)?.id || null;
+      if (!capturingProjectIdRef.current) {
+        const inferred = serverActivePid || (!internalAnalyzingProjectIdRef.current ? p.activeProject?.id : null) || null;
+        if (inferred) setCapturingProjectIdSynced(inferred);
+      } else if (serverActivePid && serverActivePid !== capturingProjectIdRef.current) {
+        // Follow automatic multi-part chaining (e.g. Part 1 -> Part 2) on the backend
+        setCapturingProjectIdSynced(serverActivePid);
+      }
+    } else {
+      keepCapturingChoiceRef.current = null;
+      if (capturingProjectIdRef.current !== null) {
+        setCapturingProjectIdSynced(null);
+      }
+    }
+  }, [isPipelineActivelyCapturing, p.projects, p.activeProject?.id, setCapturingProjectIdSynced]);
+
+  const isAnalyzingDuringCapture = Boolean(
+    analyzingProjectId &&
+      isPipelineActivelyCapturing &&
+      (!capturingProjectId || analyzingProjectId !== capturingProjectId)
+  );
 
   const resetTransientPipelineUiState = useCallback((dagSnapshot?: any) => {
     isCreatingProjectRef.current = false;
@@ -284,71 +383,327 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     });
   }, [exportResource]);
 
-  const handleSwitchProject = useCallback(async (id: string) => {
+  const applyHydratedProjectView = useCallback((
+    data: any,
+    opts?: { isReadOnlyAnalysis?: boolean; skipRestoreSelection?: boolean }
+  ): ProjectData | null => {
+    const cur = pRef.current;
+    const isReadOnly = Boolean(opts?.isReadOnlyAnalysis);
+    const targetProj: ProjectData | null = data?.project || null;
+
+    if (targetProj) {
+      cur.setActiveProject(targetProj);
+      if (targetProj.bundle_id && targetProj.id) {
+        const prevTree = loadExplorerTreeState();
+        if (prevTree.lastPartProjectByBundle[targetProj.bundle_id] !== targetProj.id) {
+          saveExplorerTreeState({
+            lastPartProjectByBundle: {
+              ...prevTree.lastPartProjectByBundle,
+              [targetProj.bundle_id]: targetProj.id,
+            },
+          });
+        }
+      }
+    }
+    if (Array.isArray(data?.projects)) {
+      cur.setProjects(data.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id)));
+    }
+    if (data?.capturing?.is_capturing && data?.capturing?.project_id) {
+      setCapturingProjectIdSynced(String(data.capturing.project_id));
+    }
+
+    const hasFramesPayload = Array.isArray(data?.frames);
+    const nextFrames: FrameData[] = hasFramesPayload ? data.frames : [];
+    if (hasFramesPayload) {
+      cur.setFrames(nextFrames);
+      cur.setSelectedFrameIds(new Set());
+    }
+
+    if (!opts?.skipRestoreSelection) {
+      const savedChain = targetProj?.id ? loadProjectSelectionChain(targetProj.id) : {};
+      const savedOcr = targetProj?.id ? loadOcrInspectorState(targetProj.id) : {};
+      const sortedNext = [...nextFrames].sort(
+        (a, b) =>
+          (a.page_index || 0) - (b.page_index || 0) ||
+          (a.created_at || '').localeCompare(b.created_at || '') ||
+          (a.top_line || 0) - (b.top_line || 0)
+      );
+      const preferredFrameId = savedChain.selectedFrameId || savedOcr.selectedFrameId || null;
+      const restoredFrame =
+        (preferredFrameId ? sortedNext.find((f) => f.frame_id === preferredFrameId) : null) ||
+        sortedNext[0] ||
+        null;
+      const restoredFrameId = restoredFrame ? restoredFrame.frame_id : null;
+
+      cur.setSelectedFrameId(restoredFrameId);
+      cur.setOcrInspectImageId(restoredFrameId || 'dag_node3_capture_temp');
+      if (savedChain.selectedLineNumber && savedChain.selectedLineNumber > 0) {
+        cur.setSelectedLineNumbers(new Set([savedChain.selectedLineNumber]));
+      } else {
+        cur.setSelectedLineNumbers(new Set());
+      }
+
+      if (isReadOnly) {
+        // Keep top-right Capture viewport in live mode while another project is actively capturing
+        if (cur.traceFrameId) cur.setTraceFrameId(restoredFrame ? restoredFrame.frame_id : null);
+      } else if (restoredFrame) {
+        const nextMode = savedChain.inspectorMode || 'single';
+        cur.setInspectorMode((curr) => (curr === 'ocr_inspect' ? 'ocr_inspect' : nextMode));
+        if (cur.traceFrameId) cur.setTraceFrameId(restoredFrame.frame_id);
+      } else {
+        cur.setInspectorMode('live');
+        if (cur.traceFrameId) cur.setTraceFrameId(null);
+      }
+
+      if (targetProj) {
+        cur.onProjectSelectionRestored?.(targetProj, savedChain, restoredFrameId);
+      }
+    }
+
+    if (data?.document) {
+      cur.setDocumentData({
+        total_lines: data.document.total_lines ?? 0,
+        issue_count: data.document.issue_count ?? 0,
+        min_line: data.document.min_line ?? 0,
+        max_line: data.document.max_line ?? 0,
+        lines: Array.isArray(data.document.lines) ? data.document.lines : [],
+      });
+      if (data.document.token_stats) cur.setTokenStats(data.document.token_stats);
+    }
+
+    // NEVER clobber capturing project's live DAG/Capture telemetry or multipart manifest while analyzing another project read-only
+    if (!isReadOnly) {
+      if (data?.telemetry) cur.setTelemetry((prev) => ({ ...prev, ...data.telemetry }));
+      if (data?.token_stats) cur.setTokenStats(data.token_stats);
+      if (data?.multipart_state) cur.setMultipartState((prev) => ({ ...prev, ...data.multipart_state }));
+    }
+
+    return targetProj;
+  }, [pRef, setCapturingProjectIdSynced]);
+
+  const resolveCaptureNavigationGuard = useCallback(async (
+    targetProjectId: string | null,
+    targetLabel: string
+  ): Promise<{
+    mode: 'normal_switch' | 'readonly_analyze' | 'return_to_capturing' | 'abort_and_switch';
+    capturingProjectId: string | null;
+    capturingName: string;
+  }> => {
+    const cur = pRef.current;
+    const isCapturingNow = Boolean(
+      cur.isCaptureLoopRunning ||
+        isDagP0ActiveRef.current ||
+        isAnyDagRunningRef.current ||
+        isAutoCreatingProjectRef.current ||
+        isScanningFolderBundleRef.current
+    );
+    const activeCapPid =
+      capturingProjectIdRef.current ||
+      cur.projects.find((pr) => pr.is_active)?.id ||
+      (!internalAnalyzingProjectIdRef.current ? cur.activeProjectRef.current?.id : null) ||
+      null;
+    const capProjObj = activeCapPid ? cur.projects.find((pr) => pr.id === activeCapPid) : null;
+    const capName = capProjObj?.bundle_name || capProjObj?.name || activeCapPid || 'the active project';
+
+    if (!isCapturingNow) {
+      return { mode: 'normal_switch', capturingProjectId: null, capturingName: '' };
+    }
+    if (activeCapPid && !capturingProjectIdRef.current) {
+      setCapturingProjectIdSynced(activeCapPid);
+    }
+    if (activeCapPid && targetProjectId && targetProjectId === activeCapPid) {
+      return { mode: 'return_to_capturing', capturingProjectId: activeCapPid, capturingName: capName };
+    }
+
+    // User already answered "No — Keep Capturing & Analyze" for this active capture run:
+    // never interrupt, never redirect DAG, and never re-prompt!
+    const runKey = activeCapPid || '__active_capture__';
+    if (keepCapturingChoiceRef.current === runKey) {
+      return { mode: 'readonly_analyze', capturingProjectId: activeCapPid, capturingName: capName };
+    }
+
+    const shouldAbort = await cur.confirm({
+      title: 'Active Capture in Progress — Abort Capture?',
+      subtitle: `Capturing: ${capName}`,
+      message:
+        `A live capture and DAG pipeline is currently running on "${capName}".\n\n` +
+        `Do you want to ABORT the capture of "${capName}" before switching to "${targetLabel}"?\n\n` +
+        `Choose "No — Keep Capturing & Analyze" to leave "${capName}" capturing uninterrupted while all your navigations analyze other projects safely.`,
+      details: `Target: ${targetLabel} • Running capture: ${capName}`,
+      variant: 'warning',
+      confirmText: 'Yes — Abort Capture',
+      cancelText: 'No — Keep Capturing & Analyze',
+      autoFocus: 'cancel',
+    });
+
+    if (shouldAbort) {
+      keepCapturingChoiceRef.current = null;
+      return { mode: 'abort_and_switch', capturingProjectId: activeCapPid, capturingName: capName };
+    }
+
+    keepCapturingChoiceRef.current = runKey;
+    return { mode: 'readonly_analyze', capturingProjectId: activeCapPid, capturingName: capName };
+  }, [pRef, setCapturingProjectIdSynced]);
+
+  const handleSwitchProject = useCallback(async (
+    id: string,
+    opts?: { skipRestoreSelection?: boolean; forceReadOnly?: boolean }
+  ): Promise<{ mode: string; project: ProjectData | null }> => {
     const cur = pRef.current;
     setSelectedBundleMap(null);
+    const targetObj = cur.projects.find((pr) => pr.id === id);
+    const targetLabel = targetObj?.part_file_name || targetObj?.name || id;
+
+    const guard = opts?.forceReadOnly
+      ? { mode: 'readonly_analyze' as const, capturingProjectId: capturingProjectIdRef.current, capturingName: '' }
+      : await resolveCaptureNavigationGuard(id, targetLabel);
+
     try {
-      const res = await api(`/api/projects/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+      if (guard.mode === 'readonly_analyze') {
+        setAnalyzingProjectIdSynced(id);
+        const res = await api(`/api/projects/${encodeURIComponent(id)}/inspect-view`);
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const proj = applyHydratedProjectView(data, {
+            isReadOnlyAnalysis: true,
+            skipRestoreSelection: opts?.skipRestoreSelection,
+          });
+          void cur.fetchLazyLines(1, Math.max(60, cur.lazyWindowSize), false, id);
+          cur.addTelemetryEvent(
+            'SYSTEM',
+            `Analyzing "${targetLabel}" (read-only) — "${guard.capturingName || 'active capture'}" continues uninterrupted`,
+            { analyzing_project_id: id, capturing_project_id: guard.capturingProjectId },
+            'system'
+          );
+          return { mode: 'readonly_analyze', project: proj };
+        }
+        return { mode: 'readonly_analyze', project: null };
+      }
+
+      if (guard.mode === 'return_to_capturing') {
+        setAnalyzingProjectIdSynced(null);
+        // Use read-only inspect-view when returning to the live capturing project so we NEVER
+        // re-activate, wipe multipart_bundle_state, or interrupt the running DAG / Teams capture!
+        const res = await api(`/api/projects/${encodeURIComponent(id)}/inspect-view`);
+        let proj: ProjectData | null = null;
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          proj = applyHydratedProjectView(data, {
+            isReadOnlyAnalysis: true,
+            skipRestoreSelection: opts?.skipRestoreSelection,
+          });
+          void cur.fetchLazyLines(1, Math.max(60, cur.lazyWindowSize), false, id);
+        }
+        await cur.fetchData();
+        cur.addTelemetryEvent('SYSTEM', `Returned to live capturing project "${targetLabel}" (uninterrupted)`, undefined, 'system');
+        return { mode: 'return_to_capturing', project: proj };
+      }
+
+      const isAborting = guard.mode === 'abort_and_switch';
+      setAnalyzingProjectIdSynced(null);
+      if (isAborting) {
+        setCapturingProjectIdSynced(null);
+      }
+
+      const res = await api(`/api/projects/${encodeURIComponent(id)}/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          abort_active_capture: isAborting,
+          read_only_analyze: false,
+        }),
+      });
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (data?.project) cur.setActiveProject(data.project);
-        if (Array.isArray(data?.projects)) {
-          cur.setProjects(data.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id)));
+        const backendProtected = Boolean(data?.read_only);
+        if (backendProtected) {
+          setAnalyzingProjectIdSynced(id);
+        } else if (isAborting) {
+          resetTransientPipelineUiState();
         }
-        const nextFrames: FrameData[] = Array.isArray(data?.frames) ? data.frames : [];
-        cur.setFrames(nextFrames);
-        cur.setSelectedFrameIds(new Set());
-        cur.setSelectedLineNumbers(new Set());
-        const sortedNext = [...nextFrames].sort(
-          (a, b) => (a.page_index || 0) - (b.page_index || 0) || (a.created_at || '').localeCompare(b.created_at || '') || (a.top_line || 0) - (b.top_line || 0)
-        );
-        const initialFrame = sortedNext[0] || null;
-        cur.setSelectedFrameId(initialFrame ? initialFrame.frame_id : null);
-        cur.setOcrInspectImageId(initialFrame ? initialFrame.frame_id : 'dag_node3_capture_temp');
-        if (initialFrame) {
-          cur.setInspectorMode((curr) => (curr === 'ocr_inspect' ? 'ocr_inspect' : 'single'));
-          if (cur.traceFrameId) cur.setTraceFrameId(initialFrame.frame_id);
-        } else {
-          cur.setInspectorMode('live');
-          if (cur.traceFrameId) cur.setTraceFrameId(null);
+        const proj = applyHydratedProjectView(data, {
+          isReadOnlyAnalysis: backendProtected,
+          skipRestoreSelection: opts?.skipRestoreSelection,
+        });
+        void cur.fetchLazyLines(1, Math.max(60, cur.lazyWindowSize), false, backendProtected ? id : undefined);
+        if (!backendProtected) {
+          await cur.fetchData();
         }
-        if (data?.document) {
-          cur.setDocumentData({
-            total_lines: data.document.total_lines ?? 0,
-            issue_count: data.document.issue_count ?? 0,
-            min_line: data.document.min_line ?? 0,
-            max_line: data.document.max_line ?? 0,
-            lines: Array.isArray(data.document.lines) ? data.document.lines : [],
-          });
-          if (data.document.token_stats) cur.setTokenStats(data.document.token_stats);
-        }
-        if (data?.telemetry) cur.setTelemetry((prev) => ({ ...prev, ...data.telemetry }));
-        if (data?.token_stats) cur.setTokenStats(data.token_stats);
-        if (data?.multipart_state) cur.setMultipartState((prev) => ({ ...prev, ...data.multipart_state }));
-        void cur.fetchLazyLines(1, Math.max(60, cur.lazyWindowSize), false);
+        return { mode: backendProtected ? 'readonly_analyze' : guard.mode, project: proj };
       }
     } catch (e) {
       console.error('[App] handleSwitchProject error:', e);
     }
-    await cur.fetchData();
-  }, [pRef]);
+    if (!internalAnalyzingProjectIdRef.current) {
+      await cur.fetchData();
+    }
+    return { mode: guard.mode, project: null };
+  }, [
+    applyHydratedProjectView,
+    pRef,
+    resetTransientPipelineUiState,
+    resolveCaptureNavigationGuard,
+    setAnalyzingProjectIdSynced,
+    setCapturingProjectIdSynced,
+  ]);
 
   const handleActivateBundlePart = useCallback(async (
     partNumber: number,
     fileName?: string,
     bundleId?: string,
     bundleName?: string,
-    totalParts?: number
+    totalParts?: number,
+    opts?: { skipRestoreSelection?: boolean }
   ) => {
     const cur = pRef.current;
     setSelectedBundleMap(null);
+
+    // Find any already-captured DB project matching this (bundle, partNumber)
+    const normBname = String(bundleName || '').trim().toLowerCase();
+    const normFn = String(fileName || '').trim().toLowerCase();
+    const existingPartProj = cur.projects.find((pr) => {
+      if (Number(pr.part_number || 0) !== Number(partNumber || 0)) return false;
+      if (bundleId && pr.bundle_id && pr.bundle_id === bundleId) return true;
+      if (normBname && pr.bundle_name && pr.bundle_name.trim().toLowerCase() === normBname) return true;
+      if (normFn && (pr.part_file_name || pr.name || '').trim().toLowerCase() === normFn) return true;
+      return false;
+    });
+
+    const targetLabel = fileName || existingPartProj?.part_file_name || `${bundleName || 'Bundle'} Part ${partNumber}`;
+    const guard = await resolveCaptureNavigationGuard(existingPartProj?.id || null, targetLabel);
+
+    // Non-disruptive read-only analysis or returning to live capturing project
+    if (guard.mode === 'readonly_analyze' || guard.mode === 'return_to_capturing') {
+      if (existingPartProj?.id) {
+        await handleSwitchProject(existingPartProj.id, {
+          forceReadOnly: guard.mode === 'readonly_analyze',
+          skipRestoreSelection: opts?.skipRestoreSelection,
+        });
+        return;
+      }
+      // Queued/uncaptured part while another project is capturing — NEVER stop or hijack capture!
+      cur.addTelemetryEvent(
+        'SYSTEM',
+        `Part ${partNumber} ("${targetLabel}") has not been captured yet — keeping "${guard.capturingName || 'active capture'}" running uninterrupted.`,
+        undefined,
+        'system'
+      );
+      return;
+    }
+
+    const isAborting = guard.mode === 'abort_and_switch';
+    setAnalyzingProjectIdSynced(null);
+    if (isAborting) {
+      setCapturingProjectIdSynced(null);
+    }
+
     activatePartAbortRef.current?.abort();
     const controller = new AbortController();
     activatePartAbortRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), 12000);
-    const shouldSwitchDevice = cur.workspaceMode === 'capture_dag' && cur.isCaptureLoopRunning;
     let hydratedDirectly = false;
     try {
+      // NEVER hijack the Android/Teams desktop file or force-resume scan on sidebar Explorer click!
       const res = await api('/api/dag/multipart/activate-part', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -360,43 +715,30 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
           bundle_name: bundleName,
           total_parts: totalParts,
           serial: cur.deviceInfo?.active_serial,
-          switch_device_file: shouldSwitchDevice,
-          resume_scan_if_running: cur.isCaptureLoopRunning,
+          switch_device_file: false,
+          resume_scan_if_running: false,
+          abort_active_capture: isAborting,
+          read_only_analyze: false,
         }),
       });
       if (controller.signal.aborted) return;
       if (res.ok) {
         const data = await res.json().catch(() => null);
         if (controller.signal.aborted) return;
+        const backendProtected = Boolean(data?.read_only);
+        if (backendProtected && data?.project?.id) {
+          setAnalyzingProjectIdSynced(data.project.id);
+        } else if (isAborting) {
+          resetTransientPipelineUiState();
+        }
         hydratedDirectly = Boolean(data?.project);
-        if (data?.project) cur.setActiveProject(data.project);
-        if (Array.isArray(data?.projects)) {
-          cur.setProjects(data.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id)));
+        const proj = applyHydratedProjectView(data, {
+          isReadOnlyAnalysis: backendProtected,
+          skipRestoreSelection: opts?.skipRestoreSelection,
+        });
+        if (proj?.id) {
+          void cur.fetchLazyLines(1, Math.max(60, cur.lazyWindowSize), false, backendProtected ? proj.id : undefined);
         }
-        if (Array.isArray(data?.frames)) {
-          const nextFrames: FrameData[] = data.frames;
-          cur.setFrames(nextFrames);
-          cur.setSelectedFrameIds(new Set());
-          cur.setSelectedLineNumbers(new Set());
-          const sortedNext = [...nextFrames].sort(
-            (a, b) => (a.page_index || 0) - (b.page_index || 0) || (a.created_at || '').localeCompare(b.created_at || '') || (a.top_line || 0) - (b.top_line || 0)
-          );
-          const initialFrame = sortedNext[0] || null;
-          cur.setSelectedFrameId(initialFrame ? initialFrame.frame_id : null);
-          cur.setOcrInspectImageId(initialFrame ? initialFrame.frame_id : 'dag_node3_capture_temp');
-          if (!initialFrame) cur.setInspectorMode('live');
-        }
-        if (data?.document) {
-          cur.setDocumentData({
-            total_lines: data.document.total_lines ?? 0,
-            issue_count: data.document.issue_count ?? 0,
-            min_line: data.document.min_line ?? 0,
-            max_line: data.document.max_line ?? 0,
-            lines: Array.isArray(data.document.lines) ? data.document.lines : [],
-          });
-        }
-        if (data?.telemetry) cur.setTelemetry((prev) => ({ ...prev, ...data.telemetry }));
-        if (data?.multipart_state) cur.setMultipartState((prev) => ({ ...prev, ...data.multipart_state }));
         if (data?.message) cur.addTelemetryEvent('SYSTEM', data.message, null, 'markdown_file_change');
       }
     } catch (e: any) {
@@ -405,8 +747,29 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
       window.clearTimeout(timeoutId);
       if (activatePartAbortRef.current === controller) activatePartAbortRef.current = null;
     }
-    if (!hydratedDirectly && !controller.signal.aborted) await cur.fetchData();
-  }, [pRef]);
+    if (!hydratedDirectly && !controller.signal.aborted && !internalAnalyzingProjectIdRef.current) {
+      await cur.fetchData();
+    }
+  }, [
+    applyHydratedProjectView,
+    handleSwitchProject,
+    pRef,
+    resetTransientPipelineUiState,
+    resolveCaptureNavigationGuard,
+    setAnalyzingProjectIdSynced,
+    setCapturingProjectIdSynced,
+  ]);
+
+  const handleReturnToCapturingProject = useCallback(async () => {
+    const cur = pRef.current;
+    const capPid = capturingProjectIdRef.current || cur.projects.find((pr) => pr.is_active)?.id || null;
+    if (!capPid) {
+      setAnalyzingProjectIdSynced(null);
+      await cur.fetchData();
+      return;
+    }
+    await handleSwitchProject(capPid);
+  }, [handleSwitchProject, pRef, setAnalyzingProjectIdSynced]);
 
   const handleAutoCreateProjectAndRunFullDag = useCallback(async (options?: { headlessMode?: boolean }) => {
     const cur = pRef.current;
@@ -1364,6 +1727,11 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     isAnyDagRunning,
     isScanHaltedOrPaused,
     runningDagGroupCodes,
+    analyzingProjectId,
+    setAnalyzingProjectId: setAnalyzingProjectIdSynced,
+    capturingProjectId,
+    isAnalyzingDuringCapture,
+    handleReturnToCapturingProject,
     expandedBundleIds,
     setExpandedBundleIds,
     autoExpandBundleOnce,

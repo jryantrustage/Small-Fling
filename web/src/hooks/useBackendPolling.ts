@@ -25,7 +25,7 @@ import {
   setActiveApiBase,
   withTimeoutInit,
 } from '../utils/apiClient';
-import { loadOcrInspectorState } from '../utils/workspaceStateStore';
+import { loadOcrInspectorState, loadProjectSelectionChain } from '../utils/workspaceStateStore';
 import { useLatestRef } from './useLatestRef';
 
 export const SERVER_RESYNCED_EVENT = 'rehydrate:server-resynced';
@@ -62,6 +62,7 @@ export interface ProjectInitProgressState {
 export interface UseBackendPollingParams {
   isDocVisibleRef: MutableRefObject<boolean>;
   activeProjectRef: MutableRefObject<ProjectData | null>;
+  analyzingProjectIdRef?: MutableRefObject<string | null>;
   selectedFrameIdRef?: MutableRefObject<string | null>;
   deletedProjectIdsRef: MutableRefObject<Set<string>>;
   isPinDirtyRef: MutableRefObject<boolean>;
@@ -250,10 +251,14 @@ export function useBackendPolling(params: UseBackendPollingParams) {
             let filtered = pList.filter((item: any) => item && !p.deletedProjectIdsRef.current.has(item.id));
 
             // Reconcile server-side active project with prior local frontend project selection if drifted on restart
+            // NEVER mutate server active project while analyzing another project read-only or while a capture is running!
+            const analyzingPid = p.analyzingProjectIdRef?.current || null;
             const priorPid = priorProjectIdRef.current;
             const currentServerActive = filtered.find((item: any) => item.is_active) || filtered[0] || null;
             if (
               opts?.reconcilePriorProject &&
+              !analyzingPid &&
+              !p.isCaptureLoopRunning &&
               priorPid &&
               !p.deletedProjectIdsRef.current.has(priorPid) &&
               currentServerActive?.id !== priorPid &&
@@ -288,14 +293,16 @@ export function useBackendPolling(params: UseBackendPollingParams) {
               });
             });
 
+            // When analyzing a non-capturing project read-only, keep activeProject locked on the analyzed project!
             const act =
+              (analyzingPid ? filtered.find((item: any) => item.id === analyzingPid) : null) ||
               (reconciledPriorProject && priorPid ? filtered.find((item: any) => item.id === priorPid) : null) ||
               filtered.find((item: any) => item.is_active) ||
               filtered[0] ||
               null;
 
             resolvedActiveProjectId = act?.id || null;
-            if (resolvedActiveProjectId) priorProjectIdRef.current = resolvedActiveProjectId;
+            if (resolvedActiveProjectId && !analyzingPid) priorProjectIdRef.current = resolvedActiveProjectId;
 
             p.setActiveProject((prevAct) => {
               if (!act) return null;
@@ -355,11 +362,15 @@ export function useBackendPolling(params: UseBackendPollingParams) {
               return fList;
             });
             p.setSelectedFrameId((curr) => {
+              if (curr && fList.some((f) => f.frame_id === curr)) return curr;
               const preferredPrior = priorSelectedFrameIdRef.current;
               if (preferredPrior && fList.some((f) => f.frame_id === preferredPrior)) return preferredPrior;
-              if (curr && (fList.some((f) => f.frame_id === curr) || curr.startsWith('frame_'))) return curr;
-              const savedFid = loadOcrInspectorState(resolvedActiveProjectId || p.activeProjectRef.current?.id).selectedFrameId;
-              if (savedFid && (fList.some((f) => f.frame_id === savedFid) || savedFid.startsWith('frame_'))) return savedFid;
+              if (curr && curr.startsWith('frame_') && fList.length === 0) return curr;
+              const targetPid = resolvedActiveProjectId || p.activeProjectRef.current?.id;
+              const chainFid = loadProjectSelectionChain(targetPid).selectedFrameId;
+              if (chainFid && fList.some((f) => f.frame_id === chainFid)) return chainFid;
+              const savedFid = loadOcrInspectorState(targetPid).selectedFrameId;
+              if (savedFid && fList.some((f) => f.frame_id === savedFid)) return savedFid;
               return fList[fList.length - 1]?.frame_id ?? null;
             });
           }
@@ -691,9 +702,12 @@ export function useBackendPolling(params: UseBackendPollingParams) {
           reconciledProjectId: activeProjectId,
         });
 
+        const analyzingPidStage3 = p.analyzingProjectIdRef?.current || null;
+        const pidParamStage3 = analyzingPidStage3 ? `&project_id=${encodeURIComponent(analyzingPidStage3)}` : '';
+        const framesPidStage3 = analyzingPidStage3 ? `?project_id=${encodeURIComponent(analyzingPidStage3)}` : '';
         const stage3Specs: Array<{ key: string; url: string }> = [
-          { key: 'document', url: '/api/document?summary_only=true' },
-          { key: 'frames', url: '/api/frames' },
+          { key: 'document', url: `/api/document?summary_only=true${pidParamStage3}` },
+          { key: 'frames', url: `/api/frames${framesPidStage3}` },
           { key: 'queue', url: '/api/recapture-queue' },
           { key: 'config', url: '/api/config' },
           { key: 'mode', url: '/api/pipeline/mode' },
@@ -835,14 +849,17 @@ export function useBackendPolling(params: UseBackendPollingParams) {
     const timedApi = (url: string) => api(url, withTimeoutInit(8000));
 
     try {
+      const analyzingPidPoll = p.analyzingProjectIdRef?.current || null;
+      const docPidQuery = analyzingPidPoll ? `&project_id=${encodeURIComponent(analyzingPidPoll)}` : '';
+      const framesPidQuery = analyzingPidPoll ? `?project_id=${encodeURIComponent(analyzingPidPoll)}` : '';
       const coreSpecs: Array<{ key: string; url: string }> = [
         { key: 'projects', url: '/api/projects' },
-        { key: 'document', url: '/api/document?summary_only=true' },
+        { key: 'document', url: `/api/document?summary_only=true${docPidQuery}` },
         { key: 'telemetry', url: '/api/telemetry' },
       ];
       if (fetchHeavyMeta) {
         coreSpecs.push(
-          { key: 'frames', url: '/api/frames' },
+          { key: 'frames', url: `/api/frames${framesPidQuery}` },
           { key: 'queue', url: '/api/recapture-queue' },
           { key: 'config', url: '/api/config' },
           { key: 'mode', url: '/api/pipeline/mode' },

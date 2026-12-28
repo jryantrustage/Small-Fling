@@ -23,6 +23,7 @@ export interface SessionManagerPopoverProps {
   apiBase: string;
   onSessionSwitched?: (sessionId: string) => void;
   onSessionDataCleared?: (opts?: { deletedAllSessions?: boolean; sessionId?: string }) => void;
+  onSelectStageProject?: (sessionId: string, project: SessionProjectSummary) => Promise<void> | void;
 }
 
 function formatStageLabel(rawName?: string | null, isDefault?: boolean, fallbackId?: string): string {
@@ -36,6 +37,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
   apiBase,
   onSessionSwitched,
   onSessionDataCleared,
+  onSelectStageProject,
 }) => {
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -249,6 +251,11 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
 
   const handleSelectSessionProject = async (sid: string, proj: SessionProjectSummary, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (onSelectStageProject) {
+      setOpen(false);
+      await onSelectStageProject(sid, proj);
+      return;
+    }
     if (sid !== currentSessionId) {
       setCurrentSessionId(sid);
       setCurrentSessionIdState(sid);
@@ -408,27 +415,60 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
           </div>
 
           <div className="session-popover-list">
-            {sessions.map((s) => {
-              const isCur = s.session_id === currentSessionId;
-              const isBusy = busySessionId === s.session_id;
-              return (
+            {(() => {
+              // Enforce strict UI single-capturing designation fallback if mock/legacy backend omits stage_role
+              const explicitCapSid = sessions.find((item) => item.stage_role === 'capturing')?.session_id;
+              const fallbackCapSid = explicitCapSid
+                || sessions.find((item) => item.capture_loop_running || item.p0_running || item.auto_pipeline_running || item.is_any_dag_running)?.session_id
+                || sessions.find((item) => item.is_default)?.session_id
+                || sessions[0]?.session_id
+                || null;
+
+              return sessions.map((s) => {
+                const isCur = s.session_id === currentSessionId;
+                const isBusy = busySessionId === s.session_id;
+                const stageRole: 'capturing' | 'analyzing' =
+                  s.stage_role || (s.session_id === fallbackCapSid ? 'capturing' : 'analyzing');
+                const stageCapturingPid =
+                  stageRole === 'capturing'
+                    ? (s.capturing_project_id || s.active_project_id || s.projects_summary?.find((p) => p.is_active)?.project_id || s.projects_summary?.[0]?.project_id || null)
+                    : null;
+
+                return (
                 <div
                   key={s.session_id}
-                  className={`session-row-card ${isCur ? 'current' : ''}`}
+                  className={`session-row-card ${isCur ? 'current' : ''} role-${stageRole}`}
                   data-testid={`session-row-${s.session_id}`}
                   data-current={isCur ? 'true' : 'false'}
+                  data-stage-role={stageRole}
                   onClick={() => handleSwitchSession(s.session_id)}
                 >
                   <div className="session-row-top">
                     <div className="session-row-identity">
                       <span className={`session-status-dot ${s.is_any_dag_running ? 'running' : 'idle'}`} />
                       <span className="session-row-name" title={s.session_id}>{formatStageLabel(s.name, s.is_default, s.session_id)}</span>
+                      {stageRole === 'capturing' ? (
+                        <span
+                          className={`session-tag role-capturing ${s.is_any_dag_running ? 'live' : ''}`}
+                          data-testid="stage-role-badge-capturing"
+                          title="Single designated Capturing stage (owns device & live capture DAG)"
+                        >
+                          Capturing
+                        </span>
+                      ) : (
+                        <span
+                          className="session-tag role-analyzing"
+                          data-testid="stage-role-badge-analyzing"
+                          title="Analyzing stage — browse and analyze projects safely without interrupting capture"
+                        >
+                          Analyzing
+                        </span>
+                      )}
                       {isCur && (
                         <span className="session-tag current">
                           <Check size={9} /> Current
                         </span>
                       )}
-                      {s.is_default && <span className="session-tag muted">Capture</span>}
                     </div>
                     <div className="session-row-actions" onClick={(e) => e.stopPropagation()}>
                       {!isCur && (
@@ -563,16 +603,25 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                           {s.projects_summary.map((proj) => {
                             const pct = Math.max(0, Math.min(100, Math.round(Number(proj.completion_pct ?? 0))));
                             const tone = pct >= 99 ? 'done' : pct > 0 ? 'progress' : 'idle';
+                            const projRole: 'capturing' | 'analyzing' =
+                              proj.project_role || (stageRole === 'capturing' && stageCapturingPid && proj.project_id === stageCapturingPid ? 'capturing' : 'analyzing');
                             return (
                               <button
                                 key={proj.project_id}
                                 type="button"
-                                className={`session-project-pct-row ${proj.is_active ? 'active' : ''}`}
+                                className={`session-project-pct-row ${proj.is_active ? 'active' : ''} role-${projRole}`}
                                 data-testid={`session-project-item-${proj.project_id}`}
+                                data-project-role={projRole}
                                 onClick={(e) => void handleSelectSessionProject(s.session_id, proj, e)}
-                                title={`${proj.name} • Overall: ${pct}% (Capture: ${Math.round(Number(proj.capture_pct ?? 0))}% · OCR: ${Math.round(Number(proj.ocr_pct ?? 0))}% · Sandbox: ${Math.round(Number(proj.sandbox_pct ?? 0))}%)`}
+                                title={`${proj.name} • Role: ${projRole === 'capturing' ? 'Capturing' : 'Analyzing'} • Overall: ${pct}% (Capture: ${Math.round(Number(proj.capture_pct ?? 0))}% · OCR: ${Math.round(Number(proj.ocr_pct ?? 0))}% · Sandbox: ${Math.round(Number(proj.sandbox_pct ?? 0))}%)`}
                               >
                                 <span className="session-project-pct-name">{proj.name}</span>
+                                <span
+                                  className={`session-project-role-pill ${projRole}`}
+                                  data-testid={`stage-project-role-${projRole}`}
+                                >
+                                  {projRole === 'capturing' ? 'Capturing' : 'Analyzing'}
+                                </span>
                                 <span className="session-project-pct-bar-wrap">
                                   <span className={`session-project-pct-bar ${tone}`} style={{ width: `${pct}%` }} />
                                 </span>
@@ -592,8 +641,9 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                     )}
                   </div>
                 </div>
-              );
-            })}
+                );
+              });
+            })()}
           </div>
         </div>
       )}
