@@ -1,14 +1,75 @@
 import { test, expect } from '@playwright/test';
+import path from 'path';
 
-test.describe('FastAPI Backend Unreachable (HTTP 503) Reproduction & Recovery', () => {
-  test('reproduces HTTP 503 outage, engages offline circuit-breaker, and auto-recovers on HTTP 200', async ({ page }) => {
+const SCRATCH_DIR = 'C:\\Users\\aspfo\\.gemini\\antigravity\\brain\\e47cd460-1f11-41e2-bdb1-01fd35dee2e3\\scratch';
+
+test.describe('Connection Startup, Retry Countdown & State Synchronization Recovery', () => {
+  test('shows establishing connection on startup, live countdown on interruption, and data-sync progress bar with prior state reconciliation', async ({ page }) => {
+    let simulateInitialWarmup = true;
     let simulateOutage = false;
+    let driftServerActiveProjectAfterRestart = false;
     const outageRequests: string[] = [];
+    const activateCalls: string[] = [];
+    let healthAttempts = 0;
 
-    // Intercept API traffic so we can deterministically reproduce the exact HTTP 503 ECONNREFUSED state
+    const mockProjects = [
+      {
+        id: 'proj_prior_p1',
+        name: 'InsuranceApp_part1.md',
+        bundle_id: 'bundle_sync_test',
+        bundle_name: 'InsuranceApp',
+        part_number: 1,
+        total_parts: 2,
+        is_active: 1,
+        status: 'active',
+        frame_count: 5,
+        line_count: 120,
+        verified_lines: 120,
+        total_lines: 120,
+        target_total_lines: 120,
+      },
+      {
+        id: 'proj_other_p2',
+        name: 'InsuranceApp_part2.md',
+        bundle_id: 'bundle_sync_test',
+        bundle_name: 'InsuranceApp',
+        part_number: 2,
+        total_parts: 2,
+        is_active: 0,
+        status: 'pending',
+        frame_count: 1,
+        line_count: 20,
+        verified_lines: 20,
+        total_lines: 20,
+        target_total_lines: 100,
+      },
+    ];
+
+    await page.routeWebSocket('**/ws', (ws) => {
+      ws.onMessage(() => {});
+    });
+
     await page.route('**/api/**', async (route) => {
       const url = new URL(route.request().url());
       const pathAndQuery = `${url.pathname}${url.search}`;
+
+      // Simulate brief startup warmup delay on first /api/health probe
+      if (simulateInitialWarmup && url.pathname === '/api/health') {
+        healthAttempts += 1;
+        await new Promise((r) => setTimeout(r, 900));
+        if (healthAttempts === 1) {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ status: 'unavailable', supervisor_status: 'starting' }),
+          });
+          return;
+        }
+        simulateInitialWarmup = false;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) });
+        return;
+      }
+
       if (simulateOutage) {
         outageRequests.push(pathAndQuery);
         await route.fulfill({
@@ -22,48 +83,94 @@ test.describe('FastAPI Backend Unreachable (HTTP 503) Reproduction & Recovery', 
             supervisor_status: 'restarting',
             url: pathAndQuery,
             message: 'FastAPI backend restarting — reconnecting...',
-            detail: 'ECONNREFUSED: connect ECONNREFUSED 127.0.0.1:8000',
           }),
         });
         return;
       }
+
+      // Add a small controlled delay during post-countdown hydration so the determinate progress bar is visibly verified
+      if (driftServerActiveProjectAfterRestart && (url.pathname === '/api/projects' || url.pathname === '/api/frames')) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+
+      if (url.pathname === '/api/health') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) });
+        return;
+      }
+
+      if (url.pathname === '/api/projects' && route.request().method() === 'GET') {
+        // After server restart, simulate server defaulting active project to proj_other_p2 instead of prior proj_prior_p1
+        const payload = mockProjects.map((p) => ({
+          ...p,
+          is_active: driftServerActiveProjectAfterRestart
+            ? (p.id === 'proj_other_p2' ? 1 : 0)
+            : (p.id === 'proj_prior_p1' ? 1 : 0),
+        }));
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
+        return;
+      }
+
+      if (url.pathname.match(/^\/api\/projects\/[^/]+\/activate$/) && route.request().method() === 'POST') {
+        activateCalls.push(url.pathname);
+        driftServerActiveProjectAfterRestart = false;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'success' }) });
+        return;
+      }
+
       await route.continue();
     });
 
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
-    // 1. Live baseline: backend must be healthy with no unreachable banner
-    await expect(page.getByTestId('backend-unreachable-banner')).toHaveCount(0, { timeout: 10000 });
-    const healthRes = await page.request.get('/api/health');
-    expect(healthRes.status()).toBe(200);
-    const projRes = await page.request.get('/api/projects');
-    expect(projRes.status()).toBe(200);
-    const docRes = await page.request.get('/api/document?summary_only=true');
-    expect(docRes.status()).toBe(200);
+    // 1. Startup must show calm "Establishing connection to server..." — NEVER a red unreachable failure banner!
+    const establishingBanner = page.getByTestId('backend-establishing-banner');
+    await expect(establishingBanner).toBeVisible({ timeout: 4000 });
+    await expect(establishingBanner).toContainText(/Establishing connection to server/i);
+    await expect(page.getByTestId('backend-unreachable-banner')).toHaveCount(0);
+    await page.screenshot({ path: path.join(SCRATCH_DIR, 'conn_phase1_establishing.png') });
 
-    // 2. Reproduce HTTP 503 outage (exact proxy response when port 8000 is down)
+    // Once startup connects, sync progress completes and both banners clear
+    await expect(establishingBanner).toHaveCount(0, { timeout: 10000 });
+    await expect(page.getByTestId('backend-sync-banner')).toHaveCount(0, { timeout: 10000 });
+    await expect(page.getByTestId('backend-unreachable-banner')).toHaveCount(0);
+
+    // 2. Interrupt the live connection -> must show "Attempting retry connection in <countdown> seconds"
     simulateOutage = true;
+    driftServerActiveProjectAfterRestart = true;
 
-    const banner = page.getByTestId('backend-unreachable-banner');
-    await expect(banner).toBeVisible({ timeout: 10000 });
-    await expect(banner).toContainText(/FastAPI backend restarting on port 8000|FastAPI backend unreachable/);
+    const countdownBanner = page.getByTestId('backend-unreachable-banner');
+    await expect(countdownBanner).toBeVisible({ timeout: 10000 });
+    await expect(countdownBanner).toHaveAttribute('data-connection-phase', 'retry_countdown');
+    await expect(countdownBanner).toContainText(/Attempting retry connection in \d+ seconds?/i);
     await expect(page.getByTestId('backend-retry-now-btn')).toBeVisible();
 
-    // 3. Verify offline circuit-breaker: after banner appears, App polling probes /api/health
-    // instead of blasting /api/device/info, /api/frames, /api/config every 1.2s
-    outageRequests.length = 0;
-    await page.waitForTimeout(2800);
-    const healthProbeCount = outageRequests.filter((p) => p === '/api/health').length;
-    const devicePollCount = outageRequests.filter((p) => p.startsWith('/api/device/')).length;
-    const framesPollCount = outageRequests.filter((p) => p === '/api/frames').length;
-    expect(healthProbeCount).toBeGreaterThanOrEqual(1);
-    expect(devicePollCount).toBe(0);
-    expect(framesPollCount).toBe(0);
+    const firstVal = Number(await page.getByTestId('backend-retry-countdown-value').textContent());
+    expect(firstVal).toBeGreaterThanOrEqual(2);
+    await page.screenshot({ path: path.join(SCRATCH_DIR, 'conn_phase2_countdown.png') });
 
-    // 4. Restore backend HTTP 200 and confirm automatic UI recovery without page reload
+    // 3. Verify countdown ticks down AND offline circuit breaker blocks /api/device/* and /api/frames storms
+    outageRequests.length = 0;
+    await page.waitForTimeout(1600);
+    const secondVal = Number(await page.getByTestId('backend-retry-countdown-value').textContent());
+    expect(secondVal).toBeLessThan(firstVal);
+    expect(outageRequests.filter((p) => p.startsWith('/api/device/')).length).toBe(0);
+    expect(outageRequests.filter((p) => p === '/api/frames').length).toBe(0);
+
+    // 4. Restore server BEFORE countdown hits 0 — wait for countdown to naturally expire and launch Data Initialization Progress Bar!
     simulateOutage = false;
-    await page.getByTestId('backend-retry-now-btn').click();
-    await expect(banner).toHaveCount(0, { timeout: 10000 });
+    const syncBanner = page.getByTestId('backend-sync-banner');
+    await expect(syncBanner).toBeVisible({ timeout: 8000 });
+    await expect(page.getByTestId('backend-sync-progress-bar')).toBeVisible();
+    await page.screenshot({ path: path.join(SCRATCH_DIR, 'conn_phase3_sync_progress.png') });
+
+    // Verify server-side active project was automatically reconciled back to prior local selection (proj_prior_p1)!
+    await expect.poll(() => activateCalls.length, { timeout: 8000 }).toBeGreaterThanOrEqual(1);
+    expect(activateCalls[0]).toContain('/api/projects/proj_prior_p1/activate');
+
+    // Sync banner clears cleanly after hitting 100%
+    await expect(syncBanner).toHaveCount(0, { timeout: 10000 });
+    await expect(countdownBanner).toHaveCount(0);
   });
 
   test('prevents false-positive Vite failover while /@vite/client is alive, and fails over cleanly when Vite is truly down', async ({ page }) => {
@@ -239,13 +346,8 @@ test.describe('FastAPI Backend Unreachable (HTTP 503) Reproduction & Recovery', 
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
-    const collapsedRail = page.getByTestId('projects-collapsed-rail');
-    if (await collapsedRail.isVisible().catch(() => false)) {
-      await collapsedRail.click();
-    }
-
-    // Switch to OCR Line Inspector mode
-    await page.getByRole('tab', { name: /OCR Line Inspector/i }).click();
+    // Simultaneous workbench shows Explorer & OCR Inspector immediately without view switching
+    await expect(page.getByTestId('workbench-tile-ocr_inspector')).toBeVisible({ timeout: 10000 });
 
     // Click Part 2 chip in the left sidebar strip
     const part2Chip = page.getByTestId('strip-part-chip-2');

@@ -22,6 +22,7 @@ import { DualScoreDashboardBar, OcrDiffViewPanel, HierarchicalLineageMapPanel } 
 import { ReproducedMdVfsBridgePanel } from './ReproducedMdVfsBridgePanel';
 import { InlineMdAndScanSplitPanel } from '../common/InlineMdAndScanSplitPanel';
 import { loadAnalyzerSandboxState, saveAnalyzerSandboxState } from '../../utils/workspaceStateStore';
+import { SERVER_RESYNCED_EVENT } from '../../hooks/useBackendPolling';
 import { normalizeRelPath } from '../../utils/formatters';
 import { useLatestRef } from '../../hooks/useLatestRef';
 import {
@@ -38,6 +39,7 @@ export interface AnalyzerSandboxWorkspaceProps {
   apiBase: string;
   projectId?: string;
   isActive?: boolean;
+  compactMode?: boolean;
   onDocumentUpdated?: () => void;
   initialTarget?: CrossSurfaceAnalyzerTarget | null;
   onClearInitialTarget?: () => void;
@@ -167,6 +169,7 @@ const CaptureLoupeBar: React.FC<CaptureLoupeBarProps> = ({
 
 interface SandboxRightPaneProps {
   tab: 'diagnostics' | 'preview';
+  compactMode?: boolean;
   onTabChange: (tab: 'diagnostics' | 'preview') => void;
   diagnostics: CompilerDiagnostic[];
   compilationSummary: any;
@@ -179,10 +182,10 @@ interface SandboxRightPaneProps {
 }
 
 const SandboxRightPane: React.FC<SandboxRightPaneProps> = ({
-  tab, onTabChange, diagnostics, compilationSummary, vfsFilesCount,
+  tab, compactMode = false, onTabChange, diagnostics, compilationSummary, vfsFilesCount,
   previewKey, sandboxSrcDoc, onReloadPreview, onSelectDiagnostic, onInspectSourceGutter,
 }) => (
-  <aside className="analyzer-right-pane" style={{ width: '340px', flexShrink: 0 }}>
+  <aside className="analyzer-right-pane" style={{ width: compactMode ? '260px' : '340px', flexShrink: 0 }}>
     <div className="panel-header" style={{ padding: '6px 10px' }}>
       <div className="ui-segmented">
         <button
@@ -288,11 +291,13 @@ const SandboxRightPane: React.FC<SandboxRightPaneProps> = ({
 );
 
 export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> = ({
-  apiBase, projectId, isActive = true, onDocumentUpdated, initialTarget, onClearInitialTarget,
+  apiBase, projectId, isActive = true, compactMode = false, onDocumentUpdated, initialTarget, onClearInitialTarget,
   onScoresUpdated, onInspectSourceGutter, onOpenFileAudit, syncedLineSelection, onLineSelectionChange,
 }) => {
   const effectivePid = projectId || 'default';
   const savedInit = useMemo(() => loadAnalyzerSandboxState(effectivePid), [effectivePid]);
+  const [showVfsTree, setShowVfsTree] = useState<boolean>(() => !compactMode);
+  const [showDiagnosticsPane, setShowDiagnosticsPane] = useState<boolean>(() => !compactMode);
   const [vfsFiles, setVfsFiles] = useState<VfsFileEntry[]>([]);
   const [diagnostics, setDiagnostics] = useState<CompilerDiagnostic[]>([]);
   const [compilationSummary, setCompilationSummary] = useState<any>(null);
@@ -483,6 +488,17 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     }
     fetchWorkspace(false);
   }, [apiBase, effectivePid, fetchWorkspace]);
+
+  // Re-hydrate Analyzer VFS & diagnostics immediately after server reconnect/state-sync
+  useEffect(() => {
+    const onServerResynced = () => {
+      loadedWorkspaceKeyRef.current = '';
+      loadedLoupeKeyRef.current = '';
+      void fetchWorkspace(true);
+    };
+    window.addEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
+    return () => window.removeEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
+  }, [fetchWorkspace]);
 
   const emitFileLineSync = useCallback(
     (
@@ -976,8 +992,9 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
 
   return (
     <div className="analyzer-sandbox-workspace" data-testid="analyzer-sandbox-workspace">
-      {/* Left Pane (260px): VFS File Tree */}
-      <aside className="analyzer-left-pane" style={{ width: '260px', flexShrink: 0 }}>
+      {/* Left Pane: VFS File Tree (collapsible in simultaneous mode since Left Explorer already lists every file) */}
+      {showVfsTree && (
+      <aside className="analyzer-left-pane" style={{ width: compactMode ? '210px' : '260px', flexShrink: 0 }}>
         <div className="panel-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <FolderTree size={13} color="#38bdf8" />
@@ -1097,6 +1114,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           )}
         </div>
       </aside>
+      )}
 
       {/* Center Pane: Dual Score Dashboard + 4-Tab Switcher + Loupe + Surface + Inline MD/Scan Dock */}
       <main className="analyzer-center-pane">
@@ -1108,7 +1126,18 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         />
 
         <div className="panel-header analyzer-center-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={() => setShowVfsTree((v) => !v)}
+              data-testid="analyzer-toggle-vfs-tree-btn"
+              style={showVfsTree ? { color: 'var(--color-cyan)', borderColor: 'rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.1)' } : undefined}
+              title={showVfsTree ? 'Hide internal VFS tree' : `Show VFS file tree (${vfsFiles.length} files)`}
+            >
+              <FolderTree size={11} />
+              <span>VFS ({vfsFiles.length})</span>
+            </button>
             <div className="analyzer-mode-tabs" role="tablist" aria-label="Analyzer Views">
               {([
                 { id: 'bridge', label: 'MD ↔ VFS Bridge', icon: Link2, count: rootCauseAnalyses.length || null, countCls: 'amber' },
@@ -1174,6 +1203,23 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                 <span>File Audit</span>
               </button>
             )}
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={() => setShowDiagnosticsPane((v) => !v)}
+              data-testid="analyzer-toggle-diagnostics-btn"
+              style={
+                showDiagnosticsPane
+                  ? { color: diagnostics.length > 0 ? '#fca5a5' : 'var(--color-primary)', borderColor: diagnostics.length > 0 ? 'rgba(248, 113, 113, 0.45)' : 'var(--color-primary-border)', background: diagnostics.length > 0 ? 'rgba(248, 113, 113, 0.12)' : 'var(--color-primary-soft)' }
+                  : diagnostics.length > 0
+                    ? { color: '#fca5a5', borderColor: 'rgba(248, 113, 113, 0.35)' }
+                    : undefined
+              }
+              title={showDiagnosticsPane ? 'Hide AST Diagnostics & Preview pane' : `Show AST Diagnostics (${diagnostics.length}) & Live Sandbox Preview`}
+            >
+              <Terminal size={11} />
+              <span>AST ({diagnostics.length})</span>
+            </button>
             <button
               type="button"
               className="btn btn-sm btn-primary"
@@ -1401,9 +1447,11 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         )}
       </main>
 
-      {/* Right Pane (340px): Tabbed Compiler Diagnostics & Live Sandbox Preview */}
+      {/* Right Pane: Tabbed Compiler Diagnostics & Live Sandbox Preview */}
+      {showDiagnosticsPane && (
       <SandboxRightPane
         tab={rightPaneTab}
+        compactMode={compactMode}
         onTabChange={setRightPaneTab}
         diagnostics={diagnostics}
         compilationSummary={compilationSummary}
@@ -1419,6 +1467,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         }}
         onInspectSourceGutter={onInspectSourceGutter}
       />
+      )}
     </div>
   );
 };

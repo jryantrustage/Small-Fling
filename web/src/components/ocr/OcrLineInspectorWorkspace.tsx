@@ -15,11 +15,13 @@ import { VirtualizedFrameStrip } from '../VirtualizedFrameStrip';
 import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
 import { loadOcrInspectorState, saveOcrInspectorState } from '../../utils/workspaceStateStore';
+import { SERVER_RESYNCED_EVENT } from '../../hooks/useBackendPolling';
 
 export interface OcrLineInspectorWorkspaceProps {
   apiBase: string;
   projectId?: string;
   isActive?: boolean;
+  compactMode?: boolean;
   frames: FrameData[];
   totalLines: number;
   selectedFrameId: string | null;
@@ -112,6 +114,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   apiBase,
   projectId,
   isActive = true,
+  compactMode = false,
   frames,
   totalLines,
   selectedFrameId,
@@ -132,8 +135,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   onLineSelectionChange,
 }) => {
   const savedInit = useMemo(() => loadOcrInspectorState(projectId), [projectId]);
-  const [stripWidth, setStripWidth] = useState<number>(() => savedInit.stripWidth ?? 255);
-  const [leftSplitPct, setLeftSplitPct] = useState<number>(() => savedInit.leftSplitPct ?? 48);
+  const [showFilmstrip, setShowFilmstrip] = useState<boolean>(() => !compactMode);
+  const [showCropColumn, setShowCropColumn] = useState<boolean>(() => !compactMode);
+  const [stripWidth, setStripWidth] = useState<number>(() => savedInit.stripWidth ?? (compactMode ? 190 : 255));
+  const [leftSplitPct, setLeftSplitPct] = useState<number>(() => (compactMode ? 34 : (savedInit.leftSplitPct ?? 48)));
   const [isDraggingStrip, setIsDraggingStrip] = useState(false);
   const [isDraggingMainSplit, setIsDraggingMainSplit] = useState(false);
   const [armedSplitter, setArmedSplitter] = useState<'strip' | 'main' | null>(null);
@@ -473,6 +478,22 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       fetchGroundTruthScore();
     }
   }, [projectId, isActive, fetchGroundTruthScore]);
+
+  // Re-sync OCR frame inspection & ground-truth metrics after server reconnection
+  useEffect(() => {
+    const onServerResynced = () => {
+      inspectClientCacheRef.current.clear();
+      loadedInspectKeyRef.current = '';
+      if (isActive && activeFrame?.frame_id) {
+        void fetchFrameInspect(activeFrame.frame_id, false);
+      }
+      if (projectId && isActive) {
+        void fetchGroundTruthScore();
+      }
+    };
+    window.addEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
+    return () => window.removeEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
+  }, [isActive, projectId, activeFrame?.frame_id, fetchFrameInspect, fetchGroundTruthScore]);
 
   // Fetch lightweight (~4 KB) per-frame VFS <-> Source Gutter correlations on demand (StrictMode-safe, deduplicated)
   const fetchLineageCorrelation = useCallback(async () => {
@@ -1251,11 +1272,17 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     const raf = window.requestAnimationFrame(recomputeOverlayBeam);
     const onResize = () => window.requestAnimationFrame(recomputeOverlayBeam);
     window.addEventListener('resize', onResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && workspaceRootRef.current) {
+      ro = new ResizeObserver(() => window.requestAnimationFrame(recomputeOverlayBeam));
+      ro.observe(workspaceRootRef.current);
+    }
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
+      ro?.disconnect();
     };
-  }, [isActive, recomputeOverlayBeam, scrollTop, canvasZoom, leftSplitPct, stripWidth, showYBandOverlay, showInlineMdDrawer, inlineMdDrawerHeight, inspectData, filteredRows]);
+  }, [isActive, recomputeOverlayBeam, scrollTop, canvasZoom, leftSplitPct, stripWidth, showFilmstrip, showCropColumn, showYBandOverlay, showInlineMdDrawer, inlineMdDrawerHeight, inspectData, filteredRows]);
 
   return (
     <div
@@ -1264,61 +1291,84 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       data-testid="ocr-line-inspector-workspace"
       style={{ position: 'relative' }}
     >
-      {/* Left 1: Virtualized JIT Thumbnail Filmstrip */}
-      <aside
-        className="ocr-filmstrip-pane"
-        style={{
-          width: `${stripWidth}px`,
-          flexShrink: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          height: '100%',
-          minHeight: 0,
-          overflow: 'hidden',
-        }}
-      >
-        <div className="panel-header">
-          <span>Frames Filmstrip ({frames.length})</span>
-        </div>
-        <VirtualizedFrameStrip
-          frames={frames}
-          totalLines={totalLines}
-          selectedFrameId={activeFrame?.frame_id || null}
-          selectedFrameIds={selectedFrameIds}
-          apiBase={apiBase}
-          persistenceKey={`ocr_inspector_${projectId || 'default'}`}
-          isActive={isActive}
-          reprocessingFrameId={reprocessingFrameId}
-          deletingFrameId={deletingFrameId}
-          onSelectFrame={handleUserSelectFrameFromStrip}
-          onDoubleClickFrame={(f) => handleUserSelectFrameFromStrip(f)}
-          onToggleSelectFrame={onToggleSelectFrame}
-          onReprocessFrame={onReprocessFrame}
-          onUpdateFramePosition={onUpdateFramePosition}
-          onOpenTrace={onOpenTrace}
-          onDeleteFrame={onDeleteFrame}
-        />
-      </aside>
+      {/* Left 1: Virtualized JIT Thumbnail Filmstrip (collapsible in simultaneous mode since Explorer already lists frames) */}
+      {showFilmstrip && (
+        <>
+          <aside
+            className="ocr-filmstrip-pane"
+            style={{
+              width: `${stripWidth}px`,
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              height: '100%',
+              minHeight: 0,
+              overflow: 'hidden',
+            }}
+          >
+            <div className="panel-header">
+              <span>Frames ({frames.length})</span>
+              <button
+                type="button"
+                className="ui-icon-btn"
+                onClick={() => setShowFilmstrip(false)}
+                title="Hide internal filmstrip (frames remain accessible in Left Explorer)"
+                style={{ padding: '1px 5px', fontSize: '10px' }}
+              >
+                <X size={10} />
+              </button>
+            </div>
+            <VirtualizedFrameStrip
+              frames={frames}
+              totalLines={totalLines}
+              selectedFrameId={activeFrame?.frame_id || null}
+              selectedFrameIds={selectedFrameIds}
+              apiBase={apiBase}
+              persistenceKey={`ocr_inspector_${projectId || 'default'}`}
+              isActive={isActive}
+              reprocessingFrameId={reprocessingFrameId}
+              deletingFrameId={deletingFrameId}
+              onSelectFrame={handleUserSelectFrameFromStrip}
+              onDoubleClickFrame={(f) => handleUserSelectFrameFromStrip(f)}
+              onToggleSelectFrame={onToggleSelectFrame}
+              onReprocessFrame={onReprocessFrame}
+              onUpdateFramePosition={onUpdateFramePosition}
+              onOpenTrace={onOpenTrace}
+              onDeleteFrame={onDeleteFrame}
+            />
+          </aside>
 
-      {/* Splitter 1 */}
-      <div
-        className={`panel-resizer ${isDraggingStrip ? 'dragging' : ''} ${armedSplitter === 'strip' ? 'hover-armed' : ''}`}
-        onMouseEnter={() => handleSplitterEnter('strip')}
-        onMouseLeave={handleSplitterLeave}
-        onMouseDown={handleStripResizeDown}
-        role="separator"
-      >
-        <div className="panel-resizer-line" />
-        <div className="panel-resizer-pill" onMouseDown={handleStripResizeDown} />
-      </div>
+          {/* Splitter 1 */}
+          <div
+            className={`panel-resizer ${isDraggingStrip ? 'dragging' : ''} ${armedSplitter === 'strip' ? 'hover-armed' : ''}`}
+            onMouseEnter={() => handleSplitterEnter('strip')}
+            onMouseLeave={handleSplitterLeave}
+            onMouseDown={handleStripResizeDown}
+            role="separator"
+          >
+            <div className="panel-resizer-line" />
+            <div className="panel-resizer-pill" onMouseDown={handleStripResizeDown} />
+          </div>
+        </>
+      )}
 
       {/* Left 2: Interactive Source Frame Canvas with Horizontal Y-Band Overlays */}
       <section
         className="ocr-canvas-pane"
-        style={{ flex: `${leftSplitPct} 1 0`, minWidth: '280px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+        style={{ flex: `${leftSplitPct} 1 0`, minWidth: compactMode ? '160px' : '280px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
-        <div className="panel-header" style={{ flexWrap: 'wrap', gap: '6px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+        <div className="panel-header" style={{ flexWrap: 'wrap', gap: '5px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0 }}>
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={() => setShowFilmstrip((v) => !v)}
+              data-testid="ocr-toggle-filmstrip-btn"
+              style={showFilmstrip ? { color: 'var(--color-cyan)', borderColor: 'rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.1)' } : undefined}
+              title={showFilmstrip ? 'Hide internal filmstrip' : `Show internal filmstrip (${frames.length} frames)`}
+            >
+              <span>Strip ({frames.length})</span>
+            </button>
             <span style={{ color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
               {activeFrame ? `Pg ${activeFrame.page_index} · Ln ${activeFrame.top_line}–${activeFrame.bottom_line}` : 'Source Canvas'}
             </span>
@@ -1553,10 +1603,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         <div className="panel-resizer-pill" onMouseDown={handleMainSplitDown} />
       </div>
 
-      {/* Right Pane: Virtualized Line-by-Line Table (Gutter # | Image Crop Preview | Extracted Text | Reference Diff / Status) */}
+      {/* Right Pane: Virtualized Line-by-Line Table (Gutter # | Optional Image Crop Preview | Extracted Text | Reference Diff / Status) */}
       <section
         className="ocr-lines-table-pane"
-        style={{ flex: `${100 - leftSplitPct} 1 0`, minWidth: '380px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+        style={{ flex: `${100 - leftSplitPct} 1 0`, minWidth: compactMode ? '240px' : '380px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
         <div className="panel-header">
           <div className="ocr-header-title-group">
@@ -1583,6 +1633,20 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
 
           {/* Reference Markdown Ingestion & Inline Reproduced MD Toggle */}
           <div className="ocr-header-controls-row">
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={() => setShowCropColumn((v) => !v)}
+              data-testid="toggle-ocr-crop-col-btn"
+              style={
+                showCropColumn
+                  ? { color: 'var(--color-cyan)', borderColor: 'rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.1)' }
+                  : undefined
+              }
+              title={showCropColumn ? 'Hide inline row crop column for wider extracted code text' : 'Show per-line image crop column'}
+            >
+              <span>Crops</span>
+            </button>
             <button
               type="button"
               className="ui-icon-btn"
@@ -1772,16 +1836,16 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             <table className="clean-lines-table">
               <thead>
                 <tr>
-                  <th className="th-line-num" style={{ width: '58px' }}>Line</th>
-                  <th style={{ width: '138px' }}>Crop</th>
+                  <th className="th-line-num" style={{ width: compactMode ? '44px' : '58px' }}>Line</th>
+                  {showCropColumn && <th style={{ width: '138px' }}>Crop</th>}
                   <th className="th-line-text">Extracted Text</th>
-                  <th style={{ width: '158px', textAlign: 'right' }}>Status / Actions</th>
+                  <th style={{ width: compactMode ? '96px' : '158px', textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {topSpacerH > 0 && (
                   <tr aria-hidden="true">
-                    <td colSpan={4} style={{ height: `${topSpacerH}px`, padding: 0, border: 'none' }} />
+                    <td colSpan={showCropColumn ? 4 : 3} style={{ height: `${topSpacerH}px`, padding: 0, border: 'none' }} />
                   </tr>
                 )}
                 {visibleItems.map((line, idx) => {
@@ -1819,7 +1883,8 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                         {line.is_wrapped && <span className="wrap-tag"> ↵</span>}
                       </td>
 
-                      {/* Image Crop Preview */}
+                      {/* Image Crop Preview (optional in compact simultaneous mode) */}
+                      {showCropColumn && (
                       <td style={{ padding: '3px 8px', verticalAlign: 'middle' }}>
                         {cachedSliceUrl ? (
                           <img
@@ -1854,6 +1919,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                           <span style={{ fontSize: '10px', color: '#484f58' }}>—</span>
                         )}
                       </td>
+                      )}
 
                       {/* Extracted Text / Inline Edit */}
                       <td
@@ -2001,7 +2067,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                 })}
                 {bottomSpacerH > 0 && (
                   <tr aria-hidden="true">
-                    <td colSpan={4} style={{ height: `${bottomSpacerH}px`, padding: 0, border: 'none' }} />
+                    <td colSpan={showCropColumn ? 4 : 3} style={{ height: `${bottomSpacerH}px`, padding: 0, border: 'none' }} />
                   </tr>
                 )}
               </tbody>

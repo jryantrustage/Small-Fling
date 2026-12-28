@@ -320,6 +320,9 @@ def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> 
             k = "lines"
         v = m.group(2).strip().strip('"').strip("'")
         attrs[k] = v
+    # Preserve explicit empty `type=""` attribute for extensionless files (`Dockerfile`, `Makefile`, `LICENSE`, etc.)
+    if "type" not in attrs and re.search(r'\btype\s*[=:]\s*(?:""|\'\')', line_text or "", re.IGNORECASE):
+        attrs["type"] = ""
 
     raw_path = attrs.get("path") or fallback_path or ""
     if raw_path and ("\\" in raw_path or ":" in raw_path):
@@ -355,9 +358,10 @@ def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> 
     expected_chars = _to_int(raw_chars_str)
     expected_start_line = _to_int(raw_start_line_str)
     expected_end_line = _to_int(raw_end_line_str)
+    has_type_attr = bool(ext) or ("type" in attrs)
     has_all_attributes = bool(
         raw_path
-        and ext
+        and has_type_attr
         and raw_size_str is not None
         and raw_lines_str is not None
         and raw_chars_str is not None
@@ -1360,9 +1364,23 @@ def _resolve_authoritative_part_and_bundle_drivers(
             and (diag_pid_str == eff_pid_str or (proj_bid_str and proj_bid_str in (part_drv_bid_str, trace_bid_str)))
         )
     )
+    hdr_bname_l = str(hdr.get("bundle_name") or "").strip().lower()
+    tr_bname_l = str(trace_bundle_drv.get("bundle_name") or trace_bundle_drv.get("name") or "").strip().lower()
+    trace_bname_matches = bool(
+        hdr_bname_l
+        and tr_bname_l
+        and (
+            hdr_bname_l == tr_bname_l
+            or (
+                hasattr(state, "_identifiers_match_same_bundle")
+                and state._identifiers_match_same_bundle(hdr_bname_l, tr_bname_l)
+            )
+        )
+    )
     trace_bundle_matches = bool(
         (not eff_pid_str)
         or (proj_bid_str and trace_bid_str and proj_bid_str == trace_bid_str)
+        or (not trace_bid_str and trace_bname_matches)
         or (not proj_bid_str and not trace_bid_str and trace_proj_matches)
     )
     mp_bundle_matches = bool(
@@ -1925,16 +1943,17 @@ def _collect_frames_for_line_range(
     seen = set()
     frame_ids: List[str] = []
 
-    for ln in range(max(1, start_ln), max(start_ln, end_ln) + 1):
-        entry = state.document_lines.get(ln)
-        fid = ""
-        if isinstance(entry, dict):
-            fid = str(entry.get("frame_id") or "")
-        elif hasattr(entry, "meta"):
-            fid = str(entry.meta.get("frame_id") or "")
-        if fid and fid != "manual" and fid not in seen:
-            seen.add(fid)
-            frame_ids.append(fid)
+    if preloaded_frame_ranges is None:
+        for ln in range(max(1, start_ln), max(start_ln, end_ln) + 1):
+            entry = state.document_lines.get(ln)
+            fid = ""
+            if isinstance(entry, dict):
+                fid = str(entry.get("frame_id") or "")
+            elif hasattr(entry, "meta"):
+                fid = str(entry.meta.get("frame_id") or "")
+            if fid and fid != "manual" and fid not in seen:
+                seen.add(fid)
+                frame_ids.append(fid)
 
     # Also check frame top_line..bottom_line ranges using preloaded Pass-1 index when provided
     frame_ranges = (
@@ -2761,10 +2780,19 @@ def verify_codescan_file_markers_and_metrics(
             else:
                 unclosed_start_markers.append(start_marker_entry)
 
-            # Compute distinct metrics for lines, chars, size, and line boundaries
-            actual_lines = len(code_lines)
+            # Compute distinct metrics for lines, chars, size, and line boundaries.
+            # Empty 0-byte files (e.g. `.eslintignore`, `.prettierignore` with `size="0" lines="0"`)
+            # have 0 logical lines even when wrapped with a blank line inside empty ```...``` fences.
+            if (
+                expected_lines == 0
+                and expected_size == 0
+                and (not code_lines or (len(code_lines) == 1 and code_lines[0] == ""))
+            ):
+                actual_lines = 0
+            else:
+                actual_lines = len(code_lines)
             line_delta = (actual_lines - expected_lines) if expected_lines > 0 else 0
-            lines_matches = bool(actual_lines == expected_lines) if expected_lines > 0 else (actual_lines > 0 or not code_lines)
+            lines_matches = bool(actual_lines == expected_lines) if expected_lines > 0 else (actual_lines == 0 or actual_lines > 0 or not code_lines)
 
             content_str = "\n".join(code_lines)
             content_crlf = "\r\n".join(code_lines)
@@ -3239,8 +3267,18 @@ def verify_codescan_file_markers_and_metrics(
     actual_part_size_bytes = len(full_part_str.encode("utf-8"))
     actual_part_size_kb = round(actual_part_size_bytes / 1024.0, 1)
 
+    parsed_inline_hdr: Dict[str, Any] = {}
+    for _hl in md_lines[:5]:
+        _m_ph = re.match(r"^\s*#\s+(.+?)\s*\(\s*Part\s+(\d+)\s+of\s+(\d+)\s*\)\s*$", str(_hl or ""), re.IGNORECASE)
+        if _m_ph:
+            parsed_inline_hdr["bundle_name"] = _m_ph.group(1).strip()
+            parsed_inline_hdr["part_number"] = int(_m_ph.group(2))
+            parsed_inline_hdr["total_parts"] = int(_m_ph.group(3))
+            parsed_inline_hdr["is_multipart"] = int(_m_ph.group(3)) > 1
+            break
+
     part_header, bundle_progress = _resolve_authoritative_part_and_bundle_drivers(
-        {},
+        parsed_inline_hdr,
         project_id=project_id,
         actual_part_files=total_files,
         actual_part_lines=actual_part_lines,
@@ -4298,19 +4336,32 @@ class MarkdownTagParserNode(BaseDagNode):
             if k not in ("start_markers", "end_markers")
         }
 
+        # When running a multi-part stitched bundle parse in G5 (`len(explicit_part_segments) > 1`),
+        # store bundle-wide metadata under `bundle_*` keys instead of clobbering the active single-part
+        # `part_header_metadata` / `ocr_steering_guide` (which otherwise pollutes single-part telemetry
+        # with cross-part totals like `346/16 files`).
+        is_multipart_stitched_parse = len(explicit_part_segments) > 1
         if hasattr(state, "latest_telemetry"):
-            state.latest_telemetry["part_header_metadata"] = part_header_metadata
             state.latest_telemetry["codescan_hierarchy"] = hierarchical_progress
-            state.latest_telemetry["ocr_steering_guide"] = ocr_steering_guide
             state.latest_telemetry["process_accuracy"] = process_accuracy
             state.latest_telemetry["ocr_and_correction_scores"] = slim_scores
+            if is_multipart_stitched_parse:
+                state.latest_telemetry["bundle_part_header_metadata"] = part_header_metadata
+                state.latest_telemetry["bundle_ocr_steering_guide"] = ocr_steering_guide
+            else:
+                state.latest_telemetry["part_header_metadata"] = part_header_metadata
+                state.latest_telemetry["ocr_steering_guide"] = ocr_steering_guide
         if hasattr(state, "orchestration_state"):
-            state.orchestration_state["part_header_metadata"] = part_header_metadata
             state.orchestration_state["codescan_hierarchy"] = hierarchical_progress
-            state.orchestration_state["ocr_steering_guide"] = ocr_steering_guide
             state.orchestration_state["process_accuracy"] = process_accuracy
             state.orchestration_state["ocr_and_correction_scores"] = slim_scores
-        if hasattr(state, "sync_codescan_verification_to_trace"):
+            if is_multipart_stitched_parse:
+                state.orchestration_state["bundle_part_header_metadata"] = part_header_metadata
+                state.orchestration_state["bundle_ocr_steering_guide"] = ocr_steering_guide
+            else:
+                state.orchestration_state["part_header_metadata"] = part_header_metadata
+                state.orchestration_state["ocr_steering_guide"] = ocr_steering_guide
+        if hasattr(state, "sync_codescan_verification_to_trace") and not is_multipart_stitched_parse:
             try:
                 await asyncio.to_thread(state.sync_codescan_verification_to_trace, verify_res, True)
             except Exception:

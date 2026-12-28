@@ -61,6 +61,7 @@ from services import state
 from services.file_type_stitcher import classify_file_type, stitch_and_normalize_line_for_file_type
 from services.file_value_triage_service import (
     assess_file_reproduction_value,
+    normalize_file_extension,
     resolve_file_type_swarm_profile,
 )
 from services.frame_image_store import fetch_frame_highres_from_db
@@ -122,7 +123,7 @@ def _extract_file_code_body(
     exp_start = int(mf.get("start_line") or mf.get("startLine") or 0)
     exp_end = int(mf.get("end_line") or mf.get("endLine") or 0)
     exp_lines = int(mf.get("expected_lines") or mf.get("lines") or 0)
-    file_ext = str(mf.get("file_type") or Path(str(mf.get("full_path") or mf.get("name") or "")).suffix).lower()
+    file_ext = normalize_file_extension(str(mf.get("full_path") or mf.get("name") or ""), str(mf.get("file_type") or ""))
     is_embedded_md = file_ext in (".md", ".markdown", ".mdx")
 
     for i, (ln, txt) in enumerate(ordered_lines):
@@ -419,15 +420,11 @@ def _run_file_ocr_agent_sync(
                                 is_root_chunk=False,
                                 page_index=cf.get("page_index"),
                                 visual_rows=lc_vrows,
+                                defer_stitch=True,
                             )
                             new_lc_txt = str((stitched_lc or {}).get("text") or _doc_line_text(state.document_lines.get(lc_ln)))
                             if new_lc_txt:
                                 line_map[lc_ln] = new_lc_txt
-                                if project_id:
-                                    try:
-                                        db.save_document_line(project_id, lc_ln, new_lc_txt, confidence=1.0, frame_id=fid, verified=True)
-                                    except Exception:
-                                        pass
                     for item in extracted:
                         if not isinstance(item, dict):
                             continue
@@ -447,20 +444,17 @@ def _run_file_ocr_agent_sync(
                                 page_index=cf.get("page_index"),
                                 visual_rows=vrows_i,
                                 wrap_telemetry=(cf.get("wrap_telemetry") if isinstance(cf.get("wrap_telemetry"), dict) else (ocr_out or {}).get("wrap_stamp")),
+                                defer_stitch=True,
                             )
                             new_w_txt = str((stitched_w or {}).get("text") or _doc_line_text(state.document_lines.get(ln_i)))
                             if lo <= ln_i <= hi and new_w_txt:
                                 line_map[ln_i] = new_w_txt
                                 line_occluded[ln_i] = False
-                            if project_id and new_w_txt:
-                                try:
-                                    db.save_document_line(project_id, ln_i, new_w_txt, confidence=1.0, frame_id=fid, verified=True)
-                                except Exception:
-                                    pass
                             continue
                         if ln_i > 0:
                             # Prefer clean (non-offline-pill-occluded) overlap readings AND full multi-row wrapped lines
-                            # over truncated 1-row bottom-of-screen peeks!
+                            # over truncated 1-row bottom-of-screen peeks! Never let an occluded bottom-of-screen false-wrap
+                            # block a clean unoccluded reading on the next frame!
                             prev_occ = line_occluded.get(ln_i, False)
                             prev_len = len(line_map.get(ln_i, ""))
                             prev_is_wrap = bool(
@@ -468,13 +462,21 @@ def _run_file_ocr_agent_sync(
                                 and hasattr(state.document_lines[ln_i], "meta")
                                 and state.document_lines[ln_i].meta.get("is_wrapped")
                             )
+                            prev_in_span = bool((line_diagnostics.get(ln_i) or {}).get("in_frame_span", True))
+                            cf_tl = int(cf.get("top_line") or 0)
+                            cf_bl = int(cf.get("bottom_line") or 0)
+                            cur_in_span = bool(cf_tl <= ln_i <= cf_bl) if (cf_tl > 0 and cf_bl > 0) else True
+                            better_occ_anchor = bool(
+                                prev_occ and is_occ and (not prev_in_span) and cur_in_span
+                            )
                             is_richer_wrap = bool(is_wrap_i and len(txt_i) > prev_len + 12)
-                            would_truncate_wrap = bool(prev_is_wrap and (not is_wrap_i) and prev_len > len(txt_i) + 4)
+                            would_truncate_wrap = bool(prev_is_wrap and (not is_wrap_i) and prev_len > len(txt_i) + 4 and (not prev_occ or is_occ))
                             should_take = (
                                 not would_truncate_wrap
                                 and (
                                     ln_i not in line_map
                                     or (prev_occ and not is_occ)
+                                    or better_occ_anchor
                                     or is_richer_wrap
                                     or (not is_occ and not line_map[ln_i].strip() and txt_i.strip())
                                 )
@@ -490,6 +492,7 @@ def _run_file_ocr_agent_sync(
                                         visual_rows=vrows_i,
                                         confidence=float(item.get("confidence", 0.98) or 0.98),
                                         in_offline_pill_zone=is_occ,
+                                        defer_stitch=True,
                                     )
                                     eff_txt_w = str((stitched_root or {}).get("text") or txt_i)
                                 else:
@@ -500,6 +503,8 @@ def _run_file_ocr_agent_sync(
                                         gutter_number=ln_i,
                                         confidence=float(item.get("confidence", 0.98) or 0.98),
                                         frame_id=fid,
+                                        page_index=cf.get("page_index"),
+                                        visual_row_texts=vrows_i,
                                         status="verified",
                                     )
                                 line_map[ln_i] = eff_txt_w
@@ -508,6 +513,7 @@ def _run_file_ocr_agent_sync(
                                     "frame_id": fid,
                                     "y_top": int(item.get("y_top") or 0),
                                     "y_bottom": yb_i,
+                                    "in_frame_span": cur_in_span,
                                     "confidence": float(item.get("confidence", 0.98) or 0.98),
                                     "est_monospace_chars": item.get("est_monospace_chars"),
                                     "in_offline_pill_zone": is_occ,
@@ -536,6 +542,19 @@ def _run_file_ocr_agent_sync(
                     err_msg = f"{fid}: {ocr_exc}"
                     ocr_errors.append(err_msg)
                     logger.warning("[file_verification_swarm] Fast OCR error on %s: %s", fid, ocr_exc)
+        # Finalize all deferred multi-page wrapped lines in O(K) single pass & persist cleanly
+        finalized_wraps = state.finalize_wrapped_lines(
+            [ln_w for ln_w in state.document_lines.keys() if lo <= int(ln_w) <= hi]
+        )
+        for _fln, _ftxt in finalized_wraps.items():
+            if _ftxt and lo <= int(_fln) <= hi:
+                line_map[int(_fln)] = _ftxt
+                if project_id:
+                    try:
+                        _fid_w = str((line_diagnostics.get(int(_fln)) or {}).get("frame_id") or "")
+                        db.save_document_line(project_id, int(_fln), _ftxt, confidence=1.0, frame_id=_fid_w, verified=True)
+                    except Exception:
+                        pass
     else:
         for cf in covering_frames:
             fid = str(cf.get("frame_id") or "")
@@ -606,7 +625,7 @@ def _run_filetype_specialist_agent_sync(
     )
 
     full_path = str(map_file.get("full_path") or map_file.get("normalized_path") or map_file.get("name") or "")
-    ext = str(map_file.get("file_type") or Path(full_path).suffix.lower() or "").lower()
+    ext = normalize_file_extension(full_path, str(map_file.get("file_type") or ""))
     profile = resolve_file_type_swarm_profile(full_path, ext)
     profile_id = profile["profile_id"]
     tuning_cfg = get_ocr_tuning_for_file(full_path, ext)

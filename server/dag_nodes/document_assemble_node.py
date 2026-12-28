@@ -45,7 +45,33 @@ class DocumentAssembleNode(BaseDagNode):
         )
         latest_bottom = blackboard.bottom_line or state.latest_telemetry.get("current_bottom_line", 0)
 
-        max_k = max(state.document_lines.keys()) if state.document_lines else 0
+        # Guard against phantom multi-part global line keys bloating `doc_lines` when `_map.md`
+        # defines an authoritative single-part ceiling!
+        doc_max_bound = 0
+        if blackboard.project_id:
+            try:
+                import db as _db_da
+                _p_rec = _db_da.get_project(blackboard.project_id) or {}
+                _idx_l = _p_rec.get("codescan_index") if isinstance(_p_rec.get("codescan_index"), list) else []
+                _idx_end = max(
+                    (int(e.get("end_line") or e.get("endLine") or 0) for e in _idx_l if isinstance(e, dict)),
+                    default=0,
+                )
+                _ph = _p_rec.get("part_header") if isinstance(_p_rec.get("part_header"), dict) else {}
+                _exp_md = int(_ph.get("expected_markdown_lines") or 0)
+                if _idx_end > 0:
+                    doc_max_bound = max(_idx_end + 15, _exp_md + 5 if (_idx_end <= _exp_md <= _idx_end + 15) else 0)
+                    if total_lines_target > _idx_end + 15:
+                        total_lines_target = _exp_md if (_idx_end <= _exp_md <= _idx_end + 15) else (_idx_end + 1)
+                        blackboard.total_lines = total_lines_target
+            except Exception:
+                pass
+
+        valid_doc_keys = [
+            int(k) for k in state.document_lines.keys()
+            if doc_max_bound <= 0 or int(k) <= doc_max_bound
+        ] if state.document_lines else []
+        max_k = max(valid_doc_keys) if valid_doc_keys else 0
         doc_lines = []
         for ln in range(1, max_k + 1):
             val = state.document_lines.get(ln, "")
@@ -173,12 +199,18 @@ class DocumentAssembleNode(BaseDagNode):
 
             # Reconcile target_total_lines with exact headerless markdown EOF (`expected_markdown_lines`
             # from `_map.md`), falling back to `declared_lines` only when `expected_markdown_lines <= 0`.
+            # Also clamp inflated stale/phantom targets (`total_lines_target > exp_md_hdr + 15`)!
+            exp_md_hdr = int(part_header_metadata.get("expected_markdown_lines") or 0)
             decl_part_lines = int(
-                part_header_metadata.get("expected_markdown_lines")
+                exp_md_hdr
                 or part_header_metadata.get("declared_lines")
                 or 0
             )
-            if decl_part_lines > 0 and (total_lines_target <= 0 or abs(total_lines_target - decl_part_lines) <= 15):
+            if decl_part_lines > 0 and (
+                total_lines_target <= 0
+                or abs(total_lines_target - decl_part_lines) <= 15
+                or (exp_md_hdr > 0 and total_lines_target > exp_md_hdr + 15)
+            ):
                 if total_lines_target != decl_part_lines:
                     total_lines_target = decl_part_lines
                     blackboard.total_lines = decl_part_lines

@@ -6,6 +6,7 @@ import {
   FileText, Layers, Camera, FileJson
 } from 'lucide-react';
 import { SESSION_CHANGED_EVENT } from './utils/sessionClient';
+import { SERVER_RESYNCED_EVENT } from './hooks/useBackendPolling';
 import type { ProjectData, CodescanIndexEntry } from './types';
 import { normalizeChipStatus, resolveEntryChipStatus, formatBytesUltraCompact } from './components/sidebar/PartCodescanFilesList';
 import type {
@@ -279,11 +280,16 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       setPopoverNodeId(null);
       fetchDagStatus();
     };
+    const onServerResynced = () => {
+      fetchDagStatus(true);
+    };
     window.addEventListener('rehydrate:dag-state-reset', onDagStateReset);
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
+    window.addEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
     return () => {
       window.removeEventListener('rehydrate:dag-state-reset', onDagStateReset);
       window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
+      window.removeEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
     };
   }, [fetchDagStatus]);
 

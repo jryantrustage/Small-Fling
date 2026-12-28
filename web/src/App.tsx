@@ -1,5 +1,21 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { CheckCircle2, Code2, ScanLine, Sparkles, X } from 'lucide-react';
+import {
+  Camera,
+  CheckCircle2,
+  Code2,
+  Cpu,
+  FileBarChart2,
+  FileCheck2,
+  GitBranch,
+  Keyboard,
+  Layers,
+  Monitor,
+  ScanLine,
+  Smartphone,
+  Sparkles,
+  Terminal,
+  X,
+} from 'lucide-react';
 import { TelemetryToaster, type TelemetryData, type TelemetryEvent } from './TelemetryToaster';
 import { FlowDag } from './FlowDag';
 import { useConfirm, Modal } from './ConfirmModal';
@@ -18,23 +34,12 @@ import type {
   TokenStats,
 } from './types';
 import { ProjectsSidebarPanel, type SelectedBundleMapTarget } from './components/sidebar/ProjectsSidebarPanel';
-import { ProjectHierarchyProgressPanel } from './components/sidebar/ProjectHierarchyProgressPanel';
 import { BundleMapInspectorWorkspace } from './components/map/BundleMapInspectorWorkspace';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
 import { FrameTracePanel } from './components/FrameTracePanel';
-import {
-  ContextualSideSheet,
-  type LeftDrawerKind,
-  type RightDrawerKind,
-  type SideSheetKind,
-} from './components/common/ContextualSideSheet';
 import { FileAuditSideSheetContent } from './components/common/FileAuditSideSheetContent';
-import {
-  LowerLevelViewsDrawerContent,
-  RIGHT_SIDEBAR_WIDTH_PX,
-  RightWorkspaceSidebar,
-} from './components/workspace/RightWorkspaceSidebar';
+import { SimultaneousWorkbench, type WorkbenchTileSpec } from './components/workspace/SimultaneousWorkbench';
 import { GotoLineModal } from './components/GotoLineModal';
 import { LiveMetaInfoPopover } from './components/LiveMetaInfoPopover';
 import { useAgoTimer } from './hooks/useAgoTimer';
@@ -74,7 +79,6 @@ import { HeadlessConsoleView } from './components/workspace/HeadlessConsoleView'
 import { StartupLivePreviewWorkspace } from './components/workspace/StartupLivePreviewWorkspace';
 import {
   BackendStatusBanners,
-  ProjectsCollapsedRail,
   StudioNavbar,
   type WorkspaceMode,
 } from './components/workspace/StudioNavbar';
@@ -140,19 +144,12 @@ function AppContent() {
     try { return (localStorage.getItem('mc_live_mode') as 'desktop' | 'phone') || 'desktop'; } catch { return 'desktop'; }
   });
 
-  // Workspace mode (kept synced for keep-alive & legacy callbacks), drawer navigation history (for persistent Breadcrumb Back button)
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('capture_dag');
-  const [navHistory, setNavHistory] = useState<Array<{
-    leftDrawer: LeftDrawerKind | null;
-    rightDrawer: RightDrawerKind | null;
-    bundleMap: SelectedBundleMapTarget | null;
-  }>>([]);
-  const [visitedWorkspaces, setVisitedWorkspaces] = useState({ ocr_inspector: false, analyzer_sandbox: false });
+  // Workspace mode kept for legacy lifecycle callbacks (all core panes remain live simultaneously)
+  const [workspaceMode] = useState<WorkspaceMode>('capture_dag');
   const [pendingInspectorTarget, setPendingInspectorTarget] = useState<CrossSurfaceInspectorTarget | null>(null);
   const [pendingAnalyzerTarget, setPendingAnalyzerTarget] = useState<CrossSurfaceAnalyzerTarget | null>(null);
   const [syncedLineSelection, setSyncedLineSelection] = useState<CrossSurfaceLineSync | null>(null);
   const [liveAnalyzerScores, setLiveAnalyzerScores] = useState<OcrAndCorrectionScores | null>(null);
-  const [showProjectDropdown, setShowProjectDropdown] = useState(false);
   const [inspectedFileAudit, setInspectedFileAudit] = useState<{ entry: CodescanIndexEntry; projectId?: string; partNumber?: number } | null>(null);
   const [reproductionReadyBanner, setReproductionReadyBanner] = useState<{
     projectId: string;
@@ -200,6 +197,7 @@ function AppContent() {
   // Shared refs
   const isDocVisibleRef = useRef(true);
   const activeProjectRef = useRef(activeProject);
+  const selectedFrameIdRef = useRef(selectedFrameId);
   const liveMapMetaRef = useRef(liveMapMeta);
   const liveMapFramesCountRef = useRef(0);
   const deviceInfoRef = useRef(deviceInfo);
@@ -213,6 +211,7 @@ function AppContent() {
   const fetchDataRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => { activeProjectRef.current = activeProject; }, [activeProject]);
+  useEffect(() => { selectedFrameIdRef.current = selectedFrameId; }, [selectedFrameId]);
   useEffect(() => { liveMapMetaRef.current = liveMapMeta; }, [liveMapMeta]);
   useEffect(() => { liveMapFramesCountRef.current = liveMapFrames.length; }, [liveMapFrames.length]);
   useEffect(() => { deviceInfoRef.current = deviceInfo; }, [deviceInfo]);
@@ -311,7 +310,7 @@ function AppContent() {
   });
 
   const polling = useBackendPolling({
-    isDocVisibleRef, activeProjectRef, deletedProjectIdsRef,
+    isDocVisibleRef, activeProjectRef, selectedFrameIdRef, deletedProjectIdsRef,
     isPinDirtyRef: deviceActions.isPinDirtyRef, wsReconnectNowRef,
     isCaptureLoopRunning, projectInitProgress,
     mergePreservingCodescanChecks: lifecycle.mergePreservingCodescanChecks,
@@ -327,6 +326,9 @@ function AppContent() {
     setPixel8Ip, setPixel10Ip, setDeviceModel, setAlignmentData,
     setDesktopModeEnabled, setDesktopKeyboardProhibited, setDesktopVerification,
     setProjectInitProgress, setIsAutoCreatingProject: lifecycle.setIsAutoCreatingProject,
+    fetchLazyLines: frameActions.fetchLazyLines,
+    setMultipartState,
+    handleDagStatusChange: lifecycle.handleDagStatusChange,
   });
 
   const API_BASE = polling.activeApiBase;
@@ -378,11 +380,8 @@ function AppContent() {
       });
       if (autoNewPipelineTriggeredRef.current) {
         autoNewPipelineTriggeredRef.current = false;
-        lifecycle.setSelectedBundleMap(null);
-        setShowProjectDropdown(false);
-        layout.closeAllDrawers();
         setPendingAnalyzerTarget({ viewMode: 'bridge', projectId: readyPid || undefined });
-        setWorkspaceMode('analyzer_sandbox');
+        layout.openPane('analyzer_sandbox');
       }
     },
     setBundleMapSummaries,
@@ -490,18 +489,13 @@ function AppContent() {
     return () => { cancelled = true; };
   }, [activeBundleId, activeProject?.bundle_name, activeBundleMapSummary?.bundle_name, activeBundleMapSummary?.map_file_name, activeMapFramesExpected, activeMapIsCapturing, frames.length, lifecycle.isDagP0Active, lifecycle.isAutoCreatingProject, multipartState.bundle_id, multipartState.map_file_name]);
 
-  // Initial status fetches, shortcuts, keep-alive & lazy-lines auto-follow
+  // Initial status fetches & keyboard shortcuts
   useEffect(() => {
     apiJson<any>('/api/dag/config/headless-mode').then((d) => { if (d && typeof d.headless_mode === 'boolean') setHeadlessMode(d.headless_mode); });
     apiJson<any>('/api/dag/headless/telemetry').then((d) => { if (d?.telemetry) setHeadlessTelemetry(d.telemetry); });
     apiJson<any>('/api/dag/multipart/status').then((d) => { if (d?.multipart_state) setMultipartState(d.multipart_state); });
     apiJson<any>('/api/dag/status').then((d) => { if (d && typeof d.capture_loop_running === 'boolean') setIsCaptureLoopRunning(d.capture_loop_running); });
   }, []);
-
-  useEffect(() => {
-    if (workspaceMode === 'ocr_inspector') setVisitedWorkspaces((p) => (p.ocr_inspector ? p : { ...p, ocr_inspector: true }));
-    else if (workspaceMode === 'analyzer_sandbox') setVisitedWorkspaces((p) => (p.analyzer_sandbox ? p : { ...p, analyzer_sandbox: true }));
-  }, [workspaceMode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') { e.preventDefault(); setShowGotoModal(true); } };
@@ -628,14 +622,13 @@ function AppContent() {
     }).catch(() => {});
   };
 
-  const { closeRightFlyout, setStudioInitialTab } = layout;
+  const { setStudioInitialTab } = layout;
 
   const openSettingsAdbStudio = useCallback((tab: 'kiosk' | 'device' | 'processes' | 'telemetry' = 'device') => {
     setStudioInitialTab(tab);
     setSettingsTab('adb_studio');
     setShowConfigModal(true);
-    closeRightFlyout();
-  }, [closeRightFlyout, setStudioInitialTab]);
+  }, [setStudioInitialTab]);
 
   const handleOpenInlineOcrInspector = useCallback((imageId?: string) => {
     if (imageId) {
@@ -673,155 +666,46 @@ function AppContent() {
     if (payload.source !== 'ocr_inspector' && payload.frameId) setSelectedFrameId(payload.frameId);
   }, []);
 
-  const pushCurrentLocationToHistory = useCallback(() => {
-    const curr = {
-      leftDrawer: layout.leftDrawerKind,
-      rightDrawer: layout.rightFlyoutKind,
-      bundleMap: lifecycle.selectedBundleMap,
-    };
-    setNavHistory((prev) => {
-      const top = prev[prev.length - 1];
-      if (
-        top &&
-        top.leftDrawer === curr.leftDrawer &&
-        top.rightDrawer === curr.rightDrawer &&
-        (top.bundleMap?.bundleId || null) === (curr.bundleMap?.bundleId || null)
-      ) {
-        return prev;
-      }
-      return [...prev.slice(-11), curr];
-    });
-  }, [layout.leftDrawerKind, layout.rightFlyoutKind, lifecycle.selectedBundleMap]);
-
-  const focusDagCanvas = useCallback(() => {
-    if (layout.leftDrawerKind || layout.rightFlyoutKind || lifecycle.selectedBundleMap) {
-      pushCurrentLocationToHistory();
-    }
-    lifecycle.setSelectedBundleMap(null);
-    layout.closeAllDrawers();
-    setShowProjectDropdown(false);
-    setWorkspaceMode('capture_dag');
-  }, [layout, lifecycle, pushCurrentLocationToHistory]);
-
-  const openRightDrawerWithHistory = useCallback((kind: RightDrawerKind, opts?: { maximized?: boolean }) => {
-    if (layout.rightFlyoutKind !== kind || layout.leftDrawerKind) {
-      pushCurrentLocationToHistory();
-    }
-    if (kind === 'ocr_inspector') {
-      setVisitedWorkspaces((v) => (v.ocr_inspector ? v : { ...v, ocr_inspector: true }));
-      setWorkspaceMode('ocr_inspector');
-    } else if (kind === 'analyzer_sandbox') {
-      setVisitedWorkspaces((v) => (v.analyzer_sandbox ? v : { ...v, analyzer_sandbox: true }));
-      setWorkspaceMode('analyzer_sandbox');
-    }
-    lifecycle.setSelectedBundleMap(null);
-    setShowProjectDropdown(false);
-    layout.openRightFlyout(kind, opts);
-  }, [layout, lifecycle, pushCurrentLocationToHistory]);
-
-  const toggleRightDrawerWithHistory = useCallback((kind: RightDrawerKind) => {
-    if (layout.rightFlyoutKind === kind) {
-      focusDagCanvas();
-      return;
-    }
-    openRightDrawerWithHistory(kind);
-  }, [focusDagCanvas, layout.rightFlyoutKind, openRightDrawerWithHistory]);
-
-  const navigateToWorkspace = useCallback((nextMode: WorkspaceMode) => {
-    if (nextMode === 'capture_dag') {
-      focusDagCanvas();
-    } else if (nextMode === 'ocr_inspector') {
-      openRightDrawerWithHistory('ocr_inspector');
-    } else if (nextMode === 'analyzer_sandbox') {
-      openRightDrawerWithHistory('analyzer_sandbox');
-    }
-  }, [focusDagCanvas, openRightDrawerWithHistory]);
-
-  const openBundleMapWithHistory = useCallback((sel: SelectedBundleMapTarget) => {
-    if (layout.leftDrawerKind !== 'bundle_map' || lifecycle.selectedBundleMap?.bundleId !== sel.bundleId) {
-      pushCurrentLocationToHistory();
-    }
-    lifecycle.setSelectedBundleMap(sel);
-    setShowProjectDropdown(false);
-    layout.openLeftDrawer('bundle_map');
-  }, [layout, lifecycle, pushCurrentLocationToHistory]);
-
-  const toggleLeftDrawerWithHistory = useCallback((kind: LeftDrawerKind) => {
-    if (layout.leftDrawerKind === kind) {
-      focusDagCanvas();
-      return;
-    }
-    pushCurrentLocationToHistory();
-    if (kind === 'bundle_map' && !lifecycle.selectedBundleMap && activeBundleId && activeProject) {
-      lifecycle.setSelectedBundleMap({
-        bundleId: activeBundleId,
-        bundleName: activeProject.bundle_name || activeProject.name || activeBundleId,
-        mapFileName:
-          (liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta.mapFileName : '') ||
-          activeBundleMapSummary?.map_file_name ||
-          `${activeProject.bundle_name || activeProject.name}_map.md`,
-      });
-    }
-    setShowProjectDropdown(false);
-    layout.openLeftDrawer(kind);
-  }, [activeBundleId, activeBundleMapSummary?.map_file_name, activeProject, focusDagCanvas, layout, lifecycle, liveMapMeta, pushCurrentLocationToHistory]);
-
-  const handleNavigateBack = useCallback(() => {
-    setNavHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const target = prev[prev.length - 1];
-      lifecycle.setSelectedBundleMap(target.bundleMap);
-      setShowProjectDropdown(false);
-      if (target.leftDrawer) {
-        layout.openLeftDrawer(target.leftDrawer);
-        setWorkspaceMode('capture_dag');
-      } else if (target.rightDrawer) {
-        layout.openRightFlyout(target.rightDrawer);
-        if (target.rightDrawer === 'ocr_inspector') setWorkspaceMode('ocr_inspector');
-        else if (target.rightDrawer === 'analyzer_sandbox') setWorkspaceMode('analyzer_sandbox');
-        else setWorkspaceMode('capture_dag');
-      } else {
-        layout.closeAllDrawers();
-        setWorkspaceMode('capture_dag');
-      }
-      return prev.slice(0, -1);
-    });
-  }, [layout, lifecycle]);
-
-  const previousViewLabel = useMemo(() => {
-    if (navHistory.length === 0) return null;
-    const prev = navHistory[navHistory.length - 1];
-    if (prev.leftDrawer === 'bundle_map') return 'Bundle Map';
-    if (prev.leftDrawer === 'file_audit') return 'File Audit';
-    if (prev.leftDrawer === 'hierarchy_progress') return 'Progress';
-    if (prev.rightDrawer === 'ocr_inspector') return 'OCR';
-    if (prev.rightDrawer === 'analyzer_sandbox') return 'Sandbox';
-    if (prev.rightDrawer === 'live_viewport') return 'Live Cam';
-    if (prev.rightDrawer === 'verified_lines') return 'Lines';
-    if (prev.rightDrawer === 'lower_views') return 'More';
-    if (prev.rightDrawer === 'frame_trace') return 'Trace';
-    return 'DAG Flow';
-  }, [navHistory]);
-
   const handleJumpToAnalyzerStable = useCallback((target: CrossSurfaceAnalyzerTarget) => {
     setPendingAnalyzerTarget(target);
-    openRightDrawerWithHistory('analyzer_sandbox');
-  }, [openRightDrawerWithHistory]);
+    layout.openPane('analyzer_sandbox');
+  }, [layout]);
 
   const handleInspectSourceGutterStable = useCallback((frameId: string, lineNumber: number, sourceLabel?: string) => {
     if (frameId) setSelectedFrameId(frameId);
     setPendingInspectorTarget({ frameId, lineNumber, sourceLabel });
     lineSyncSeqRef.current += 1;
     setSyncedLineSelection({ seq: lineSyncSeqRef.current, source: 'analyzer_reproduced_md', frameId: frameId || undefined, gutterLine: lineNumber });
-    openRightDrawerWithHistory('ocr_inspector');
-  }, [openRightDrawerWithHistory]);
+    layout.openPane('ocr_inspector');
+  }, [layout]);
 
-  const handleOpenSidebarFileInAnalyzer = (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
-    lifecycle.setSelectedBundleMap(null);
+  const handleOpenBundleMapTile = useCallback((sel: SelectedBundleMapTarget) => {
+    lifecycle.setSelectedBundleMap(sel);
+    layout.openPane('bundle_map');
+  }, [layout, lifecycle]);
+
+  const handleSelectSidebarFileSimultaneous = useCallback((entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
     const targetProjectId = partProjectId || activeProjectRef.current?.id;
     if (partProjectId && partProjectId !== activeProjectRef.current?.id) void lifecycle.handleSwitchProject(partProjectId);
-    if (entry.start_line > 0) setSelectedLineNumbers(new Set([entry.start_line]));
-    handleJumpToAnalyzerStable({
+    if (targetProjectId) void lifecycle.handleLoadPartFileValidationDetails(targetProjectId, entry);
+    setInspectedFileAudit({ entry, projectId: targetProjectId, partNumber });
+    if (entry.start_line > 0) {
+      setSelectedLineNumbers(new Set([entry.start_line]));
+      handleCrossSurfaceLineSyncStable({
+        source: 'ocr_inspector',
+        frameId: entry.source_frame_ids?.[0],
+        gutterLine: entry.start_line,
+      });
+    }
+    if (entry.source_frame_ids?.[0] || entry.start_line > 0) {
+      if (entry.source_frame_ids?.[0]) setSelectedFrameId(entry.source_frame_ids[0]);
+      setPendingInspectorTarget({
+        frameId: entry.source_frame_ids?.[0] || '',
+        lineNumber: entry.start_line > 0 ? entry.start_line : 1,
+        sourceLabel: entry.normalized_path || entry.path || entry.short_name,
+      });
+    }
+    setPendingAnalyzerTarget({
       filePath: entry.normalized_path || entry.path || entry.short_name,
       fileLine: 1,
       bundleLine: entry.start_line > 0 ? entry.start_line : undefined,
@@ -829,7 +713,12 @@ function AppContent() {
       projectId: targetProjectId,
       partNumber,
     });
-  };
+    layout.openPane('analyzer_sandbox');
+  }, [handleCrossSurfaceLineSyncStable, layout, lifecycle]);
+
+  const handleOpenSidebarFileInAnalyzer = useCallback((entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
+    handleSelectSidebarFileSimultaneous(entry, partProjectId, partNumber);
+  }, [handleSelectSidebarFileSimultaneous]);
 
   const handleOpenPromptModal = useCallback(async (nodeId: string) => {
     setPromptModalNodeId(nodeId);
@@ -886,206 +775,23 @@ function AppContent() {
     void lifecycle.handleAutoCreateProjectAndRunFullDag(opts);
   }, [lifecycle]);
 
-  const handleOpenTraceInSideSheet = useCallback((fid: string, e?: React.MouseEvent) => {
+  const handleOpenTraceTile = useCallback((fid: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
     setSelectedFrameId(fid);
     setTraceFrameId(fid);
-    openRightDrawerWithHistory('frame_trace');
-  }, [openRightDrawerWithHistory]);
+    layout.openPane('frame_trace');
+  }, [layout]);
 
-  const handleOpenFileAuditSideSheet = useCallback((entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
+  const handleOpenFileAuditTile = useCallback((entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
     const pid = partProjectId || activeProjectRef.current?.id;
     if (pid) void lifecycle.handleLoadPartFileValidationDetails(pid, entry);
     setInspectedFileAudit({ entry, projectId: pid, partNumber });
-    if (layout.leftDrawerKind !== 'file_audit') {
-      pushCurrentLocationToHistory();
-    }
-    layout.openLeftDrawer('file_audit');
+    layout.openPane('file_audit');
     if (entry.start_line > 0) {
       setSelectedLineNumbers(new Set([entry.start_line]));
       handleCrossSurfaceLineSyncStable({ source: 'ocr_inspector', gutterLine: entry.start_line });
     }
-  }, [handleCrossSurfaceLineSyncStable, layout, lifecycle, pushCurrentLocationToHistory]);
-
-  const handleToggleProjectsPane = useCallback(() => {
-    if (activeProject && !(headlessMode && !forceWebUiInHeadless)) {
-      layout.handleToggleFrames();
-    } else {
-      setShowProjectDropdown((p) => !p);
-    }
-  }, [activeProject, forceWebUiInHeadless, headlessMode, layout]);
-
-  const isCapturePane1Visible = Boolean(
-    activeProject &&
-      !(headlessMode && !forceWebUiInHeadless) &&
-      !layout.framesMinimized &&
-      !layout.inspectorMaximized &&
-      !layout.linesMaximized
-  );
-
-  const isProjectsPaneActive = Boolean(isCapturePane1Visible || showProjectDropdown);
-
-  // Anchor offset for Left Pull-Out Drawer so it slides flush out from underneath the Left Sidebar edge
-  const leftFlyoutAnchorPx = useMemo(() => {
-    if (isCapturePane1Visible) return layout.framesPanelWidth;
-    if (activeProject && !(headlessMode && !forceWebUiInHeadless) && layout.framesMinimized) return 44;
-    if (!activeProject) return showProjectDropdown ? 300 : 46;
-    return showProjectDropdown ? 300 : 0;
-  }, [activeProject, forceWebUiInHeadless, headlessMode, isCapturePane1Visible, layout.framesMinimized, layout.framesPanelWidth, showProjectDropdown]);
-
-  const leftDrawerMeta = useMemo(() => {
-    const k = layout.leftDrawerKind;
-    if (k === 'bundle_map') {
-      const bm = lifecycle.selectedBundleMap;
-      return {
-        title: bm ? `Bundle Map · ${bm.bundleName}` : 'Bundle _map.md Explorer',
-        subtitle: bm?.mapFileName || 'Captured _map.md frames, stitched OCR & map.json',
-        accent: '#f59e0b',
-        badge: '_map.md',
-        defaultWidth: Math.min(980, Math.round(window.innerWidth * 0.62)),
-      };
-    }
-    if (k === 'hierarchy_progress') {
-      return {
-        title: 'Session & Project Progress',
-        subtitle: 'Fine-grain Session → Project → Part → File verification progress',
-        accent: '#38bdf8',
-        badge: `${projectGroups.length} BUNDLE${projectGroups.length === 1 ? '' : 'S'}`,
-        defaultWidth: 560,
-      };
-    }
-    if (!inspectedFileAudit) {
-      return {
-        title: 'File Audit & Source PNG Proof',
-        subtitle: 'Select any file in the Left Sidebar to audit _map.md vs OCR attributes',
-        accent: '#34d399',
-        badge: 'AUDIT',
-        defaultWidth: 520,
-      };
-    }
-    const fName = inspectedFileAudit.entry.short_name || inspectedFileAudit.entry.normalized_path || inspectedFileAudit.entry.path;
-    const isMatched = inspectedFileAudit.entry.verification_status === 'matched';
-    return {
-      title: `File Audit · ${fName}`,
-      subtitle: inspectedFileAudit.entry.normalized_path || inspectedFileAudit.entry.path,
-      accent: isMatched ? '#34d399' : '#f59e0b',
-      badge: isMatched ? '100% ✔' : String(inspectedFileAudit.entry.verification_status || 'AUDIT').toUpperCase(),
-      defaultWidth: 520,
-    };
-  }, [inspectedFileAudit, layout.leftDrawerKind, lifecycle.selectedBundleMap, projectGroups.length]);
-
-  const rightFlyoutMeta = useMemo(() => {
-    const k = layout.rightFlyoutKind;
-    if (k === 'ocr_inspector') {
-      return {
-        title: 'OCR Line Inspector',
-        subtitle: activeProject
-          ? `${activeProject.name} · ${sortedFrames.length} frames · ${(documentData.total_lines || documentData.max_line || 0).toLocaleString()} lines`
-          : 'Frame canvas & line-by-line OCR verification',
-        accent: '#38bdf8',
-        badge: `${sortedFrames.length}F`,
-        defaultWidth: Math.min(1260, Math.round(window.innerWidth * 0.72)),
-      };
-    }
-    if (k === 'analyzer_sandbox') {
-      const pct = liveAnalyzerScores ? `${Math.round(liveAnalyzerScores.correction_score_pct)}%` : 'IDE';
-      return {
-        title: 'Analyzer & Sandbox IDE',
-        subtitle: activeProject
-          ? `${activeProject.name} · VFS file tree, Monaco Editor, OCR Diff & AST`
-          : 'VFS file tree, Monaco Editor, OCR Diff & AST',
-        accent: '#a78bfa',
-        badge: pct,
-        defaultWidth: Math.min(1280, Math.round(window.innerWidth * 0.74)),
-      };
-    }
-    if (k === 'live_viewport') {
-      return {
-        title: inspectorMode === 'single' && activeFrame
-          ? `Single Frame Review · Pg ${activeFramePageNum}`
-          : inspectorMode === 'ocr_inspect'
-            ? 'Inline OCR Inspector'
-            : `Live Desktop Viewport (${devDisplayName})`,
-        subtitle: activeFrame && inspectorMode === 'single'
-          ? `Ln ${activeFrame.top_line} → ${activeFrame.bottom_line} · ${activeFrame.filename || activeFrame.frame_id}`
-          : 'Real-time ADB mirror, bounding boxes & single frame inspection',
-        accent: '#34d399',
-        badge: inspectorMode === 'live' ? 'LIVE' : `PG ${activeFramePageNum}`,
-        defaultWidth: 700,
-      };
-    }
-    if (k === 'verified_lines') {
-      return {
-        title: `Verified Lines (${documentData.total_lines.toLocaleString()})`,
-        subtitle: activeProject ? `${activeProject.name} · SQLite document_lines` : 'Master reconstructed document lines',
-        accent: '#22d3ee',
-        badge: `${documentData.issue_count} ISSUES`,
-        defaultWidth: 700,
-      };
-    }
-    if (k === 'lower_views') {
-      return {
-        title: 'Reports, Trace & Hardware Tools',
-        subtitle: 'Diagnostics reports, frame trace, headless telemetry & ADB studio',
-        accent: '#a78bfa',
-        badge: 'TOOLS',
-        defaultWidth: 460,
-      };
-    }
-    if (k === 'frame_trace' && traceFrameId) {
-      const tf = frames.find((fr) => fr.frame_id === traceFrameId);
-      return {
-        title: `Capture Trace · Frame ${traceFrameId.slice(0, 8)}`,
-        subtitle: tf ? `Pg ${tf.page_index} · Ln ${tf.top_line} → ${tf.bottom_line}` : 'Frame event trace',
-        accent: '#a78bfa',
-        badge: tf ? `Pg ${tf.page_index}` : 'TRACE',
-        defaultWidth: 540,
-      };
-    }
-    return {
-      title: `Device & Kiosk Studio (${devDisplayName})`,
-      subtitle: isCurrentDeviceConnected ? 'Connected · Live ADB & Telemetry' : 'Device controls, wireless ADB & telemetry',
-      accent: '#38bdf8',
-      badge: devDisplayName,
-      defaultWidth: 520,
-    };
-  }, [activeFrame, activeFramePageNum, activeProject, devDisplayName, documentData.issue_count, documentData.max_line, documentData.total_lines, frames, inspectorMode, isCurrentDeviceConnected, layout.rightFlyoutKind, liveAnalyzerScores, sortedFrames.length, traceFrameId]);
-
-  const activeBreadcrumbDrawer = useMemo(() => {
-    if (layout.leftDrawerKind) {
-      return {
-        kind: layout.leftDrawerKind as SideSheetKind,
-        side: 'left' as const,
-        label: layout.leftDrawerKind === 'file_audit'
-          ? (inspectedFileAudit?.entry.short_name ? `Audit · ${inspectedFileAudit.entry.short_name}` : 'File Audit')
-          : layout.leftDrawerKind === 'bundle_map'
-            ? 'Bundle Map'
-            : 'Progress',
-        maximized: layout.leftDrawerMaximized,
-        onToggleMax: layout.toggleLeftDrawerMaximize,
-      };
-    }
-    if (layout.rightFlyoutKind) {
-      return {
-        kind: layout.rightFlyoutKind as SideSheetKind,
-        side: 'right' as const,
-        label: layout.rightFlyoutKind === 'ocr_inspector'
-          ? 'OCR Inspector'
-          : layout.rightFlyoutKind === 'analyzer_sandbox'
-            ? 'Sandbox IDE'
-            : layout.rightFlyoutKind === 'live_viewport'
-              ? 'Live Cam'
-              : layout.rightFlyoutKind === 'verified_lines'
-                ? 'Lines'
-                : layout.rightFlyoutKind === 'frame_trace'
-                  ? 'Trace'
-                  : 'Tools',
-        maximized: layout.rightDrawerMaximized,
-        onToggleMax: layout.toggleRightDrawerMaximize,
-      };
-    }
-    return null;
-  }, [inspectedFileAudit, layout]);
+  }, [handleCrossSurfaceLineSyncStable, layout, lifecycle]);
 
   const activePartCodescanIndex = activeProject?.codescan_index || [];
   const verifiedFilesCount = activePartCodescanIndex.filter((e) => e.verification_status === 'matched').length;
@@ -1098,35 +804,21 @@ function AppContent() {
           : undefined)
     : undefined;
 
-  const handleOpenActiveBundleMap = useCallback(() => {
-    if (!activeBundleId || !activeProject) return;
-    openBundleMapWithHistory({
-      bundleId: activeBundleId,
-      bundleName: activeProject.bundle_name || activeProject.name || activeBundleId,
-      mapFileName:
-        (liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta.mapFileName : '') ||
-        activeBundleMapSummary?.map_file_name ||
-        `${activeProject.bundle_name || activeProject.name}_map.md`,
-    });
-  }, [activeBundleId, activeBundleMapSummary?.map_file_name, activeProject, liveMapMeta, openBundleMapWithHistory]);
-
   const handleSidebarSelectFrame = useCallback((f: FrameData) => {
     setSelectedFrameId(f.frame_id);
     setOcrInspectImageId(f.frame_id);
-    if (layout.rightFlyoutKind === 'ocr_inspector') {
-      setPendingInspectorTarget({ frameId: f.frame_id, lineNumber: f.top_line || 1 });
-    } else {
-      setInspectorMode('single');
-      openRightDrawerWithHistory('live_viewport');
-    }
-  }, [layout.rightFlyoutKind, openRightDrawerWithHistory]);
+    setInspectorMode('single');
+    setPendingInspectorTarget({ frameId: f.frame_id, lineNumber: f.top_line || 1 });
+  }, []);
 
   const handleSidebarDoubleClickFrame = useCallback((f: FrameData, e: React.MouseEvent) => {
     e.stopPropagation();
     setSelectedFrameId(f.frame_id);
+    setOcrInspectImageId(f.frame_id);
+    setInspectorMode('single');
     setPendingInspectorTarget({ frameId: f.frame_id, lineNumber: f.top_line || 1 });
-    openRightDrawerWithHistory('ocr_inspector');
-  }, [openRightDrawerWithHistory]);
+    layout.openPane('ocr_inspector');
+  }, [layout]);
 
   const centerDagElement = (
     <FlowDag
@@ -1146,7 +838,7 @@ function AppContent() {
       selectedDag={selectedDag}
       onSelectDag={setSelectedDag}
       selectedNodeId={selectedNodeId}
-      onSelectNodeId={(nid) => { setSelectedNodeId(nid); if (nid === 'sandbox_ide') openRightDrawerWithHistory('analyzer_sandbox'); }}
+      onSelectNodeId={(nid) => { setSelectedNodeId(nid); if (nid === 'sandbox_ide') layout.openPane('analyzer_sandbox'); }}
       projectInitProgress={projectInitProgress}
       onDismissInitProgress={() => setProjectInitProgress(null)}
       onRetryInit={async () => {
@@ -1157,7 +849,7 @@ function AppContent() {
         } catch {}
       }}
       eventsLog={eventsLog}
-      onClose={() => setShowDag(false)}
+      onClose={() => layout.closePane('dag')}
       isMinimized={false}
       desktopKeyboardProhibited={desktopKeyboardProhibited}
       onToggleProhibitKeyboard={deviceActions.handleToggleProhibitKeyboard}
@@ -1165,11 +857,11 @@ function AppContent() {
       onToggleDesktopMode={deviceActions.handleToggleDesktopMode}
       desktopVerification={desktopVerification}
       onOpenHeadlessTelemetry={() => setIsHeadlessTelemetryOpen(true)}
-      onOpenAnalyzerSurface={(viewMode = 'diff') => { setPendingAnalyzerTarget({ viewMode }); openRightDrawerWithHistory('analyzer_sandbox'); }}
-      onOpenOcrInspector={() => { openRightDrawerWithHistory('ocr_inspector'); }}
-      onOpenBundleMap={(bundleId, bundleName, mapFileName) => { openBundleMapWithHistory({ bundleId, bundleName, mapFileName: mapFileName || `${bundleName}_map.md` }); }}
-      onOpenLiveViewport={() => { setInspectorMode('live'); openRightDrawerWithHistory('live_viewport'); }}
-      onOpenVerifiedLines={() => openRightDrawerWithHistory('verified_lines')}
+      onOpenAnalyzerSurface={(viewMode = 'diff') => { setPendingAnalyzerTarget({ viewMode }); layout.openPane('analyzer_sandbox'); }}
+      onOpenOcrInspector={() => { layout.openPane('ocr_inspector'); }}
+      onOpenBundleMap={(bundleId, bundleName, mapFileName) => { handleOpenBundleMapTile({ bundleId, bundleName, mapFileName: mapFileName || `${bundleName}_map.md` }); }}
+      onOpenLiveViewport={() => { setInspectorMode('live'); layout.openPane('live_cam'); }}
+      onOpenVerifiedLines={() => layout.openPane('verified_lines')}
     />
   );
 
@@ -1195,22 +887,16 @@ function AppContent() {
       verifyingCodescanProjectId={lifecycle.verifyingCodescanProjectId}
       loadingValidationProjectId={lifecycle.loadingValidationProjectId}
       isCaptureLoopRunning={isCaptureLoopRunning}
-      onCollapseSidebar={() => {
-        if (activeProject && !(headlessMode && !forceWebUiInHeadless)) {
-          layout.minimizeFrames();
-        } else {
-          setShowProjectDropdown(false);
-        }
-      }}
+      onCollapseSidebar={() => layout.closePane('explorer')}
       onOpenNewProject={() => handleTriggerAutoNewProject()}
       onTriggerImport={() => projectImportInputRef.current?.click()}
       onBundleDetect={() => { void lifecycle.handlePredetermineFolderBundle(false); }}
       onToggleAutoChain={lifecycle.handleToggleAutoChainMultipart}
       onToggleBundleExpanded={lifecycle.toggleBundleExpanded}
       onTogglePartExpanded={lifecycle.togglePartExpanded}
-      onSelectBundleMap={(sel) => openBundleMapWithHistory(sel)}
+      onSelectBundleMap={(sel) => handleOpenBundleMapTile(sel)}
       onActivateBundlePart={lifecycle.handleActivateBundlePart}
-      onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); setShowProjectDropdown(false); }}
+      onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); }}
       onExportMarkdown={lifecycle.handleExportMarkdown}
       onExportBundleMarkdown={lifecycle.handleExportBundleMarkdown}
       onExportProject={lifecycle.handleExportProject}
@@ -1220,16 +906,8 @@ function AppContent() {
       onDeleteAllSessionProjects={lifecycle.handleDeleteAllSessionProjects}
       onVerifyPartCodescanIndex={lifecycle.handleVerifyPartCodescanIndex}
       onToggleSkipFile={lifecycle.handleToggleSkipFile}
-      onSelectFile={(entry, partProjectId, partNumber) => handleOpenFileAuditSideSheet(entry, partProjectId, partNumber)}
-      onOpenFileInAnalyzer={(entry, partProjectId, partNumber) => {
-        setShowProjectDropdown(false);
-        layout.closeLeftDrawer();
-        handleOpenSidebarFileInAnalyzer(entry, partProjectId, partNumber);
-      }}
-      activeLeftDrawer={layout.leftDrawerKind}
-      onToggleLeftDrawer={toggleLeftDrawerWithHistory}
-      hasInspectedFileAudit={Boolean(inspectedFileAudit)}
-      hasActiveBundleMap={Boolean(activeBundleId)}
+      onSelectFile={handleSelectSidebarFileSimultaneous}
+      onOpenFileInAnalyzer={handleOpenSidebarFileInAnalyzer}
       apiBase={API_BASE}
       activePartFrames={sortedFrames}
       liveMapFrames={scopedLiveMapFrames}
@@ -1239,7 +917,7 @@ function AppContent() {
       sequentialRescanStatus={sequentialRescanStatus}
       onSelectFrame={handleSidebarSelectFrame}
       onDoubleClickFrame={handleSidebarDoubleClickFrame}
-      onOpenFrameTrace={handleOpenTraceInSideSheet}
+      onOpenFrameTrace={handleOpenTraceTile}
       onReprocessFrame={frameActions.handleReprocessFrame}
       onDeleteFrame={frameActions.handleDeleteFrame}
       onStartSequentialRescan={frameActions.handleStartSequentialRescanAllFrames}
@@ -1253,6 +931,403 @@ function AppContent() {
     />
   );
 
+  const activeBundleMapTarget = lifecycle.selectedBundleMap || (activeBundleId && activeProject
+    ? {
+        bundleId: activeBundleId,
+        bundleName: activeProject.bundle_name || activeProject.name || activeBundleId,
+        mapFileName:
+          (liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta.mapFileName : '') ||
+          activeBundleMapSummary?.map_file_name ||
+          `${activeProject.bundle_name || activeProject.name}_map.md`,
+      }
+    : null);
+
+  const traceFrameObj = traceFrameId ? frames.find((fr) => fr.frame_id === traceFrameId) || null : null;
+
+  const workbenchTiles: WorkbenchTileSpec[] = [
+    {
+      id: 'dag',
+      row: 'top',
+      title: 'Comprehensive DAG Flow',
+      accent: '#34d399',
+      icon: <GitBranch size={12} />,
+      badge: isAnyPipelineRunning ? 'RUNNING' : (activePartLabel || 'LIVE'),
+      headerActions: (
+        <button
+          type="button"
+          className="sw-tile-action-btn"
+          onClick={() => setIsHeadlessTelemetryOpen(true)}
+          title="Open Headless Pipeline Telemetry Modal"
+        >
+          <Cpu size={10} />
+          <span>Telemetry</span>
+        </button>
+      ),
+      content: centerDagElement,
+    },
+    {
+      id: 'live_cam',
+      row: 'top',
+      title: inspectorMode === 'single' && activeFrame
+        ? `Frame Review · Pg ${activeFramePageNum}`
+        : `Live Cam · ${devDisplayName}`,
+      accent: '#10b981',
+      icon: <Monitor size={12} />,
+      badge: inspectorMode === 'live' ? (isCurrentDeviceConnected ? 'LIVE' : 'IDLE') : `PG ${activeFramePageNum}`,
+      headerActions: (
+        <>
+          <button
+            type="button"
+            className="sw-tile-action-btn"
+            onClick={() => setIsFramesReportOpen(true)}
+            title="Open Captured Frames Diagnostics Report"
+          >
+            <Camera size={10} />
+            <span>Frames ({frames.length})</span>
+          </button>
+          <button
+            type="button"
+            className="sw-tile-action-btn"
+            onClick={() => openSettingsAdbStudio('device')}
+            title="Open Pixel View & ADB Hardware Studio in Settings"
+          >
+            <Smartphone size={10} />
+            <span>ADB</span>
+          </button>
+        </>
+      ),
+      content: activeProject ? (
+        <CaptureWorkspacePanes
+          apiBase={API_BASE}
+          activeProject={activeProject}
+          backendConnected={polling.backendConnected}
+          streamKey={streamKey}
+          onRefreshStream={() => setStreamKey(Date.now())}
+          onStreamActivity={resetInspectorAgoTimer}
+          inspectorAgoSec={inspectorAgoSec}
+          deviceInfo={deviceInfo}
+          devicePinInput={deviceActions.devicePinInput}
+          alignmentData={alignmentData}
+          telemetry={telemetry}
+          multipartState={multipartState}
+          headlessMode={headlessMode}
+          onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
+          frames={frames}
+          sortedFrames={sortedFrames}
+          liveMapFrames={scopedLiveMapFrames}
+          liveMapMeta={liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta : null}
+          isDagP0Active={lifecycle.isDagP0Active || activeMapIsCapturing}
+          activeFrame={activeFrame}
+          activeFramePageNum={activeFramePageNum}
+          effectiveSelectedFrameId={effectiveSelectedFrameId}
+          selectedLineNumbers={selectedLineNumbers}
+          inspectorMode={inspectorMode}
+          onChangeInspectorMode={setInspectorMode}
+          ocrInspectImageId={ocrInspectImageId}
+          onOpenInlineOcrInspector={handleOpenInlineOcrInspector}
+          onCloseInlineOcrInspector={handleCloseInlineOcrInspector}
+          onOcrInspectorRefresh={handleOcrInspectorRefresh}
+          onSelectFrameId={setSelectedFrameId}
+          liveMode={liveMode}
+          onSwitchLiveMode={handleSwitchLiveMode}
+          showBoundingBoxes={showBoundingBoxes}
+          onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
+          showInspectorMetaPopover={showInspectorMetaPopover}
+          onToggleInspectorMetaPopover={(open) => setShowInspectorMetaPopover((p) => (open !== undefined ? open : !p))}
+          onAutoFixViewport={() => { void deviceActions.handleAutoFixViewport(); }}
+          frameBoundingBoxes={frameBoundingBoxes}
+          documentData={documentData}
+          filteredLines={filteredLines}
+          isExportingMarkdown={lifecycle.isExportingMarkdown}
+          onExportMarkdown={() => { void lifecycle.handleExportMarkdown(); }}
+          onOpenOcrReport={() => setIsOcrReportOpen(true)}
+          currentProcessTopLine={currentProcessTopLine}
+          isTelemetryExpanded={isTelemetryExpanded}
+          scrollToLineRef={scrollToLineRef}
+          layout={layout}
+          frameActions={frameActions}
+          renderMode="live_viewport_drawer"
+          onOpenAdbStudioSettings={() => openSettingsAdbStudio('device')}
+        />
+      ) : (
+        <StartupLivePreviewWorkspace
+          apiBase={API_BASE}
+          streamKey={streamKey}
+          backendConnected={polling.backendConnected}
+          isCurrentDeviceConnected={isCurrentDeviceConnected}
+          devDisplayName={devDisplayName}
+          liveMode={liveMode}
+          onSwitchLiveMode={handleSwitchLiveMode}
+          alignmentData={alignmentData}
+          multipartState={multipartState}
+          deviceInfo={deviceInfo}
+          showBoundingBoxes={showBoundingBoxes}
+          onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
+          isPreparingScreen={lifecycle.isPreparingScreen}
+          onPrepareScreen={() => { void lifecycle.handlePrepareMarkdownEditor(); }}
+          isTransitioningNextPart={lifecycle.isTransitioningNextPart}
+          onTransitionNextPart={() => { void lifecycle.handleTransitionNextPart(false); }}
+          isAutoCreatingProject={lifecycle.isAutoCreatingProject}
+          isScanningFolderBundle={lifecycle.isScanningFolderBundle}
+          onAutoCreateProject={() => handleTriggerAutoNewProject()}
+          projects={projects}
+          deletingProjectId={lifecycle.deletingProjectId}
+          onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); }}
+          onExportMarkdown={(id, name) => { void lifecycle.handleExportMarkdown(id, name); }}
+          onExportProject={(id, name) => { void lifecycle.handleExportProject(id, name); }}
+          onDeleteProject={(id, name) => { void lifecycle.handleDeleteProject(id, name); }}
+          onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
+          onRefreshStream={() => setStreamKey(Date.now())}
+        />
+      ),
+    },
+    {
+      id: 'bundle_map',
+      row: 'top',
+      title: activeBundleMapTarget ? `Bundle Map · ${activeBundleMapTarget.bundleName}` : 'Bundle _map.md',
+      accent: '#f59e0b',
+      icon: <Layers size={12} />,
+      badge: '_map.md',
+      content: activeBundleMapTarget ? (
+        <BundleMapInspectorWorkspace
+          apiBase={API_BASE}
+          bundleId={activeBundleMapTarget.bundleId}
+          bundleName={activeBundleMapTarget.bundleName}
+          mapFileName={activeBundleMapTarget.mapFileName}
+          onClose={() => layout.closePane('bundle_map')}
+          onSelectPart={(pno, fn, totP) => {
+            void lifecycle.handleActivateBundlePart(pno, fn, activeBundleMapTarget.bundleId, activeBundleMapTarget.bundleName, totP);
+          }}
+        />
+      ) : (
+        <div className="pullout-empty-state">
+          <p>No <code>_map.md</code> bundle index found for the active project yet.</p>
+        </div>
+      ),
+    },
+    {
+      id: 'ocr_inspector',
+      row: 'bottom',
+      title: 'OCR Line Inspector',
+      accent: '#38bdf8',
+      icon: <ScanLine size={12} />,
+      badge: `${sortedFrames.length}F · ${(documentData.total_lines || documentData.max_line || 0).toLocaleString()}L`,
+      headerActions: (
+        <button
+          type="button"
+          className="sw-tile-action-btn"
+          onClick={() => setIsOcrReportOpen(true)}
+          title="Open OCR Diagnostics & Quality Report"
+        >
+          <FileBarChart2 size={10} />
+          <span>OCR Report</span>
+        </button>
+      ),
+      content: (
+        <OcrLineInspectorWorkspace
+          apiBase={API_BASE}
+          projectId={activeProject?.id}
+          isActive={layout.visiblePanes.ocr_inspector}
+          compactMode={true}
+          frames={sortedFrames}
+          totalLines={documentData.total_lines || documentData.max_line || 0}
+          selectedFrameId={selectedFrameId}
+          selectedFrameIds={selectedFrameIds}
+          reprocessingFrameId={frameActions.reprocessingFrameId}
+          deletingFrameId={frameActions.deletingFrameId}
+          onSelectFrame={handleSelectFrameStable}
+          onToggleSelectFrame={frameActions.handleToggleSelectFrame}
+          onReprocessFrame={frameActions.handleReprocessFrame}
+          onUpdateFramePosition={frameActions.handleUpdateFramePosition}
+          onOpenTrace={handleOpenTraceTile}
+          onDeleteFrame={frameActions.handleDeleteFrame}
+          onDocumentUpdated={polling.fetchData}
+          initialTarget={pendingInspectorTarget}
+          onClearInitialTarget={handleClearInspectorTarget}
+          onJumpToAnalyzer={handleJumpToAnalyzerStable}
+          syncedLineSelection={syncedLineSelection}
+          onLineSelectionChange={handleCrossSurfaceLineSyncStable}
+        />
+      ),
+    },
+    {
+      id: 'analyzer_sandbox',
+      row: 'bottom',
+      title: 'Analyzer & Sandbox IDE',
+      accent: '#c084fc',
+      icon: <Code2 size={12} />,
+      badge: liveAnalyzerScores ? `${Math.round(liveAnalyzerScores.correction_score_pct)}% AST` : 'IDE',
+      content: (
+        <AnalyzerSandboxWorkspace
+          apiBase={API_BASE}
+          projectId={activeProject?.id}
+          isActive={layout.visiblePanes.analyzer_sandbox}
+          compactMode={true}
+          onDocumentUpdated={polling.fetchData}
+          initialTarget={pendingAnalyzerTarget}
+          onClearInitialTarget={handleClearAnalyzerTarget}
+          onScoresUpdated={handleScoresUpdatedStable}
+          onInspectSourceGutter={handleInspectSourceGutterStable}
+          onOpenFileAudit={(vfsFile) => {
+            const targetNorm = (vfsFile.normalized_path || vfsFile.path || '').replace(/^\/+/, '').toLowerCase();
+            const csList = activeProject?.codescan_index || [];
+            const matchedEntry = csList.find((e) => {
+              const en = (e.normalized_path || e.path || '').replace(/^\/+/, '').toLowerCase();
+              return en === targetNorm || en.endsWith(`/${targetNorm}`) || targetNorm.endsWith(`/${en}`);
+            });
+            const syntheticEntry: CodescanIndexEntry = matchedEntry || {
+              file_number: 0,
+              path: vfsFile.path,
+              normalized_path: vfsFile.normalized_path || vfsFile.path,
+              short_name: (vfsFile.normalized_path || vfsFile.path).split('/').pop() || vfsFile.path,
+              type: vfsFile.ext || '',
+              size: vfsFile.expected_size || vfsFile.actual_size || 0,
+              lines: vfsFile.expected_lines || vfsFile.actual_lines || 0,
+              chars: vfsFile.expected_chars || vfsFile.actual_chars || 0,
+              start_line: vfsFile.start_md_line || 1,
+              end_line: vfsFile.end_md_line || vfsFile.start_md_line || 1,
+              actual_size: vfsFile.actual_size,
+              actual_lines: vfsFile.actual_lines,
+              actual_chars: vfsFile.actual_chars,
+              markers_paired: vfsFile.markers_paired ?? true,
+              start_marker_detected: vfsFile.has_start_marker ?? true,
+              source_frame_ids: vfsFile.source_frame_ids,
+              mismatch_reasons: vfsFile.mismatch_reasons,
+              verification_status: vfsFile.all_metrics_match === false ? 'mismatch' : 'matched',
+            };
+            handleOpenFileAuditTile(syntheticEntry, activeProject?.id, activeProject?.part_number);
+          }}
+          syncedLineSelection={syncedLineSelection}
+          onLineSelectionChange={handleCrossSurfaceLineSyncStable}
+        />
+      ),
+    },
+    {
+      id: 'verified_lines',
+      row: 'bottom',
+      title: `Verified Lines (${documentData.total_lines.toLocaleString()})`,
+      accent: '#22d3ee',
+      icon: <Terminal size={12} />,
+      badge: `${documentData.issue_count} ISSUES`,
+      content: activeProject ? (
+        <CaptureWorkspacePanes
+          apiBase={API_BASE}
+          activeProject={activeProject}
+          backendConnected={polling.backendConnected}
+          streamKey={streamKey}
+          onRefreshStream={() => setStreamKey(Date.now())}
+          onStreamActivity={resetInspectorAgoTimer}
+          inspectorAgoSec={inspectorAgoSec}
+          deviceInfo={deviceInfo}
+          devicePinInput={deviceActions.devicePinInput}
+          alignmentData={alignmentData}
+          telemetry={telemetry}
+          multipartState={multipartState}
+          headlessMode={headlessMode}
+          onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
+          frames={frames}
+          sortedFrames={sortedFrames}
+          liveMapFrames={scopedLiveMapFrames}
+          liveMapMeta={liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta : null}
+          isDagP0Active={lifecycle.isDagP0Active || activeMapIsCapturing}
+          activeFrame={activeFrame}
+          activeFramePageNum={activeFramePageNum}
+          effectiveSelectedFrameId={effectiveSelectedFrameId}
+          selectedLineNumbers={selectedLineNumbers}
+          inspectorMode={inspectorMode}
+          onChangeInspectorMode={setInspectorMode}
+          ocrInspectImageId={ocrInspectImageId}
+          onOpenInlineOcrInspector={handleOpenInlineOcrInspector}
+          onCloseInlineOcrInspector={handleCloseInlineOcrInspector}
+          onOcrInspectorRefresh={handleOcrInspectorRefresh}
+          onSelectFrameId={setSelectedFrameId}
+          liveMode={liveMode}
+          onSwitchLiveMode={handleSwitchLiveMode}
+          showBoundingBoxes={showBoundingBoxes}
+          onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
+          showInspectorMetaPopover={showInspectorMetaPopover}
+          onToggleInspectorMetaPopover={(open) => setShowInspectorMetaPopover((p) => (open !== undefined ? open : !p))}
+          onAutoFixViewport={() => { void deviceActions.handleAutoFixViewport(); }}
+          frameBoundingBoxes={frameBoundingBoxes}
+          documentData={documentData}
+          filteredLines={filteredLines}
+          isExportingMarkdown={lifecycle.isExportingMarkdown}
+          onExportMarkdown={() => { void lifecycle.handleExportMarkdown(); }}
+          onOpenOcrReport={() => setIsOcrReportOpen(true)}
+          currentProcessTopLine={currentProcessTopLine}
+          isTelemetryExpanded={isTelemetryExpanded}
+          scrollToLineRef={scrollToLineRef}
+          layout={layout}
+          frameActions={frameActions}
+          renderMode="verified_lines_drawer"
+        />
+      ) : (
+        <div className="pullout-empty-state">
+          <p>Select or start a project to view reconstructed document lines.</p>
+        </div>
+      ),
+    },
+    {
+      id: 'file_audit',
+      row: 'bottom',
+      title: inspectedFileAudit
+        ? `File Audit · ${inspectedFileAudit.entry.short_name || inspectedFileAudit.entry.path}`
+        : 'File Audit & Source PNG Proof',
+      accent: '#34d399',
+      icon: <FileCheck2 size={12} />,
+      badge: inspectedFileAudit
+        ? (inspectedFileAudit.entry.verification_status === 'matched' ? '100% ✔' : String(inspectedFileAudit.entry.verification_status || 'AUDIT').toUpperCase())
+        : 'AUDIT',
+      content: inspectedFileAudit ? (
+        <FileAuditSideSheetContent
+          apiBase={API_BASE}
+          entry={inspectedFileAudit.entry}
+          projectId={inspectedFileAudit.projectId}
+          partNumber={inspectedFileAudit.partNumber}
+          frames={sortedFrames}
+          onOpenInAnalyzer={() => {
+            handleOpenSidebarFileInAnalyzer(
+              inspectedFileAudit.entry,
+              inspectedFileAudit.projectId,
+              inspectedFileAudit.partNumber
+            );
+          }}
+          onInspectFrame={(fid, lineNum) => {
+            handleInspectSourceGutterStable(
+              fid,
+              lineNum,
+              inspectedFileAudit.entry.normalized_path || inspectedFileAudit.entry.path
+            );
+          }}
+        />
+      ) : (
+        <div className="pullout-empty-state" data-testid="file-audit-empty-state">
+          <p>Click any file inside a project part in the Left Explorer to inspect its source PNGs, exact line/byte counts, and <code>_map.md</code> attributes.</p>
+        </div>
+      ),
+    },
+    {
+      id: 'frame_trace',
+      row: 'bottom',
+      title: traceFrameObj ? `Capture Trace · Pg ${traceFrameObj.page_index}` : 'Frame Capture Trace',
+      accent: '#a78bfa',
+      icon: <Keyboard size={12} />,
+      badge: traceFrameId ? traceFrameId.slice(0, 8) : 'TRACE',
+      content: traceFrameObj ? (
+        <FrameTracePanel
+          frame={traceFrameObj}
+          eventsLog={eventsLog}
+          embedded={true}
+          onClose={() => { setTraceFrameId(null); layout.closePane('frame_trace'); }}
+        />
+      ) : (
+        <div className="pullout-empty-state">
+          <p>Click the Trace icon on any frame to inspect its capture &amp; OCR event timeline.</p>
+        </div>
+      ),
+    },
+  ];
+
   return (
     <div className="studio-root" data-testid="rehydrate-studio">
       <StudioNavbar
@@ -1260,24 +1335,14 @@ function AppContent() {
         projectImportInputRef={projectImportInputRef}
         onImportProjectFile={(f) => { void lifecycle.handleImportProject(f); }}
         isCurrentDeviceConnected={isCurrentDeviceConnected}
-        isProjectsOpen={isProjectsPaneActive}
-        onToggleProjects={handleToggleProjectsPane}
-        workspaceMode={workspaceMode}
-        isBundleMapOpen={layout.leftDrawerKind === 'bundle_map'}
-        bundleMapLabel={lifecycle.selectedBundleMap?.mapFileName || lifecycle.selectedBundleMap?.bundleName}
-        activeDrawerKind={activeBreadcrumbDrawer?.kind ?? null}
-        activeDrawerSide={activeBreadcrumbDrawer?.side ?? null}
-        activeDrawerLabel={activeBreadcrumbDrawer?.label ?? null}
-        isActiveDrawerMaximized={Boolean(activeBreadcrumbDrawer?.maximized)}
-        onFocusDagCanvas={focusDagCanvas}
-        onToggleActiveDrawerMaximize={activeBreadcrumbDrawer?.onToggleMax}
-        previousViewLabel={previousViewLabel}
-        onNavigateBack={navHistory.length > 0 ? handleNavigateBack : undefined}
+        visiblePanes={layout.visiblePanes}
+        soloPaneId={layout.soloPaneId}
+        onTogglePane={layout.togglePane}
+        onResetLayout={layout.resetSimultaneousLayout}
         activeProjectName={activeProject?.bundle_name || activeProject?.name}
         activePartLabel={activePartLabel}
         verifiedFilesCount={verifiedFilesCount}
         totalFilesCount={totalFilesCount}
-        onOpenLowerViewsFlyout={() => toggleRightDrawerWithHistory('lower_views')}
         isCaptureLoopRunning={isCaptureLoopRunning}
         isAnyPipelineRunning={isAnyPipelineRunning}
         isScanHaltedOrPaused={lifecycle.isScanHaltedOrPaused}
@@ -1322,7 +1387,8 @@ function AppContent() {
         connectionBannerKind={polling.connectionBannerKind}
         backendSupervisorStatus={polling.backendSupervisorStatus}
         backendUnreachableReason={polling.backendUnreachableReason}
-        onRetryNow={() => { void polling.fetchData(); wsReconnectNowRef.current?.(); }}
+        connectionSync={polling.connectionSync}
+        onRetryNow={() => { polling.triggerRetryNow(); }}
       />
 
       {reproductionReadyBanner && (
@@ -1345,13 +1411,13 @@ function AppContent() {
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-            {layout.rightFlyoutKind !== 'analyzer_sandbox' && (
+            {!layout.visiblePanes.analyzer_sandbox && (
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
                 onClick={() => {
                   setPendingAnalyzerTarget({ viewMode: 'bridge', projectId: reproductionReadyBanner.projectId || undefined });
-                  openRightDrawerWithHistory('analyzer_sandbox');
+                  layout.openPane('analyzer_sandbox');
                 }}
                 style={{ padding: '2px 9px', fontSize: '11px' }}
               >
@@ -1359,12 +1425,12 @@ function AppContent() {
                 <span>View Verified Files</span>
               </button>
             )}
-            {layout.rightFlyoutKind !== 'ocr_inspector' && (
+            {!layout.visiblePanes.ocr_inspector && (
               <button
                 type="button"
                 className="btn btn-sm btn-outline"
                 onClick={() => {
-                  openRightDrawerWithHistory('ocr_inspector');
+                  layout.openPane('ocr_inspector');
                 }}
                 style={{ padding: '2px 9px', fontSize: '11px', color: '#00ff9d', borderColor: 'rgba(0, 255, 157, 0.4)' }}
               >
@@ -1386,568 +1452,40 @@ function AppContent() {
         </div>
       )}
 
-      <div className="studio-body three-pane-layout" data-testid="studio-three-pane-body">
-        {/* Startup Hub (no active project): show Projects Sidebar or Collapsed Rail cleanly on the left */}
-        {!activeProject && (
-          showProjectDropdown ? (
-            <div className="permanent-left-sidebar-wrap" style={{ width: '300px' }}>
-              {projectsSidebarElement}
-            </div>
-          ) : (
-            <ProjectsCollapsedRail
-              projectGroups={projectGroups}
-              projectsCount={projects.length}
-              activeProject={activeProject}
-              framesCount={frames.length}
-              globalTargetLines={globalTargetLines}
-              documentTotalLines={documentData.total_lines}
-              onExpandSidebar={() => setShowProjectDropdown(true)}
-              onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); }}
-            />
-          )
+      <div className="studio-body simultaneous-body" data-testid="studio-three-pane-body">
+        {headlessMode && !forceWebUiInHeadless ? (
+          <HeadlessConsoleView
+            apiBase={API_BASE}
+            activeProject={activeProject}
+            alignmentData={alignmentData}
+            telemetry={telemetry}
+            headlessTelemetry={headlessTelemetry}
+            multipartState={multipartState}
+            documentTotalLines={documentData.total_lines}
+            documentMaxLine={documentData.max_line}
+            framesCount={frames.length}
+            isAutoCreatingProject={lifecycle.isAutoCreatingProject}
+            isScanningFolderBundle={lifecycle.isScanningFolderBundle}
+            isCaptureLoopRunning={isCaptureLoopRunning}
+            isTransitioningNextPart={lifecycle.isTransitioningNextPart}
+            isPreparingScreen={lifecycle.isPreparingScreen}
+            isExportingMarkdown={lifecycle.isExportingMarkdown}
+            onAutoCreateProject={() => handleTriggerAutoNewProject({ headlessMode: true })}
+            onToggleCaptureLoop={(start) => { void lifecycle.handleStartStopCaptureLoop(start); }}
+            onSwitchToFullWebUi={() => setForceWebUiInHeadless(true)}
+            onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
+            onToggleAutoChain={(en) => { void lifecycle.handleToggleAutoChainMultipart(en); }}
+            onTransitionNextPart={() => { void lifecycle.handleTransitionNextPart(true); }}
+            onPrepareScreen={() => { void lifecycle.handlePrepareMarkdownEditor(); }}
+            onExportMarkdown={(id, name) => { void lifecycle.handleExportMarkdown(id, name); }}
+          />
+        ) : (
+          <SimultaneousWorkbench
+            layout={layout}
+            explorerContent={projectsSidebarElement}
+            tiles={workbenchTiles}
+          />
         )}
-
-        {/* Permanent 3-Pane Core: Left Sidebar (z:85) + Center Comprehensive Live DAG Canvas (z:10) */}
-        <div style={{ display: 'flex', flexDirection: 'row', flex: 1, minWidth: 0, minHeight: 0, height: '100%', overflow: 'hidden' }} data-testid="workspace-keepalive-capture-dag">
-          {headlessMode && !forceWebUiInHeadless ? (
-            <HeadlessConsoleView
-              apiBase={API_BASE}
-              activeProject={activeProject}
-              alignmentData={alignmentData}
-              telemetry={telemetry}
-              headlessTelemetry={headlessTelemetry}
-              multipartState={multipartState}
-              documentTotalLines={documentData.total_lines}
-              documentMaxLine={documentData.max_line}
-              framesCount={frames.length}
-              isAutoCreatingProject={lifecycle.isAutoCreatingProject}
-              isScanningFolderBundle={lifecycle.isScanningFolderBundle}
-              isCaptureLoopRunning={isCaptureLoopRunning}
-              isTransitioningNextPart={lifecycle.isTransitioningNextPart}
-              isPreparingScreen={lifecycle.isPreparingScreen}
-              isExportingMarkdown={lifecycle.isExportingMarkdown}
-              onAutoCreateProject={() => handleTriggerAutoNewProject({ headlessMode: true })}
-              onToggleCaptureLoop={(start) => { void lifecycle.handleStartStopCaptureLoop(start); }}
-              onSwitchToFullWebUi={() => setForceWebUiInHeadless(true)}
-              onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
-              onToggleAutoChain={(en) => { void lifecycle.handleToggleAutoChainMultipart(en); }}
-              onTransitionNextPart={() => { void lifecycle.handleTransitionNextPart(true); }}
-              onPrepareScreen={() => { void lifecycle.handlePrepareMarkdownEditor(); }}
-              onExportMarkdown={(id, name) => { void lifecycle.handleExportMarkdown(id, name); }}
-            />
-          ) : activeProject ? (
-            <CaptureWorkspacePanes
-              apiBase={API_BASE}
-              activeProject={activeProject}
-              backendConnected={polling.backendConnected}
-              streamKey={streamKey}
-              onRefreshStream={() => setStreamKey(Date.now())}
-              onStreamActivity={resetInspectorAgoTimer}
-              inspectorAgoSec={inspectorAgoSec}
-              deviceInfo={deviceInfo}
-              devicePinInput={deviceActions.devicePinInput}
-              alignmentData={alignmentData}
-              telemetry={telemetry}
-              multipartState={multipartState}
-              headlessMode={headlessMode}
-              onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
-              frames={frames}
-              sortedFrames={sortedFrames}
-              liveMapFrames={scopedLiveMapFrames}
-              liveMapMeta={liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta : null}
-              isDagP0Active={lifecycle.isDagP0Active || activeMapIsCapturing}
-              activeFrame={activeFrame}
-              activeFramePageNum={activeFramePageNum}
-              effectiveSelectedFrameId={effectiveSelectedFrameId}
-              selectedLineNumbers={selectedLineNumbers}
-              inspectorMode={inspectorMode}
-              onChangeInspectorMode={setInspectorMode}
-              ocrInspectImageId={ocrInspectImageId}
-              onOpenInlineOcrInspector={handleOpenInlineOcrInspector}
-              onCloseInlineOcrInspector={handleCloseInlineOcrInspector}
-              onOcrInspectorRefresh={handleOcrInspectorRefresh}
-              onSelectFrameId={setSelectedFrameId}
-              liveMode={liveMode}
-              onSwitchLiveMode={handleSwitchLiveMode}
-              showBoundingBoxes={showBoundingBoxes}
-              onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
-              showInspectorMetaPopover={showInspectorMetaPopover}
-              onToggleInspectorMetaPopover={(open) => setShowInspectorMetaPopover((p) => (open !== undefined ? open : !p))}
-              onAutoFixViewport={() => { void deviceActions.handleAutoFixViewport(); }}
-              frameBoundingBoxes={frameBoundingBoxes}
-              documentData={documentData}
-              filteredLines={filteredLines}
-              isExportingMarkdown={lifecycle.isExportingMarkdown}
-              onExportMarkdown={() => { void lifecycle.handleExportMarkdown(); }}
-              onOpenOcrReport={() => setIsOcrReportOpen(true)}
-              currentProcessTopLine={currentProcessTopLine}
-              isTelemetryExpanded={isTelemetryExpanded}
-              scrollToLineRef={scrollToLineRef}
-              layout={layout}
-              frameActions={frameActions}
-              projectsPaneContent={projectsSidebarElement}
-              centerDagContent={centerDagElement}
-              renderMode="center_dag"
-            />
-          ) : (
-            <main className="center-dag-main-stage" data-testid="center-dag-main-stage">
-              {centerDagElement}
-            </main>
-          )}
-        </div>
-
-        {/* Permanent Right Workspace Sidebar (z:85): Stage Focus + Right Pull-Out Drawer Triggers */}
-        <RightWorkspaceSidebar
-          activeRightDrawer={layout.rightFlyoutKind}
-          activeLeftDrawer={layout.leftDrawerKind}
-          onFocusDagCanvas={focusDagCanvas}
-          onToggleRightDrawer={toggleRightDrawerWithHistory}
-          onToggleLeftDrawer={toggleLeftDrawerWithHistory}
-          framesCount={frames.length}
-          totalLines={documentData.total_lines || documentData.max_line || 0}
-          liveAnalyzerScores={liveAnalyzerScores}
-          isCaptureLoopRunning={isCaptureLoopRunning}
-          hasTraceFrame={Boolean(traceFrameId && frames.some((fr) => fr.frame_id === traceFrameId))}
-          hasActiveBundleMap={Boolean(activeBundleId)}
-        />
-
-        {/* LEFT PULL-OUT DRAWER — slides smoothly out from UNDER the Left Sidebar; supports Full-Screen Maximize & Minimize */}
-        <ContextualSideSheet
-          isOpen={Boolean(layout.leftDrawerKind)}
-          kind={layout.leftDrawerKind}
-          side="left"
-          anchorOffsetPx={leftFlyoutAnchorPx}
-          oppositeOffsetPx={RIGHT_SIDEBAR_WIDTH_PX}
-          testId="left-pullout-drawer"
-          title={leftDrawerMeta.title}
-          subtitle={leftDrawerMeta.subtitle}
-          accentColor={leftDrawerMeta.accent}
-          badgeText={leftDrawerMeta.badge}
-          defaultWidth={leftDrawerMeta.defaultWidth}
-          isMaximized={layout.leftDrawerMaximized}
-          onToggleMaximize={layout.toggleLeftDrawerMaximize}
-          onSetMaximized={layout.setLeftDrawerMaximized}
-          onClose={focusDagCanvas}
-          onSelectKind={(nextK: SideSheetKind) => {
-            if (nextK === 'file_audit' || nextK === 'bundle_map' || nextK === 'hierarchy_progress') {
-              toggleLeftDrawerWithHistory(nextK);
-            }
-          }}
-          availableKinds={[
-            { kind: 'file_audit', label: 'File Audit', available: true },
-            { kind: 'bundle_map', label: 'Bundle Map', available: Boolean(activeBundleId || lifecycle.selectedBundleMap) },
-            { kind: 'hierarchy_progress', label: 'Progress', available: true },
-          ]}
-        >
-          {layout.leftDrawerKind === 'file_audit' && (
-            inspectedFileAudit ? (
-              <FileAuditSideSheetContent
-                apiBase={API_BASE}
-                entry={inspectedFileAudit.entry}
-                projectId={inspectedFileAudit.projectId}
-                partNumber={inspectedFileAudit.partNumber}
-                frames={sortedFrames}
-                onOpenInAnalyzer={() => {
-                  layout.closeLeftDrawer();
-                  handleOpenSidebarFileInAnalyzer(
-                    inspectedFileAudit.entry,
-                    inspectedFileAudit.projectId,
-                    inspectedFileAudit.partNumber
-                  );
-                }}
-                onInspectFrame={(fid, lineNum) => {
-                  layout.closeLeftDrawer();
-                  handleInspectSourceGutterStable(
-                    fid,
-                    lineNum,
-                    inspectedFileAudit.entry.normalized_path || inspectedFileAudit.entry.path
-                  );
-                }}
-              />
-            ) : (
-              <div className="pullout-empty-state" data-testid="file-audit-empty-state">
-                <p>Click any file inside a project part in the Left Sidebar to audit its source PNGs, exact line/byte counts, and <code>_map.md</code> attributes.</p>
-              </div>
-            )
-          )}
-
-          {layout.leftDrawerKind === 'bundle_map' && (() => {
-            const bm = lifecycle.selectedBundleMap || (activeBundleId && activeProject
-              ? {
-                  bundleId: activeBundleId,
-                  bundleName: activeProject.bundle_name || activeProject.name || activeBundleId,
-                  mapFileName:
-                    (liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta.mapFileName : '') ||
-                    activeBundleMapSummary?.map_file_name ||
-                    `${activeProject.bundle_name || activeProject.name}_map.md`,
-                }
-              : null);
-            return bm ? (
-              <BundleMapInspectorWorkspace
-                apiBase={API_BASE}
-                bundleId={bm.bundleId}
-                bundleName={bm.bundleName}
-                mapFileName={bm.mapFileName}
-                onClose={focusDagCanvas}
-                onSelectPart={(pno, fn, totP) => {
-                  focusDagCanvas();
-                  void lifecycle.handleActivateBundlePart(pno, fn, bm.bundleId, bm.bundleName, totP);
-                }}
-              />
-            ) : (
-              <div className="pullout-empty-state">
-                <p>No <code>_map.md</code> bundle index found for the active project yet.</p>
-              </div>
-            );
-          })()}
-
-          {layout.leftDrawerKind === 'hierarchy_progress' && (
-            <div className="pullout-progress-drawer-wrap" data-testid="left-drawer-hierarchy-progress">
-              <ProjectHierarchyProgressPanel
-                refreshSignal={`${projectGroups.length}:${activeProject?.id || ''}:${activeProject?.frame_count || 0}:${activeProject?.line_count || 0}:${telemetry.current_page || 0}:${telemetry.current_bottom_line || 0}`}
-                projectsCount={projectGroups.length}
-                onSelectProject={(id) => { void lifecycle.handleSwitchProject(id); }}
-              />
-            </div>
-          )}
-        </ContextualSideSheet>
-
-        {/* RIGHT PULL-OUT DRAWER — slides smoothly out from UNDER the Right Sidebar; supports Full-Screen Maximize & Minimize */}
-        <ContextualSideSheet
-          isOpen={Boolean(layout.rightFlyoutKind)}
-          kind={layout.rightFlyoutKind}
-          side="right"
-          anchorOffsetPx={RIGHT_SIDEBAR_WIDTH_PX}
-          oppositeOffsetPx={leftFlyoutAnchorPx}
-          testId="right-pullout-drawer"
-          title={rightFlyoutMeta.title}
-          subtitle={rightFlyoutMeta.subtitle}
-          accentColor={rightFlyoutMeta.accent}
-          badgeText={rightFlyoutMeta.badge}
-          defaultWidth={rightFlyoutMeta.defaultWidth}
-          isMaximized={layout.rightDrawerMaximized}
-          onToggleMaximize={layout.toggleRightDrawerMaximize}
-          onSetMaximized={layout.setRightDrawerMaximized}
-          onClose={() => {
-            const closingKind = layout.rightFlyoutKind;
-            focusDagCanvas();
-            if (closingKind === 'frame_trace') setTraceFrameId(null);
-          }}
-          onSelectKind={(nextK: SideSheetKind) => {
-            if (
-              nextK === 'ocr_inspector' ||
-              nextK === 'analyzer_sandbox' ||
-              nextK === 'live_viewport' ||
-              nextK === 'verified_lines' ||
-              nextK === 'lower_views' ||
-              nextK === 'frame_trace'
-            ) {
-              openRightDrawerWithHistory(nextK);
-            }
-          }}
-          availableKinds={[
-            { kind: 'ocr_inspector', label: 'OCR', available: true },
-            { kind: 'analyzer_sandbox', label: 'Sandbox', available: true },
-            { kind: 'live_viewport', label: 'Live Cam', available: true },
-            { kind: 'verified_lines', label: 'Lines', available: Boolean(activeProject) },
-            { kind: 'lower_views', label: 'More', available: true },
-            { kind: 'frame_trace', label: 'Trace', available: Boolean(traceFrameId && frames.some((fr) => fr.frame_id === traceFrameId)) },
-          ]}
-        >
-          {(visitedWorkspaces.ocr_inspector || layout.rightFlyoutKind === 'ocr_inspector') && (
-            <div
-              style={{
-                display: layout.rightFlyoutKind === 'ocr_inspector' ? 'flex' : 'none',
-                flex: 1,
-                minWidth: 0,
-                minHeight: 0,
-                height: '100%',
-                overflow: 'hidden',
-              }}
-              data-testid="workspace-keepalive-ocr-inspector"
-            >
-              <OcrLineInspectorWorkspace
-                apiBase={API_BASE}
-                projectId={activeProject?.id}
-                isActive={layout.rightFlyoutKind === 'ocr_inspector'}
-                frames={sortedFrames}
-                totalLines={documentData.total_lines || documentData.max_line || 0}
-                selectedFrameId={selectedFrameId}
-                selectedFrameIds={selectedFrameIds}
-                reprocessingFrameId={frameActions.reprocessingFrameId}
-                deletingFrameId={frameActions.deletingFrameId}
-                onSelectFrame={handleSelectFrameStable}
-                onToggleSelectFrame={frameActions.handleToggleSelectFrame}
-                onReprocessFrame={frameActions.handleReprocessFrame}
-                onUpdateFramePosition={frameActions.handleUpdateFramePosition}
-                onOpenTrace={handleOpenTraceInSideSheet}
-                onDeleteFrame={frameActions.handleDeleteFrame}
-                onDocumentUpdated={polling.fetchData}
-                initialTarget={pendingInspectorTarget}
-                onClearInitialTarget={handleClearInspectorTarget}
-                onJumpToAnalyzer={handleJumpToAnalyzerStable}
-                syncedLineSelection={syncedLineSelection}
-                onLineSelectionChange={handleCrossSurfaceLineSyncStable}
-              />
-            </div>
-          )}
-
-          {(visitedWorkspaces.analyzer_sandbox || layout.rightFlyoutKind === 'analyzer_sandbox') && (
-            <div
-              style={{
-                display: layout.rightFlyoutKind === 'analyzer_sandbox' ? 'flex' : 'none',
-                flex: 1,
-                minWidth: 0,
-                minHeight: 0,
-                height: '100%',
-                overflow: 'hidden',
-              }}
-              data-testid="workspace-keepalive-analyzer-sandbox"
-            >
-              <AnalyzerSandboxWorkspace
-                apiBase={API_BASE}
-                projectId={activeProject?.id}
-                isActive={layout.rightFlyoutKind === 'analyzer_sandbox'}
-                onDocumentUpdated={polling.fetchData}
-                initialTarget={pendingAnalyzerTarget}
-                onClearInitialTarget={handleClearAnalyzerTarget}
-                onScoresUpdated={handleScoresUpdatedStable}
-                onInspectSourceGutter={handleInspectSourceGutterStable}
-                onOpenFileAudit={(vfsFile) => {
-                  const targetNorm = (vfsFile.normalized_path || vfsFile.path || '').replace(/^\/+/, '').toLowerCase();
-                  const csList = activeProject?.codescan_index || [];
-                  const matchedEntry = csList.find((e) => {
-                    const en = (e.normalized_path || e.path || '').replace(/^\/+/, '').toLowerCase();
-                    return en === targetNorm || en.endsWith(`/${targetNorm}`) || targetNorm.endsWith(`/${en}`);
-                  });
-                  const syntheticEntry: CodescanIndexEntry = matchedEntry || {
-                    file_number: 0,
-                    path: vfsFile.path,
-                    normalized_path: vfsFile.normalized_path || vfsFile.path,
-                    short_name: (vfsFile.normalized_path || vfsFile.path).split('/').pop() || vfsFile.path,
-                    type: vfsFile.ext || '',
-                    size: vfsFile.expected_size || vfsFile.actual_size || 0,
-                    lines: vfsFile.expected_lines || vfsFile.actual_lines || 0,
-                    chars: vfsFile.expected_chars || vfsFile.actual_chars || 0,
-                    start_line: vfsFile.start_md_line || 1,
-                    end_line: vfsFile.end_md_line || vfsFile.start_md_line || 1,
-                    actual_size: vfsFile.actual_size,
-                    actual_lines: vfsFile.actual_lines,
-                    actual_chars: vfsFile.actual_chars,
-                    markers_paired: vfsFile.markers_paired ?? true,
-                    start_marker_detected: vfsFile.has_start_marker ?? true,
-                    source_frame_ids: vfsFile.source_frame_ids,
-                    mismatch_reasons: vfsFile.mismatch_reasons,
-                    verification_status: vfsFile.all_metrics_match === false ? 'mismatch' : 'matched',
-                  };
-                  handleOpenFileAuditSideSheet(syntheticEntry, activeProject?.id, activeProject?.part_number);
-                }}
-                syncedLineSelection={syncedLineSelection}
-                onLineSelectionChange={handleCrossSurfaceLineSyncStable}
-              />
-            </div>
-          )}
-
-          {layout.rightFlyoutKind === 'live_viewport' && (
-            activeProject ? (
-              <CaptureWorkspacePanes
-                apiBase={API_BASE}
-                activeProject={activeProject}
-                backendConnected={polling.backendConnected}
-                streamKey={streamKey}
-                onRefreshStream={() => setStreamKey(Date.now())}
-                onStreamActivity={resetInspectorAgoTimer}
-                inspectorAgoSec={inspectorAgoSec}
-                deviceInfo={deviceInfo}
-                devicePinInput={deviceActions.devicePinInput}
-                alignmentData={alignmentData}
-                telemetry={telemetry}
-                multipartState={multipartState}
-                headlessMode={headlessMode}
-                onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
-                frames={frames}
-                sortedFrames={sortedFrames}
-                liveMapFrames={scopedLiveMapFrames}
-                liveMapMeta={liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta : null}
-                isDagP0Active={lifecycle.isDagP0Active || activeMapIsCapturing}
-                activeFrame={activeFrame}
-                activeFramePageNum={activeFramePageNum}
-                effectiveSelectedFrameId={effectiveSelectedFrameId}
-                selectedLineNumbers={selectedLineNumbers}
-                inspectorMode={inspectorMode}
-                onChangeInspectorMode={setInspectorMode}
-                ocrInspectImageId={ocrInspectImageId}
-                onOpenInlineOcrInspector={handleOpenInlineOcrInspector}
-                onCloseInlineOcrInspector={handleCloseInlineOcrInspector}
-                onOcrInspectorRefresh={handleOcrInspectorRefresh}
-                onSelectFrameId={setSelectedFrameId}
-                liveMode={liveMode}
-                onSwitchLiveMode={handleSwitchLiveMode}
-                showBoundingBoxes={showBoundingBoxes}
-                onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
-                showInspectorMetaPopover={showInspectorMetaPopover}
-                onToggleInspectorMetaPopover={(open) => setShowInspectorMetaPopover((p) => (open !== undefined ? open : !p))}
-                onAutoFixViewport={() => { void deviceActions.handleAutoFixViewport(); }}
-                frameBoundingBoxes={frameBoundingBoxes}
-                documentData={documentData}
-                filteredLines={filteredLines}
-                isExportingMarkdown={lifecycle.isExportingMarkdown}
-                onExportMarkdown={() => { void lifecycle.handleExportMarkdown(); }}
-                onOpenOcrReport={() => setIsOcrReportOpen(true)}
-                currentProcessTopLine={currentProcessTopLine}
-                isTelemetryExpanded={isTelemetryExpanded}
-                scrollToLineRef={scrollToLineRef}
-                layout={layout}
-                frameActions={frameActions}
-                renderMode="live_viewport_drawer"
-                onOpenAdbStudioSettings={() => openSettingsAdbStudio('device')}
-              />
-            ) : (
-              <StartupLivePreviewWorkspace
-                apiBase={API_BASE}
-                streamKey={streamKey}
-                backendConnected={polling.backendConnected}
-                isCurrentDeviceConnected={isCurrentDeviceConnected}
-                devDisplayName={devDisplayName}
-                liveMode={liveMode}
-                onSwitchLiveMode={handleSwitchLiveMode}
-                alignmentData={alignmentData}
-                multipartState={multipartState}
-                deviceInfo={deviceInfo}
-                showBoundingBoxes={showBoundingBoxes}
-                onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
-                isPreparingScreen={lifecycle.isPreparingScreen}
-                onPrepareScreen={() => { void lifecycle.handlePrepareMarkdownEditor(); }}
-                isTransitioningNextPart={lifecycle.isTransitioningNextPart}
-                onTransitionNextPart={() => { void lifecycle.handleTransitionNextPart(false); }}
-                isAutoCreatingProject={lifecycle.isAutoCreatingProject}
-                isScanningFolderBundle={lifecycle.isScanningFolderBundle}
-                onAutoCreateProject={() => handleTriggerAutoNewProject()}
-                projects={projects}
-                deletingProjectId={lifecycle.deletingProjectId}
-                onSwitchProject={(id) => { void lifecycle.handleSwitchProject(id); }}
-                onExportMarkdown={(id, name) => { void lifecycle.handleExportMarkdown(id, name); }}
-                onExportProject={(id, name) => { void lifecycle.handleExportProject(id, name); }}
-                onDeleteProject={(id, name) => { void lifecycle.handleDeleteProject(id, name); }}
-                onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
-                onRefreshStream={() => setStreamKey(Date.now())}
-              />
-            )
-          )}
-
-          {layout.rightFlyoutKind === 'verified_lines' && activeProject && (
-            <CaptureWorkspacePanes
-              apiBase={API_BASE}
-              activeProject={activeProject}
-              backendConnected={polling.backendConnected}
-              streamKey={streamKey}
-              onRefreshStream={() => setStreamKey(Date.now())}
-              onStreamActivity={resetInspectorAgoTimer}
-              inspectorAgoSec={inspectorAgoSec}
-              deviceInfo={deviceInfo}
-              devicePinInput={deviceActions.devicePinInput}
-              alignmentData={alignmentData}
-              telemetry={telemetry}
-              multipartState={multipartState}
-              headlessMode={headlessMode}
-              onToggleHeadlessMode={() => { void lifecycle.handleToggleHeadlessMode(); }}
-              frames={frames}
-              sortedFrames={sortedFrames}
-              liveMapFrames={scopedLiveMapFrames}
-              liveMapMeta={liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta : null}
-              isDagP0Active={lifecycle.isDagP0Active || activeMapIsCapturing}
-              activeFrame={activeFrame}
-              activeFramePageNum={activeFramePageNum}
-              effectiveSelectedFrameId={effectiveSelectedFrameId}
-              selectedLineNumbers={selectedLineNumbers}
-              inspectorMode={inspectorMode}
-              onChangeInspectorMode={setInspectorMode}
-              ocrInspectImageId={ocrInspectImageId}
-              onOpenInlineOcrInspector={handleOpenInlineOcrInspector}
-              onCloseInlineOcrInspector={handleCloseInlineOcrInspector}
-              onOcrInspectorRefresh={handleOcrInspectorRefresh}
-              onSelectFrameId={setSelectedFrameId}
-              liveMode={liveMode}
-              onSwitchLiveMode={handleSwitchLiveMode}
-              showBoundingBoxes={showBoundingBoxes}
-              onToggleBoundingBoxes={() => setShowBoundingBoxes((p) => !p)}
-              showInspectorMetaPopover={showInspectorMetaPopover}
-              onToggleInspectorMetaPopover={(open) => setShowInspectorMetaPopover((p) => (open !== undefined ? open : !p))}
-              onAutoFixViewport={() => { void deviceActions.handleAutoFixViewport(); }}
-              frameBoundingBoxes={frameBoundingBoxes}
-              documentData={documentData}
-              filteredLines={filteredLines}
-              isExportingMarkdown={lifecycle.isExportingMarkdown}
-              onExportMarkdown={() => { void lifecycle.handleExportMarkdown(); }}
-              onOpenOcrReport={() => setIsOcrReportOpen(true)}
-              currentProcessTopLine={currentProcessTopLine}
-              isTelemetryExpanded={isTelemetryExpanded}
-              scrollToLineRef={scrollToLineRef}
-              layout={layout}
-              frameActions={frameActions}
-              renderMode="verified_lines_drawer"
-            />
-          )}
-
-          {layout.rightFlyoutKind === 'lower_views' && (
-            <LowerLevelViewsDrawerContent
-              workspaceMode={workspaceMode}
-              inspectorMode={inspectorMode}
-              onChangeInspectorMode={(m) => {
-                setInspectorMode(m);
-                openRightDrawerWithHistory('live_viewport');
-              }}
-              onSelectWorkspaceMode={(mode) => navigateToWorkspace(mode)}
-              onOpenAnalyzerSubView={(viewMode) => {
-                setPendingAnalyzerTarget({ viewMode, projectId: activeProject?.id });
-                openRightDrawerWithHistory('analyzer_sandbox');
-              }}
-              onOpenFramesReport={() => {
-                layout.closeRightFlyout();
-                setIsFramesReportOpen(true);
-              }}
-              onOpenOcrReport={() => {
-                layout.closeRightFlyout();
-                setIsOcrReportOpen(true);
-              }}
-              onOpenHeadlessTelemetry={() => {
-                layout.closeRightFlyout();
-                setIsHeadlessTelemetryOpen(true);
-              }}
-              onOpenDeviceStudio={(tab) => openSettingsAdbStudio(tab)}
-              onOpenFrameTrace={() => {
-                if (traceFrameId) openRightDrawerWithHistory('frame_trace');
-              }}
-              onOpenActiveBundleMap={handleOpenActiveBundleMap}
-              onOpenLiveViewportFlyout={(m) => {
-                setInspectorMode(m);
-                openRightDrawerWithHistory('live_viewport');
-              }}
-              onOpenVerifiedLinesFlyout={() => openRightDrawerWithHistory('verified_lines')}
-              framesCount={frames.length}
-              totalLines={documentData.total_lines || documentData.max_line || 0}
-              issueCount={documentData.issue_count || 0}
-              hasTraceFrame={Boolean(traceFrameId && frames.some((fr) => fr.frame_id === traceFrameId))}
-              hasActiveBundleMap={Boolean(activeBundleId)}
-              liveAnalyzerScores={liveAnalyzerScores}
-              headlessMode={headlessMode}
-            />
-          )}
-
-          {layout.rightFlyoutKind === 'frame_trace' && traceFrameId && (() => {
-            const tf = frames.find((fr) => fr.frame_id === traceFrameId);
-            return tf ? (
-              <FrameTracePanel
-                frame={tf}
-                eventsLog={eventsLog}
-                embedded={true}
-                onClose={() => { setTraceFrameId(null); focusDagCanvas(); }}
-              />
-            ) : (
-              <div style={{ padding: '20px', fontSize: '12px', color: '#8b949e' }}>Frame trace unavailable.</div>
-            );
-          })()}
-        </ContextualSideSheet>
       </div>
 
       {frameActions.editingLine && (

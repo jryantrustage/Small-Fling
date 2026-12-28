@@ -1,22 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
   Camera,
   ChevronDown,
   ChevronRight,
   Download,
-  FileCheck2,
   FileText,
   FolderKanban,
   FolderOpen,
   Layers,
-  MoreHorizontal,
   PanelLeftClose,
   Plus,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { LeftDrawerKind } from '../common/ContextualSideSheet';
 import type {
   AlignmentData,
   BundleMapSummary,
@@ -94,11 +91,6 @@ interface ProjectsSidebarPanelProps {
   }) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
-  // Left Pull-Out Drawers (slide out from under this Left Sidebar; all Full-Screen maximizable)
-  activeLeftDrawer?: LeftDrawerKind | null;
-  onToggleLeftDrawer?: (kind: LeftDrawerKind) => void;
-  hasInspectedFileAudit?: boolean;
-  hasActiveBundleMap?: boolean;
   // Consolidated nested frames support (frames nested under each file + part-only frames under the part)
   apiBase?: string;
   activePartFrames?: FrameData[];
@@ -360,11 +352,6 @@ interface BundlePartCardProps {
   onSelectedFileKeyChange: (k: string | null) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
-  // Left Pull-Out Drawers (slide out from under this Left Sidebar; all Full-Screen maximizable)
-  activeLeftDrawer?: LeftDrawerKind | null;
-  onToggleLeftDrawer?: (kind: LeftDrawerKind) => void;
-  hasInspectedFileAudit?: boolean;
-  hasActiveBundleMap?: boolean;
   // Nested Frames props
   apiBase?: string;
   partFrames?: FrameData[];
@@ -514,7 +501,6 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   onToggleBundleExpanded, onTogglePartExpanded, onSelectBundleMap, onActivateBundlePart,
   onSwitchProject, onExportMarkdown, onExportBundleMarkdown, onExportProject, onExportBundle,
   onDeleteProject, onDeleteBundle, onDeleteAllSessionProjects, onVerifyPartCodescanIndex, onToggleSkipFile, onSelectFile, onOpenFileInAnalyzer,
-  activeLeftDrawer = null, onToggleLeftDrawer, hasInspectedFileAudit = false, hasActiveBundleMap = false,
   apiBase, activePartFrames = [], liveMapFrames = [], selectedFrameId, reprocessingFrameId, deletingFrameId, sequentialRescanStatus,
   onSelectFrame, onDoubleClickFrame, onOpenFrameTrace, onReprocessFrame, onDeleteFrame,
   onStartSequentialRescan, onCancelSequentialRescan, onOpenFramesReport, onReprocessAllFailed,
@@ -522,26 +508,6 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
 }) => {
   const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
   const [showHierarchyProgress, setShowHierarchyProgress] = useState<boolean>(false);
-  const [showMoreActions, setShowMoreActions] = useState<boolean>(false);
-  const moreActionsRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!showMoreActions) return;
-    const onDown = (ev: MouseEvent) => {
-      if (moreActionsRef.current && !moreActionsRef.current.contains(ev.target as Node)) {
-        setShowMoreActions(false);
-      }
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setShowMoreActions(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [showMoreActions]);
 
   const hierarchyRefreshSignal = `${projectGroups.length}:${activeProject?.id || ''}:${activeProject?.frame_count || 0}:${activeProject?.line_count || 0}:${(telemetry as any)?.current_page || 0}:${(telemetry as any)?.current_bottom_line || 0}`;
 
@@ -621,122 +587,50 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
           >
             <Upload size={11} /><span>{isImportingProject ? '...' : 'Import'}</span>
           </button>
-
-          <div className="sidebar-more-wrap" ref={moreActionsRef}>
-            <button
-              type="button"
-              className={`sidebar-pill-btn sidebar-more-btn ${showMoreActions || showHierarchyProgress ? 'accent-cyan' : ''}`}
-              data-testid="sidebar-more-actions-btn"
-              onClick={() => setShowMoreActions((v) => !v)}
-              title="More project actions: Detect Map, Progress Summary, Auto-Chain, Clear Session"
-              aria-label="More project actions"
-              aria-expanded={showMoreActions}
-            >
-              <MoreHorizontal size={13} />
-            </button>
-
-            {showMoreActions && (
-              <div className="sidebar-more-popover" data-testid="sidebar-more-popover" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="sidebar-more-item"
-                  data-testid="scan-folder-bundle-btn"
-                  disabled={isScanningFolderBundle}
-                  onClick={() => { setShowMoreActions(false); onBundleDetect(); }}
-                >
-                  <Camera size={12} color="#38bdf8" />
-                  <span>{isScanningFolderBundle ? 'Detecting Map...' : 'Detect Bundle Map'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`sidebar-more-item ${(onToggleLeftDrawer ? activeLeftDrawer === 'hierarchy_progress' : showHierarchyProgress) ? 'active' : ''}`}
-                  data-testid="toggle-hierarchy-progress-btn"
-                  onClick={() => {
-                    if (onToggleLeftDrawer) onToggleLeftDrawer('hierarchy_progress');
-                    else setShowHierarchyProgress((v) => !v);
-                    setShowMoreActions(false);
-                  }}
-                >
-                  <Activity size={12} color="#38bdf8" />
-                  <span>{(onToggleLeftDrawer ? activeLeftDrawer === 'hierarchy_progress' : showHierarchyProgress) ? 'Close Progress Drawer' : 'Hierarchy Progress Drawer'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="sidebar-more-item"
-                  onClick={() => { onToggleAutoChain(!multipartState.auto_chain_enabled); setShowMoreActions(false); }}
-                >
-                  <Layers size={12} color={multipartState.auto_chain_enabled ? '#34d399' : '#94a3b8'} />
-                  <span>Auto-Chain Parts: <strong>{multipartState.auto_chain_enabled ? 'ON' : 'OFF'}</strong></span>
-                </button>
-                {projectGroups.length > 0 && onDeleteAllSessionProjects && (
-                  <>
-                    <div className="sidebar-more-divider" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="sidebar-more-item danger"
-                      data-testid="delete-all-session-projects-btn"
-                      disabled={isDeletingAllProjects}
-                      onClick={() => { setShowMoreActions(false); onDeleteAllSessionProjects(); }}
-                    >
-                      <Trash2 size={12} />
-                      <span>{isDeletingAllProjects ? 'Clearing...' : 'Clear All Session Projects'}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            className="sidebar-pill-btn accent-amber flex-fill"
+            data-testid="scan-folder-bundle-btn"
+            disabled={isScanningFolderBundle}
+            onClick={onBundleDetect}
+            title="Detect multi-part markdown folder & _map.md bundle"
+          >
+            <Camera size={11} /><span>{isScanningFolderBundle ? '...' : 'Map'}</span>
+          </button>
         </div>
 
-        {/* Left Pull-Out Drawers Strip — drawers glide smoothly out from under this Left Sidebar */}
-        {onToggleLeftDrawer && (
-          <div className="left-drawer-quickbar" data-testid="left-drawer-quickbar" role="tablist" aria-label="Left Pull-Out Drawers">
+        {/* Direct always-visible utility actions — zero hidden overflow menus or view-switching drawers */}
+        <div className="sidebar-direct-utility-row" data-testid="sidebar-direct-utility-row">
+          <button
+            type="button"
+            className={`sidebar-pill-btn flex-fill ${multipartState.auto_chain_enabled ? 'accent-emerald' : ''}`}
+            onClick={() => onToggleAutoChain(!multipartState.auto_chain_enabled)}
+            title="Toggle automatic chaining across multi-part bundle files"
+          >
+            <Layers size={10} /><span>Chain: {multipartState.auto_chain_enabled ? 'ON' : 'OFF'}</span>
+          </button>
+          <button
+            type="button"
+            className={`sidebar-pill-btn flex-fill ${showHierarchyProgress ? 'accent-cyan' : ''}`}
+            data-testid="toggle-hierarchy-progress-btn"
+            onClick={() => setShowHierarchyProgress((v) => !v)}
+            title="Show/hide inline Session → Project → Part → File hierarchy progress right inside Explorer"
+          >
+            <Activity size={10} /><span>Progress</span>
+          </button>
+          {projectGroups.length > 0 && onDeleteAllSessionProjects && (
             <button
               type="button"
-              role="tab"
-              aria-selected={activeLeftDrawer === 'file_audit'}
-              className={`left-drawer-pill accent-emerald ${activeLeftDrawer === 'file_audit' ? 'active' : ''}`}
-              data-testid="left-drawer-trigger-file-audit"
-              onClick={() => onToggleLeftDrawer('file_audit')}
-              title={hasInspectedFileAudit ? 'Pull out File Audit drawer (supports Full Screen)' : 'Pull out File Audit drawer — click any file to inspect its PNG & map attributes'}
+              className="sidebar-pill-btn danger-subtle"
+              data-testid="delete-all-session-projects-btn"
+              disabled={isDeletingAllProjects}
+              onClick={onDeleteAllSessionProjects}
+              title="Clear all projects in the active session"
             >
-              <FileCheck2 size={11} />
-              <span>Audit</span>
-              <ChevronRight size={10} className="left-drawer-pill-caret" />
+              <Trash2 size={10} />
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeLeftDrawer === 'bundle_map'}
-              disabled={!hasActiveBundleMap}
-              className={`left-drawer-pill accent-amber ${activeLeftDrawer === 'bundle_map' ? 'active' : ''}`}
-              data-testid="left-drawer-trigger-bundle-map"
-              onClick={() => onToggleLeftDrawer('bundle_map')}
-              title={hasActiveBundleMap ? 'Pull out Bundle _map.md Explorer drawer (supports Full Screen)' : 'No _map.md available for active project'}
-            >
-              <Layers size={11} />
-              <span>Map</span>
-              <ChevronRight size={10} className="left-drawer-pill-caret" />
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeLeftDrawer === 'hierarchy_progress'}
-              className={`left-drawer-pill accent-cyan ${activeLeftDrawer === 'hierarchy_progress' ? 'active' : ''}`}
-              data-testid="left-drawer-trigger-progress"
-              onClick={() => onToggleLeftDrawer('hierarchy_progress')}
-              title="Pull out Session -> Project -> Part -> File Progress drawer (supports Full Screen)"
-            >
-              <Activity size={11} />
-              <span>Progress</span>
-              <ChevronRight size={10} className="left-drawer-pill-caret" />
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className="projects-sidebar-scroll" data-testid="projects-sidebar-list">

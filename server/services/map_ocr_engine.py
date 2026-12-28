@@ -220,11 +220,14 @@ def _preprocess_dark_row_for_rec(
     is_italic: bool = False,
     contrast_mode: str = "soft",
     target_h: int = 48,
+    min_pad_width: int = 0,
 ) -> np.ndarray:
     """
     Converts a dark-mode syntax-colored row strip into a crisp 48px black-on-white image
     using channel-max delta from background (so blue, green, orange, and gray syntax colors
     achieve identical foreground ink strength).
+    When `min_pad_width > 0` is set for short code tokens (e.g. `'AR',`, `'',`, `1,`, `) => {`),
+    adds extra horizontal white margin so PP-OCR's CTC receptive field never crushes edge glyphs.
     """
     if contrast_mode == "raw":
         padded = cv2.copyMakeBorder(crop_bgr, 7, 7, 16, 16, cv2.BORDER_REPLICATE)
@@ -244,7 +247,13 @@ def _preprocess_dark_row_for_rec(
     else:
         norm = np.clip((diff.astype(np.float32) - 8.0) * (255.0 / 130.0), 0, 255).astype(np.uint8)
     out = 255 - norm
-    padded = cv2.copyMakeBorder(out, 7, 7, 18, 18, cv2.BORDER_CONSTANT, value=255)
+    if min_pad_width > 0 and out.shape[1] < min_pad_width:
+        pad_l = 32
+        pad_r = max(32, min_pad_width - int(out.shape[1]))
+    else:
+        pad_l = 18
+        pad_r = 18
+    padded = cv2.copyMakeBorder(out, 7, 7, pad_l, pad_r, cv2.BORDER_CONSTANT, value=255)
 
     if is_italic:
         # Un-slant Teams' italic blockquote font (~12 deg forward lean) so italic `8` & `|` read cleanly

@@ -3674,7 +3674,9 @@ async def run_decoupled_part_ocr_reproduction_group(
         state.dag_state["current_active_node"] = None
         return {"status": "cancelled", "group": "part_ocr_reproduction", "project_id": pid, "message": "G4 halted because project was deleted"}
 
-    # Resume fast-path: ONLY skip RapidOCR if 0-gap lines AND exact `_map.md` attributes are ALREADY assured!
+    # Resume fast-path: when persisted `document_lines` already covers `1..target_total_lines`
+    # with 0 gaps, skip redundant full-part RapidOCR across all PNG frames and proceed directly
+    # to G4.4b file-type swarm verification + G4.5 assembly + bounded G4.5b attribute reconciliation!
     reused_persisted_ocr = False
     ocr_res: Dict[str, Any] = {}
     if not eff_clear and not force_reocr and not frame_ids and state.document_lines:
@@ -3685,16 +3687,11 @@ async def run_decoupled_part_ocr_reproduction_group(
             frames=existing_frames_pre,
             document_lines=state.document_lines,
             offline_overlay_detected=bool(state.orchestration_state.get("offline_overlay_detected", False)),
-            require_exact_attributes=require_exact_attrs,
+            require_exact_attributes=False,
         )
         if (
             pre_lines_ta.get("effective_target_lines", 0) > 0
             and pre_lines_ta.get("target_lines_assured")
-            and (
-                bool(pre_lines_ta.get("attributes_assured", True))
-                if (require_exact_attrs and pre_lines_ta.get("has_declared_attributes"))
-                else True
-            )
         ):
             reused_persisted_ocr = True
             ocr_res = {
@@ -3703,8 +3700,8 @@ async def run_decoupled_part_ocr_reproduction_group(
                 "frames_processed": len(existing_frames_pre),
                 "total_document_lines": len(state.document_lines),
                 "message": (
-                    f"Reused persisted 0-gap 100%-assured OCR ({len(state.document_lines):,} lines across "
-                    f"{len(existing_frames_pre)} frames — skipped redundant rescan)"
+                    f"Reused persisted 0-gap OCR ({len(state.document_lines):,} lines across "
+                    f"{len(existing_frames_pre)} frames — skipped redundant full rescan)"
                 ),
             }
 
@@ -3759,6 +3756,36 @@ async def run_decoupled_part_ocr_reproduction_group(
     })
 
     # ── STEP 3: VERIFY POSITION (`frame_ocr`) — Aggregate 1:1 row position summary ──
+    # Prune any out-of-bounds phantom keys (e.g. legacy multi-part global line indices leaked into
+    # single-part SQLite) before computing min/max bounds or running G4.4/G4.5 verification!
+    _proj_bounds = (await asyncio.to_thread(db.get_project, pid) if pid else None) or proj or {}
+    _idx_bounds = _proj_bounds.get("codescan_index") if isinstance(_proj_bounds.get("codescan_index"), list) else []
+    _ph_bounds = _proj_bounds.get("part_header") if isinstance(_proj_bounds.get("part_header"), dict) else {}
+    _max_idx_end_g4 = max(
+        (int(e.get("end_line") or e.get("endLine") or 0) for e in _idx_bounds if isinstance(e, dict)),
+        default=0,
+    )
+    _exp_md_g4 = int(_ph_bounds.get("expected_markdown_lines") or 0)
+    _max_f_bot_g4 = max((int(f.get("bottom_line") or 0) for f in state.captured_frames.values()), default=0)
+    _phantom_ceil_g4 = 0
+    if _max_idx_end_g4 > 0:
+        _phantom_ceil_g4 = max(
+            _max_idx_end_g4 + 15,
+            _exp_md_g4 + 5 if (_max_idx_end_g4 <= _exp_md_g4 <= _max_idx_end_g4 + 15) else 0,
+        )
+    elif _max_f_bot_g4 > 0:
+        _phantom_ceil_g4 = _max_f_bot_g4 + 15
+    if _phantom_ceil_g4 > 0 and state.document_lines:
+        _phantom_ks = [int(k) for k in list(state.document_lines.keys()) if int(k) > _phantom_ceil_g4]
+        if _phantom_ks:
+            print(
+                f"[G4 Stitch/Reproduce] Pruning {len(_phantom_ks)} out-of-bounds phantom line(s) > "
+                f"{_phantom_ceil_g4} (max={max(_phantom_ks)}) before verification on {pid}"
+            )
+            for _pk in _phantom_ks:
+                state.document_lines.pop(_pk, None)
+            total_doc_lines = len(state.document_lines)
+
     max_ln = max(state.document_lines.keys(), default=0)
     min_ln = min(state.document_lines.keys(), default=0)
     repaired_total = 0
@@ -3900,6 +3927,19 @@ async def run_decoupled_part_ocr_reproduction_group(
         or state.latest_telemetry.get("target_total_lines")
         or max_ln
     )
+    if _max_idx_end_g4 > 0 and eff_target_for_da > _max_idx_end_g4 + 15:
+        eff_target_for_da = (
+            _exp_md_g4
+            if (_max_idx_end_g4 <= _exp_md_g4 <= _max_idx_end_g4 + 15)
+            else max(_max_f_bot_g4, _max_idx_end_g4 + 1)
+        )
+        if pid:
+            try:
+                await asyncio.to_thread(db.update_project_target_lines, pid, eff_target_for_da)
+                proj["target_total_lines"] = eff_target_for_da
+                state.latest_telemetry["target_total_lines"] = eff_target_for_da
+            except Exception:
+                pass
     da_node = DocumentAssembleNode()
     da_bb = DagBlackboard(
         project_id=pid,
@@ -4052,8 +4092,29 @@ async def run_decoupled_part_ocr_reproduction_group(
             print(f"[G4 File Swarm Sync] Non-fatal note: {sw_sync_e}")
 
     dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
-    ft_types_list = list(file_type_stitch_report.get("detected_file_types") or [])
+    ft_types_set: List[str] = list(file_type_stitch_report.get("detected_file_types") or [])
     ft_fixes_cnt = int(file_type_stitch_report.get("total_fixes_applied") or 0)
+    if isinstance(swarm_sync_report, dict):
+        for _sw_r in (swarm_sync_report.get("results") or []):
+            if not isinstance(_sw_r, dict):
+                continue
+            _sp = _sw_r.get("specialist") if isinstance(_sw_r.get("specialist"), dict) else {}
+            _fp_s = str(_sw_r.get("file_path") or "")
+            _ft_ext = str(
+                _sp.get("file_type")
+                or _sp.get("ext")
+                or (_fp_s.rsplit(".", 1)[-1] if "." in _fp_s.rsplit("/", 1)[-1] else "")
+                or ""
+            ).lower().lstrip(".")
+            if _ft_ext and _ft_ext not in ft_types_set:
+                ft_types_set.append(_ft_ext)
+            ft_fixes_cnt += int(
+                _sp.get("total_fixes_applied")
+                or _sp.get("lines_modified")
+                or len(_sp.get("tuning_rules_applied") or [])
+                or 0
+            )
+    ft_types_list = ft_types_set
     ft_suffix = (
         f" · Types [{', '.join(ft_types_list[:5])}] ({ft_fixes_cnt} file-type fixes)"
         if ft_types_list

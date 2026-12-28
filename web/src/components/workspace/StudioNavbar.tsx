@@ -1,29 +1,26 @@
 import React from 'react';
 import {
-  Activity,
-  AlertCircle,
   AlertTriangle,
-  ArrowLeft,
-  Camera,
   CheckCircle2,
-  ChevronRight,
   Code2,
   FileCheck2,
   FolderKanban,
   FolderOpen,
   GitBranch,
-  Keyboard,
   Layers,
+  Loader2,
   Maximize2,
   Monitor,
   PanelLeft,
+  RefreshCw,
+  RotateCcw,
   ScanLine,
   Settings,
-  SlidersHorizontal,
   Square,
   Terminal,
 } from 'lucide-react';
-import type { SideSheetKind } from '../common/ContextualSideSheet';
+import type { VisiblePanesMap, WorkbenchPaneId } from '../../hooks/useWorkspaceLayout';
+import type { ConnectionSyncState } from '../../hooks/useBackendPolling';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
 import { SessionManagerPopover } from '../session/SessionManagerPopover';
 import type { OcrAndCorrectionScores } from '../../types/dag';
@@ -31,48 +28,33 @@ import type { ProjectBundleGroup, ProjectData } from '../../types';
 
 export type WorkspaceMode = 'capture_dag' | 'ocr_inspector' | 'analyzer_sandbox';
 
-const WORKSPACE_META: Record<WorkspaceMode, { label: string; shortLabel: string; accent: string; icon: React.ReactNode }> = {
-  capture_dag: {
-    label: 'Capture & DAG Flow',
-    shortLabel: 'Capture',
-    accent: '#34d399',
-    icon: <Camera size={12} color="#34d399" />,
-  },
-  ocr_inspector: {
-    label: 'OCR Line Inspector',
-    shortLabel: 'OCR Inspector',
-    accent: '#38bdf8',
-    icon: <ScanLine size={12} color="#38bdf8" />,
-  },
-  analyzer_sandbox: {
-    label: 'Analyzer & Sandbox IDE',
-    shortLabel: 'Analyzer IDE',
-    accent: '#a78bfa',
-    icon: <Code2 size={12} color="#a78bfa" />,
-  },
-};
+const STATIC_PRIMARY_PANES: Array<{ id: WorkbenchPaneId; label: string; accent: string; icon: React.ReactNode; title: string }> = [
+  { id: 'explorer', label: 'Explorer', accent: '#a78bfa', icon: <FolderKanban size={12} />, title: 'Toggle Projects & Frames Explorer pane (additive — never closes other panes)' },
+  { id: 'dag', label: 'DAG', accent: '#34d399', icon: <GitBranch size={12} />, title: 'Toggle Comprehensive Live DAG Flow pane' },
+  { id: 'live_cam', label: 'Live Cam', accent: '#10b981', icon: <Monitor size={12} />, title: 'Toggle Live Viewport & Active Frame pane' },
+  { id: 'ocr_inspector', label: 'OCR', accent: '#38bdf8', icon: <ScanLine size={12} />, title: 'Toggle OCR Line Inspector pane' },
+  { id: 'analyzer_sandbox', label: 'Sandbox', accent: '#c084fc', icon: <Code2 size={12} />, title: 'Toggle Analyzer & Sandbox IDE pane' },
+];
+
+const STATIC_COMPANION_PANES: Array<{ id: WorkbenchPaneId; label: string; accent: string; icon: React.ReactNode; title: string }> = [
+  { id: 'verified_lines', label: 'Lines', accent: '#22d3ee', icon: <Terminal size={12} />, title: 'Dock Verified Lines viewer alongside active panes' },
+  { id: 'bundle_map', label: 'Map', accent: '#f59e0b', icon: <Layers size={12} />, title: 'Dock Bundle _map.md Explorer alongside active panes' },
+  { id: 'file_audit', label: 'Audit', accent: '#34d399', icon: <FileCheck2 size={12} />, title: 'Dock File Audit & Source PNG Proof alongside active panes' },
+];
 
 export interface StudioNavbarProps {
   apiBase: string;
   projectImportInputRef: React.RefObject<HTMLInputElement | null>;
   onImportProjectFile: (file: File) => void;
   isCurrentDeviceConnected: boolean;
-  workspaceMode: WorkspaceMode;
-  isBundleMapOpen?: boolean;
-  bundleMapLabel?: string;
-  activeDrawerKind?: SideSheetKind | null;
-  activeDrawerSide?: 'left' | 'right' | null;
-  activeDrawerLabel?: string | null;
-  isActiveDrawerMaximized?: boolean;
-  onFocusDagCanvas?: () => void;
-  onToggleActiveDrawerMaximize?: () => void;
-  previousViewLabel?: string | null;
-  onNavigateBack?: () => void;
+  visiblePanes: VisiblePanesMap;
+  soloPaneId: WorkbenchPaneId | null;
+  onTogglePane: (paneId: WorkbenchPaneId) => void;
+  onResetLayout: () => void;
   activeProjectName?: string;
   activePartLabel?: string;
   verifiedFilesCount?: number;
   totalFilesCount?: number;
-  onOpenLowerViewsFlyout?: () => void;
   isCaptureLoopRunning: boolean;
   isAnyPipelineRunning?: boolean;
   isScanHaltedOrPaused?: boolean;
@@ -93,8 +75,6 @@ export interface StudioNavbarProps {
   onToggleTelemetry: () => void;
   onPrimaryPipelineAction: () => void;
   onOpenSettings: () => void;
-  isProjectsOpen?: boolean;
-  onToggleProjects?: () => void;
 }
 
 export const StudioNavbar: React.FC<StudioNavbarProps> = ({
@@ -102,22 +82,14 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   projectImportInputRef,
   onImportProjectFile,
   isCurrentDeviceConnected,
-  workspaceMode,
-  isBundleMapOpen = false,
-  bundleMapLabel,
-  activeDrawerKind = null,
-  activeDrawerSide = null,
-  activeDrawerLabel = null,
-  isActiveDrawerMaximized = false,
-  onFocusDagCanvas,
-  onToggleActiveDrawerMaximize,
-  previousViewLabel,
-  onNavigateBack,
+  visiblePanes,
+  soloPaneId,
+  onTogglePane,
+  onResetLayout,
   activeProjectName,
   activePartLabel,
   verifiedFilesCount = 0,
   totalFilesCount = 0,
-  onOpenLowerViewsFlyout,
   isCaptureLoopRunning,
   isAnyPipelineRunning = false,
   isScanHaltedOrPaused = false,
@@ -135,48 +107,13 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onToggleTelemetry,
   onPrimaryPipelineAction,
   onOpenSettings,
-  isProjectsOpen = false,
-  onToggleProjects,
 }) => {
-  const drawerMeta = activeDrawerKind
-    ? ({
-        file_audit: { label: activeDrawerLabel || 'File Audit', accent: '#34d399', icon: <FileCheck2 size={12} color="#34d399" /> },
-        bundle_map: { label: activeDrawerLabel || (bundleMapLabel ? `Map · ${bundleMapLabel}` : 'Bundle Map'), accent: '#f59e0b', icon: <Layers size={12} color="#f59e0b" /> },
-        hierarchy_progress: { label: activeDrawerLabel || 'Progress', accent: '#38bdf8', icon: <Activity size={12} color="#38bdf8" /> },
-        ocr_inspector: { label: activeDrawerLabel || 'OCR Inspector', accent: '#38bdf8', icon: <ScanLine size={12} color="#38bdf8" /> },
-        analyzer_sandbox: { label: activeDrawerLabel || 'Sandbox IDE', accent: '#a78bfa', icon: <Code2 size={12} color="#a78bfa" /> },
-        live_viewport: { label: activeDrawerLabel || 'Live Cam', accent: '#34d399', icon: <Monitor size={12} color="#34d399" /> },
-        verified_lines: { label: activeDrawerLabel || 'Lines', accent: '#22d3ee', icon: <Terminal size={12} color="#22d3ee" /> },
-        lower_views: { label: activeDrawerLabel || 'Tools', accent: '#a78bfa', icon: <SlidersHorizontal size={12} color="#a78bfa" /> },
-        frame_trace: { label: activeDrawerLabel || 'Frame Trace', accent: '#a78bfa', icon: <Keyboard size={12} color="#a78bfa" /> },
-      }[activeDrawerKind])
-    : null;
-  const wsMeta = isBundleMapOpen
-    ? {
-        label: bundleMapLabel ? `Bundle Map · ${bundleMapLabel}` : 'Bundle Map',
-        shortLabel: 'Bundle Map',
-        accent: '#f59e0b',
-        icon: <Layers size={12} color="#f59e0b" />,
-      }
-    : WORKSPACE_META[workspaceMode];
   const allFilesVerified = totalFilesCount > 0 && verifiedFilesCount >= totalFilesCount;
 
   return (
-  <header className="unified-top-navbar">
+  <header className="unified-top-navbar static-command-navbar">
     <div className="navbar-left">
-      <div className="brand-group" style={{ display: 'flex', alignItems: 'center', gap: '7px', marginRight: '4px' }}>
-        {onToggleProjects && (
-          <button
-            type="button"
-            className={`navbar-pane-toggle-btn ${isProjectsOpen ? 'active' : ''}`}
-            data-testid="navbar-toggle-projects-btn"
-            onClick={onToggleProjects}
-            title={isProjectsOpen ? 'Collapse Projects & Frames Explorer' : 'Open Consolidated Projects & Frames Explorer'}
-            aria-label="Toggle Projects & Frames Explorer"
-          >
-            <PanelLeft size={14} />
-          </button>
-        )}
+      <div className="brand-group" style={{ display: 'flex', alignItems: 'center', gap: '7px', marginRight: '2px' }}>
         <span className="brand-dot" />
         <h1 className="brand-title" style={{ fontSize: '13.5px', fontWeight: 800, margin: 0, whiteSpace: 'nowrap' }}>Rehydrate</h1>
       </div>
@@ -199,82 +136,89 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           onSessionDataCleared={onSessionDataCleared}
         />
       </div>
-    </div>
 
-    {/* Persistent Symmetrical Breadcrumb & Return Navigation Bar across all views */}
-    <nav className="navbar-center navbar-center-status-strip navbar-breadcrumb-bar" data-testid="navbar-center-status-strip" aria-label="Workspace Breadcrumbs">
-      {previousViewLabel && onNavigateBack && (
-        <button
-          type="button"
-          className="navbar-back-btn"
-          data-testid="navbar-back-btn"
-          onClick={onNavigateBack}
-          title={`Return to ${previousViewLabel}`}
-        >
-          <ArrowLeft size={12} />
-          <span>{previousViewLabel}</span>
-        </button>
-      )}
-
-      {activeProjectName ? (
-        <button
-          type="button"
-          className="navbar-active-proj-pill"
+      {activeProjectName && (
+        <div
+          className="navbar-active-proj-pill static-context-chip"
           data-testid="navbar-active-project-pill"
-          onClick={onToggleProjects}
-          title={`Active project: ${activeProjectName}${activePartLabel ? ` (${activePartLabel})` : ''} — Click to toggle Projects & Frames sidebar`}
+          title={`Active project: ${activeProjectName}${activePartLabel ? ` (${activePartLabel})` : ''}${framesCount > 0 ? ` · ${framesCount} frames` : ''}`}
         >
-          <FolderOpen size={12} color="#a78bfa" />
+          <FolderOpen size={11} color="#a78bfa" />
           <span className="navbar-active-proj-name">{activeProjectName}</span>
           {activePartLabel && <span className="navbar-active-part-tag">{activePartLabel}</span>}
-        </button>
-      ) : (
-        <span className="navbar-idle-hint">Ready · Click New or select a project</span>
+          {totalFilesCount > 0 && (
+            <span
+              className={`navbar-verify-badge compact ${allFilesVerified ? 'exact' : ''}`}
+              data-testid="navbar-verified-files-badge"
+            >
+              {allFilesVerified && <CheckCircle2 size={10} />}
+              <span>{verifiedFilesCount}/{totalFilesCount}</span>
+            </span>
+          )}
+        </div>
       )}
+    </div>
 
-      <ChevronRight size={12} className="navbar-breadcrumb-chevron" aria-hidden="true" />
+    {/* FIXED, STATIC Simultaneous Pane Controls — NEVER shifts, NEVER hides sibling controls */}
+    <nav className="navbar-center static-pane-dock" data-testid="simultaneous-pane-bar" aria-label="Simultaneous Workspace Panes">
+      <div className="static-pane-group" role="group" aria-label="Core Simultaneous Panes">
+        {STATIC_PRIMARY_PANES.map((pane) => {
+          const isOn = Boolean(visiblePanes[pane.id]);
+          const isSolo = soloPaneId === pane.id;
+          return (
+            <button
+              key={pane.id}
+              type="button"
+              aria-pressed={isOn}
+              className={`static-pane-chip ${isOn ? 'is-on' : ''} ${isSolo ? 'is-solo' : ''}`}
+              data-testid={`pane-toggle-${pane.id}`}
+              style={{ ['--pane-accent' as any]: pane.accent }}
+              onClick={() => onTogglePane(pane.id)}
+              title={pane.title}
+            >
+              <span className="static-pane-dot" />
+              {pane.icon}
+              <span>{pane.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
-      <button
-        type="button"
-        className={`navbar-mode-indicator ${!drawerMeta ? 'current-stage' : 'stage-parent'}`}
-        data-testid="navbar-active-workspace-pill"
-        style={{ ['--ws-accent' as any]: drawerMeta ? '#34d399' : wsMeta.accent }}
-        onClick={drawerMeta && onFocusDagCanvas ? onFocusDagCanvas : onOpenLowerViewsFlyout}
-        title={drawerMeta ? 'Return to unobstructed Center DAG Flow (tuck open drawer)' : 'Center Comprehensive DAG Flow — Click for tools'}
-      >
-        {drawerMeta ? <GitBranch size={12} color="#34d399" /> : wsMeta.icon}
-        <span className="navbar-mode-label">{drawerMeta ? 'DAG Flow' : wsMeta.shortLabel}</span>
-      </button>
+      <span className="static-pane-sep" aria-hidden="true" />
 
-      {drawerMeta && (
-        <>
-          <ChevronRight size={12} className="navbar-breadcrumb-chevron" aria-hidden="true" />
-          <button
-            type="button"
-            className="navbar-mode-indicator navbar-drawer-crumb"
-            data-testid="navbar-active-drawer-pill"
-            style={{ ['--ws-accent' as any]: drawerMeta.accent }}
-            onClick={onToggleActiveDrawerMaximize}
-            title={`${activeDrawerSide === 'left' ? 'Left' : 'Right'} Pull-Out Drawer: ${drawerMeta.label} — Click to toggle Full Screen`}
-          >
-            {drawerMeta.icon}
-            <span className="navbar-mode-label">{drawerMeta.label}</span>
-            <Maximize2 size={10} style={{ opacity: 0.75, marginLeft: '2px' }} />
-            {isActiveDrawerMaximized && <span className="navbar-crumb-fs-dot" title="Full Screen" />}
-          </button>
-        </>
-      )}
+      <div className="static-pane-group" role="group" aria-label="Companion Simultaneous Panes">
+        {STATIC_COMPANION_PANES.map((pane) => {
+          const isOn = Boolean(visiblePanes[pane.id]);
+          const isSolo = soloPaneId === pane.id;
+          return (
+            <button
+              key={pane.id}
+              type="button"
+              aria-pressed={isOn}
+              className={`static-pane-chip companion ${isOn ? 'is-on' : ''} ${isSolo ? 'is-solo' : ''}`}
+              data-testid={`pane-toggle-${pane.id}`}
+              style={{ ['--pane-accent' as any]: pane.accent }}
+              onClick={() => onTogglePane(pane.id)}
+              title={pane.title}
+            >
+              <span className="static-pane-dot" />
+              {pane.icon}
+              <span>{pane.label}</span>
+            </button>
+          );
+        })}
 
-      {totalFilesCount > 0 && (
-        <span
-          className={`navbar-verify-badge ${allFilesVerified ? 'exact' : ''}`}
-          data-testid="navbar-verified-files-badge"
-          title={`${verifiedFilesCount} of ${totalFilesCount} file(s) verified against _map.md attributes${framesCount > 0 ? ` · ${framesCount} captured frame(s)` : ''}`}
+        <button
+          type="button"
+          className="static-pane-reset-btn"
+          data-testid="pane-layout-reset-btn"
+          onClick={onResetLayout}
+          title="Restore balanced simultaneous 5-pane layout (Explorer + DAG + Live Cam + OCR + Sandbox)"
+          aria-label="Reset simultaneous layout"
         >
-          {allFilesVerified && <CheckCircle2 size={11} />}
-          <span>{verifiedFilesCount}/{totalFilesCount}</span>
-        </span>
-      )}
+          <RotateCcw size={11} />
+        </button>
+      </div>
     </nav>
 
     <div className="navbar-right">
@@ -390,6 +334,7 @@ export interface BackendStatusBannersProps {
   connectionBannerKind: 'none' | 'vite_failover' | 'fastapi_down' | 'both_down';
   backendSupervisorStatus: string | null;
   backendUnreachableReason: string;
+  connectionSync?: ConnectionSyncState;
   onRetryNow: () => void;
 }
 
@@ -398,63 +343,132 @@ export const BackendStatusBanners: React.FC<BackendStatusBannersProps> = ({
   connectionBannerKind,
   backendSupervisorStatus,
   backendUnreachableReason,
+  connectionSync,
   onRetryNow,
-}) => (
-  <>
-    {!backendConnected && (
-      <div
-        data-testid="backend-unreachable-banner"
-        style={{ backgroundColor: '#ff7b7218', borderBottom: '1px solid #ff7b7233', color: '#ff7b72', padding: '6px 16px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'center', fontWeight: 500, flexWrap: 'wrap' }}
-      >
-        <AlertCircle size={14} />
-        <span>
-          {connectionBannerKind === 'both_down'
-            ? 'Vite web server (port 5173) and FastAPI backend (port 8000) unreachable. Retrying...'
-            : (backendSupervisorStatus === 'restarting' || backendSupervisorStatus === 'starting')
-              ? 'FastAPI backend restarting on port 8000. Reconnecting automatically...'
-              : 'FastAPI backend unreachable. Retrying connection to port 8000...'}
-        </span>
-        {backendUnreachableReason && (
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: '#ffa198', opacity: 0.9 }}>
-            ({backendUnreachableReason})
-          </span>
-        )}
-        <button
-          type="button"
-          data-testid="backend-retry-now-btn"
-          onClick={onRetryNow}
-          style={{
-            background: 'rgba(255, 123, 114, 0.16)',
-            border: '1px solid rgba(255, 123, 114, 0.45)',
-            borderRadius: '4px',
-            color: '#ffdcd7',
-            padding: '2px 8px',
-            fontSize: '11px',
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-        >
-          Retry Now
-        </button>
-      </div>
-    )}
+}) => {
+  const phase = connectionSync?.phase ?? (backendConnected ? 'connected' : 'retry_countdown');
+  const countdownSeconds = connectionSync?.countdownSeconds ?? 0;
+  const countdownTotal = Math.max(1, connectionSync?.countdownTotalSeconds ?? 5);
+  const countdownFillPct = Math.max(0, Math.min(100, Math.round((countdownSeconds / countdownTotal) * 100)));
+  const syncPct = Math.max(0, Math.min(100, Math.round(connectionSync?.syncProgressPct ?? 0)));
+  const syncStageLabel = connectionSync?.syncStageLabel || 'Initializing and synchronizing server state...';
+  const syncStepsCompleted = connectionSync?.syncStepsCompleted ?? 0;
+  const syncStepsTotal = connectionSync?.syncStepsTotal ?? 5;
+  const isSyncComplete = syncPct >= 100;
 
-    {backendConnected && connectionBannerKind === 'vite_failover' && (
-      <div
-        data-testid="vite-failover-banner"
-        style={{ backgroundColor: '#d2992218', borderBottom: '1px solid #d2992244', color: '#e3b341', padding: '6px 16px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'center', fontWeight: 500, flexWrap: 'wrap' }}
-      >
-        <AlertTriangle size={14} />
-        <span>Vite dev server (port 5173) unreachable — Live failover active directly on FastAPI port 8000.</span>
-        {backendUnreachableReason && (
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: '#f2cc60', opacity: 0.9 }}>
-            ({backendUnreachableReason})
-          </span>
-        )}
-      </div>
-    )}
-  </>
-);
+  return (
+    <>
+      {/* Phase 1: Startup — calm establishing state (NEVER shows a harsh failure wall on load) */}
+      {phase === 'establishing' && (
+        <div
+          className="conn-banner establishing"
+          data-testid="backend-establishing-banner"
+          data-connection-phase="establishing"
+          title={backendUnreachableReason || 'Establishing initial connection to Rehydrate server'}
+        >
+          <div className="conn-banner-row">
+            <Loader2 size={13} className="spin" color="#38bdf8" />
+            <span className="conn-banner-text">Establishing connection to server...</span>
+            {backendSupervisorStatus && (backendSupervisorStatus === 'starting' || backendSupervisorStatus === 'restarting') && (
+              <span className="conn-status-pill cyan">Server warming up</span>
+            )}
+          </div>
+          <div className="conn-bottom-track">
+            <div className="conn-bottom-shimmer" />
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2: Interrupted — calm live countdown before automatic retry */}
+      {phase === 'retry_countdown' && (
+        <div
+          className="conn-banner countdown"
+          data-testid="backend-unreachable-banner"
+          data-connection-phase="retry_countdown"
+          title={backendUnreachableReason || 'Connection interrupted — automatic retry scheduled'}
+        >
+          <div className="conn-banner-row">
+            <RefreshCw size={13} color="#fbbf24" />
+            <span className="conn-banner-text">
+              Connection interrupted &mdash; Attempting retry connection in{' '}
+              <strong data-testid="backend-retry-countdown-value">{countdownSeconds}</strong>{' '}
+              {countdownSeconds === 1 ? 'second' : 'seconds'}
+            </span>
+            <span className="conn-status-pill amber">
+              Attempt #{Math.max(1, connectionSync?.retryAttempt ?? 1)}
+            </span>
+            <button
+              type="button"
+              className="conn-retry-btn"
+              data-testid="backend-retry-now-btn"
+              onClick={onRetryNow}
+            >
+              Retry Now
+            </button>
+          </div>
+          <div className="conn-bottom-track">
+            <div className="conn-bottom-fill amber" style={{ width: `${countdownFillPct}%` }} />
+          </div>
+        </div>
+      )}
+
+      {/* Phase 3: Countdown exceeded / post-handshake — determinate Data Initialization & State Sync Progress Bar */}
+      {phase === 'initializing_sync' && (
+        <div
+          className={`conn-banner syncing ${isSyncComplete ? 'complete' : ''}`}
+          data-testid="backend-sync-banner"
+          data-connection-phase="initializing_sync"
+        >
+          <div className="conn-banner-row">
+            {isSyncComplete ? (
+              <CheckCircle2 size={13} color="#34d399" />
+            ) : (
+              <Loader2 size={13} className="spin" color="#34d399" />
+            )}
+            <span className="conn-banner-text" data-testid="backend-sync-stage-label">
+              {syncStageLabel}
+            </span>
+            <div className="conn-sync-progress-wrap">
+              <div
+                className="conn-sync-progress-track"
+                role="progressbar"
+                aria-label="Initializing and synchronizing server state"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={syncPct}
+                data-testid="backend-sync-progress-bar"
+              >
+                <div className="conn-sync-progress-fill" style={{ width: `${syncPct}%` }} />
+              </div>
+              <span className="conn-sync-pct" data-testid="backend-sync-pct">{syncPct}%</span>
+              <span className="conn-status-pill emerald">
+                {syncStepsCompleted}/{syncStepsTotal}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Direct FastAPI Failover (Vite dev proxy unavailable while :8000 is healthy) */}
+      {backendConnected && phase === 'connected' && connectionBannerKind === 'vite_failover' && (
+        <div
+          className="conn-banner failover"
+          data-testid="vite-failover-banner"
+        >
+          <div className="conn-banner-row">
+            <AlertTriangle size={13} color="#e3b341" />
+            <span className="conn-banner-text">
+              Vite dev server (port 5173) unreachable &mdash; Live failover active directly on FastAPI port 8000.
+            </span>
+            {backendUnreachableReason && (
+              <span className="conn-detail-note">({backendUnreachableReason})</span>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
 
 export interface ProjectsCollapsedRailProps {
   projectGroups: ProjectBundleGroup[];

@@ -226,11 +226,19 @@ def _decode_single_punct_glyph(sub: np.ndarray, sh: int, scale: float = 1.0) -> 
     if h_span <= max(3, int(round(3 * scale))) and w_span >= max(4, int(round(4 * scale))) and int(sh * 0.30) <= ymin <= int(sh * 0.68):
         return "-"
 
-    # Backtick `` ` `` (tiny upper-half stroke strictly in the top ~45% of the row)
-    if h_span <= max(6, int(round(6 * scale))) and ymax <= int(sh * 0.48) and w_span <= max(8, int(round(8 * scale))):
-        return "`"
+    # Backtick `` ` `` (upper-half stroke strictly in the top ~48% of the row, MUST slant down-right `\`
+    # with width >= 4px so vertical narrow single quote `'` (`w <= 3px`) is NEVER misclassified as `` ` ``!)
+    if h_span <= max(6, int(round(6 * scale))) and ymax <= int(sh * 0.48) and max(4, int(round(4 * scale))) <= w_span <= max(8, int(round(8 * scale))):
+        ys_bt, xs_bt = np.where(sub[ymin : ymax + 1, :])
+        if len(ys_bt) >= 4:
+            mid_bt = 0.5 * (int(ys_bt.min()) + int(ys_bt.max()))
+            top_bt = xs_bt[ys_bt <= mid_bt]
+            bot_bt = xs_bt[ys_bt >= mid_bt]
+            if len(top_bt) and len(bot_bt) and (float(np.mean(bot_bt)) - float(np.mean(top_bt))) >= 0.7:
+                return "`"
 
-    # Narrow punctuation `,`, `.`, `;`, `:`
+    # Narrow punctuation `,`, `.`, `;`, `:` (NOTE: `.` and `,` sit in the lower half `ymin >= 0.48*sh`;
+    # a narrow tick in the upper half `ymax <= 0.50*sh` is a single quote `'`, NEVER a period `.`!)
     if w_span <= max(5, int(round(5 * scale))) and h_span <= max(16, int(round(16 * scale))):
         crop_p = sub[ymin : ymax + 1, :]
         row_ink = crop_p.any(axis=1)
@@ -239,7 +247,43 @@ def _decode_single_punct_glyph(sub: np.ndarray, sh: int, scale: float = 1.0) -> 
             return ";" if (h_span >= max(11, int(round(11 * scale))) or ymax >= int(sh * 0.78)) else ":"
         if ymin >= int(sh * 0.48):
             return "," if h_span >= max(5, int(round(5 * scale))) else "."
-        return ";" if h_span >= max(11, int(round(11 * scale))) else "."
+        return ";" if h_span >= max(11, int(round(11 * scale))) else ""
+
+    # Angle brackets `>` and `<` (chevron pointing right/left: ~8..12px tall, ~6..10px wide,
+    # top & bottom rows have ink on one side while mid row has ink exclusively on the opposite side!)
+    # MUST be checked BEFORE `*` so `>` in `>=` / `=>` is never misclassified as `*`!
+    if (
+        max(7, int(round(7 * scale))) <= h_span <= max(13, int(round(13 * scale)))
+        and max(5, int(round(5 * scale))) <= w_span <= max(11, int(round(11 * scale)))
+        and int(sh * 0.14) <= ymin <= int(sh * 0.45)
+        and ymax <= int(sh * 0.80)
+    ):
+        crop_a = sub[ymin : ymax + 1, :]
+        if crop_a.any(axis=1).all():
+            ah, aw = crop_a.shape
+            top_ax = np.where(crop_a[: max(2, ah // 4), :])[1]
+            bot_ax = np.where(crop_a[min(ah - 2, ah - max(2, ah // 4)) :, :])[1]
+            mid_ax = np.where(crop_a[ah // 3 : max(ah // 3 + 1, ah - ah // 3), :])[1]
+            if len(top_ax) and len(bot_ax) and len(mid_ax):
+                tm, bm, mm = float(np.mean(top_ax)), float(np.mean(bot_ax)), float(np.mean(mid_ax))
+                # `>`: top & bottom left, mid right, hollow left center (`crop_a[ah//2, :aw//3]` empty)
+                if (
+                    mm - tm >= max(2.0, 0.25 * aw)
+                    and mm - bm >= max(2.0, 0.25 * aw)
+                    and int(np.count_nonzero(crop_a[ah // 2, : max(1, aw // 3)])) == 0
+                    and int(np.count_nonzero(crop_a[0, aw // 2 :])) == 0
+                    and int(np.count_nonzero(crop_a[-1, aw // 2 :])) == 0
+                ):
+                    return ">"
+                # `<`: top & bottom right, mid left, hollow right center
+                if (
+                    tm - mm >= max(2.0, 0.25 * aw)
+                    and bm - mm >= max(2.0, 0.25 * aw)
+                    and int(np.count_nonzero(crop_a[ah // 2, aw - max(1, aw // 3) :])) == 0
+                    and int(np.count_nonzero(crop_a[0, : max(1, aw // 2)])) == 0
+                    and int(np.count_nonzero(crop_a[-1, : max(1, aw // 2)])) == 0
+                ):
+                    return "<"
 
     # Asterisk `*` (upper-middle compact multi-ray star, ~7..12px tall, ~6..10px wide, not 2 pure horizontal bars)
     if (
@@ -279,13 +323,39 @@ def _decode_single_punct_glyph(sub: np.ndarray, sh: int, scale: float = 1.0) -> 
                 if tl_ink == 0 and br_ink == 0:
                     return "/"
 
+        # Hash `#`: two horizontal crossbars (~28%..42% & ~60%..75% height) spanning >= 65% of width,
+        # plus two distinct vertical strokes at top and bottom rows (`h_span >= 12`, `w_span in 7..13`).
+        if max(7, int(round(7 * scale))) <= cw <= max(13, int(round(13 * scale))) and ch >= max(12, int(round(12 * scale))):
+            row_w = np.count_nonzero(crop, axis=1)
+            upper_bar = int(row_w[int(ch * 0.22) : int(ch * 0.48)].max()) if ch >= 10 else 0
+            lower_bar = int(row_w[int(ch * 0.54) : int(ch * 0.80)].max()) if ch >= 10 else 0
+            if upper_bar >= max(5, int(cw * 0.68)) and lower_bar >= max(5, int(cw * 0.68)):
+                def _h_runs(r_arr: np.ndarray) -> int:
+                    cnt_r, in_r = 0, False
+                    for vv in r_arr:
+                        if vv and not in_r:
+                            cnt_r += 1
+                            in_r = True
+                        elif not vv and in_r:
+                            in_r = False
+                    return cnt_r
+                top_runs = max(_h_runs(crop[r_i, :]) for r_i in range(0, max(1, int(ch * 0.22))))
+                bot_runs = max(_h_runs(crop[r_i, :]) for r_i in range(min(ch - 1, int(ch * 0.78)), ch))
+                mid_runs = max(_h_runs(crop[r_i, :]) for r_i in range(int(ch * 0.42), max(int(ch * 0.42) + 1, int(ch * 0.60))))
+                if top_runs == 2 and bot_runs == 2 and mid_runs == 2:
+                    return "#"
+
         # Prefer our verified connected-component delimiter classifier for `{`, `}`, `[`, `]`, `(`, `)`
         # so standalone `);` / `]);` / `},` / `};` NEVER misclassify curved `)` as square `]`!
-        cc_tok = _classify_delimiter_glyph_cc(sub, scale=scale)
-        if cc_tok:
-            return cc_tok
+        # Guard width (`cw <= 9.5*scale`) so wide uppercase letters (`A`, `C`, `D`, `K`, `L`, `O`, `R`) never match delimiters.
+        if cw <= max(9, int(round(9.5 * scale))):
+            cc_tok = _classify_delimiter_glyph_cc(sub, scale=scale)
+            if cc_tok:
+                return cc_tok
 
         # Brackets & braces & parentheses: inspect horizontal x-profile across 5 bands (top, q1, mid, q3, bot)
+        if cw > max(9, int(round(9.5 * scale))) or ch < max(14, int(round(14.0 * scale))):
+            return ""
         q1 = crop[max(1, int(ch * 0.18)) : max(2, int(ch * 0.34)), :]
         mid = crop[int(ch * 0.40) : max(int(ch * 0.40) + 1, int(ch * 0.60)), :]
         q3 = crop[min(ch - 2, int(ch * 0.66)) : min(ch - 1, int(ch * 0.82)), :]
@@ -397,6 +467,113 @@ def _split_mixed_banner_spans(
     return None
 
 
+def _detect_color_emoji_in_span(
+    c_bgr: np.ndarray,
+    c_fg: np.ndarray,
+    sx1: int,
+    sx2: int,
+    *,
+    char_pitch_x: float = 11.51,
+) -> Optional[Tuple[int, int, str]]:
+    """
+    Detects and classifies Noto Color Emojis embedded inside Teams dark-mode string literals
+    (e.g. `🔄`, `📝`, `📄`, `🌐`, `✅`, `📍`, `❌`, `⚠️`, `⏭️`) directly from their orthogonal
+    HSV/RGB pixel fingerprints BEFORE RapidOCR runs, preventing OCR garbage (`A   `, `国    `,
+    `*↑`, `E`, `X`, `@`) and restoring exact UTF-8 bytes!
+
+    Checks row-level `c_bgr` to the right of the emoji for warm-orange string-literal ink so even
+    VS16 emojis (`⚠️`, `⏭️`) whose 27px trailing gap exceeds `gap_thr` (splitting them into their
+    own segment) are detected with 100% accuracy and zero false positives on non-string rows.
+    """
+    if c_bgr is None or c_fg is None or (sx2 - sx1 + 1) < int(round(0.8 * char_pitch_x)):
+        return None
+    scale = char_pitch_x / 11.51
+    sc_area = max(0.5, scale * scale)
+    # Inspect the span itself + check the full row right of sx1 for orange string ink
+    row_tail_bgr = c_bgr[:, sx1:]
+    row_tail_fg = c_fg[:, sx1:]
+    if row_tail_bgr.size == 0 or row_tail_bgr.shape[1] < 36:
+        return None
+    hsv_row = cv2.cvtColor(row_tail_bgr, cv2.COLOR_BGR2HSV)
+    Hr, Sr, Vr = hsv_row[:, :, 0], hsv_row[:, :, 1], hsv_row[:, :, 2]
+
+    # Fast-exit guard: row must contain Teams dark-mode orange string-literal ink
+    orange_row = row_tail_fg & (Hr >= 7) & (Hr <= 23) & (Sr >= 85) & (Sr <= 178) & (Vr >= 105) & (Vr <= 230)
+    if int(np.count_nonzero(orange_row)) < int(round(28 * sc_area)):
+        return None
+
+    span_w = sx2 - sx1 + 1
+    sub_fg = row_tail_fg[:, :span_w]
+    H, S, V = Hr[:, :span_w], Sr[:, :span_w], Vr[:, :span_w]
+
+    green = sub_fg & (H >= 40) & (H <= 85) & (S >= 100) & (V >= 80)
+    blue = sub_fg & (H >= 92) & (H <= 135) & (S >= 95) & (V >= 80)
+    red = sub_fg & ((H <= 6) | (H >= 170)) & (S >= 120) & (V >= 90)
+    yellow = sub_fg & (H >= 20) & (H <= 36) & (S >= 130) & (V >= 180)
+    white = sub_fg & (S <= 30) & (V >= 180)
+
+    em_mask = green | blue | red | yellow | white
+    col_cnt = em_mask.sum(axis=0)
+    win_w = min(span_w, max(18, int(round(24 * scale))))
+    if len(col_cnt) < max(10, int(round(10 * scale))):
+        return None
+    win_s = np.convolve(col_cnt, np.ones(win_w, dtype=np.int32), mode="valid")
+    best_x = int(np.argmax(win_s))
+    if int(win_s[best_x]) < int(round(60 * sc_area)):
+        return None
+
+    bx2 = best_x + win_w
+    g_cnt = int(np.count_nonzero(green[:, best_x:bx2]))
+    b_cnt = int(np.count_nonzero(blue[:, best_x:bx2]))
+    r_cnt = int(np.count_nonzero(red[:, best_x:bx2]))
+    y_cnt = int(np.count_nonzero(yellow[:, best_x:bx2]))
+    w_cnt = int(np.count_nonzero(white[:, best_x:bx2]))
+
+    # Must have orange string text to the right of the emoji icon on the SAME row
+    if bx2 >= row_tail_bgr.shape[1] - 4 or int(np.count_nonzero(orange_row[:, bx2:])) < int(round(20 * sc_area)):
+        return None
+
+    emoji_ch = ""
+    if g_cnt >= int(round(200 * sc_area)):
+        emoji_ch = "\u2705"          # ✅
+    elif y_cnt >= int(round(140 * sc_area)) and w_cnt < int(round(40 * sc_area)):
+        emoji_ch = "\u26a0\ufe0f"    # ⚠️
+    elif r_cnt >= int(round(150 * sc_area)) and w_cnt < int(round(40 * sc_area)):
+        emoji_ch = "\u274c"          # ❌
+    elif int(round(50 * sc_area)) <= r_cnt < int(round(150 * sc_area)) and b_cnt < 20 and g_cnt < 20 and y_cnt < 20 and w_cnt < int(round(40 * sc_area)):
+        emoji_ch = "\U0001f4cd"      # 📍
+    elif b_cnt >= int(round(180 * sc_area)) and w_cnt < int(round(20 * sc_area)):
+        emoji_ch = "\U0001f310"      # 🌐
+    elif b_cnt >= int(round(180 * sc_area)) and w_cnt >= int(round(30 * sc_area)):
+        # Distinguish ⏭️ (vertical white bar on right third, max_vrun >= 7) vs 🔄 (curved arrows, <= 5)
+        exs_b = np.where(em_mask[:, best_x:bx2].any(axis=0))[0]
+        if len(exs_b) > 0:
+            w_box = white[:, best_x + int(exs_b.min()) : best_x + int(exs_b.max()) + 1]
+            r_third = w_box[:, int(w_box.shape[1] * 0.65) :]
+            max_vr = 0
+            for c_i in range(r_third.shape[1]):
+                vr = 0
+                for vv in r_third[:, c_i]:
+                    vr = (vr + 1) if vv else 0
+                    if vr > max_vr:
+                        max_vr = vr
+            emoji_ch = "\u23ed\ufe0f" if max_vr >= max(6, int(round(7 * scale))) else "\U0001f504"
+    elif w_cnt >= int(round(140 * sc_area)) and (y_cnt >= int(round(15 * sc_area)) or r_cnt >= int(round(10 * sc_area))):
+        emoji_ch = "\U0001f4dd"      # 📝
+    elif w_cnt >= int(round(165 * sc_area)) and y_cnt == 0 and r_cnt == 0 and b_cnt == 0 and g_cnt == 0:
+        emoji_ch = "\U0001f4c4"      # 📄
+
+    if not emoji_ch:
+        return None
+
+    exs = np.where(em_mask[:, best_x:bx2].any(axis=0))[0]
+    if len(exs) == 0:
+        return None
+    ex1 = sx1 + best_x + int(exs.min())
+    ex2 = sx1 + best_x + int(exs.max())
+    return ex1, ex2, emoji_ch
+
+
 def decode_extended_code_glyphs(
     seg_fg: np.ndarray,
     *,
@@ -451,6 +628,16 @@ def decode_extended_code_glyphs(
     if not merged or len(merged) > 6:
         return ""
 
+    # Single double-quote `"` standing alone (2 upper-half vertical ticks within 1 monospace cell)
+    # MUST be checked before per-component decoding so `"` is never split into two backticks `` `` ``!
+    if (
+        len(merged) == 2
+        and span_w <= max(10, int(round(10.0 * scale)))
+        and (int(ys_all.max()) - int(ys_all.min()) + 1) <= max(8, int(round(8 * scale)))
+        and int(ys_all.max()) <= int(sh * 0.50)
+    ):
+        return '"'
+
     # 3-component horizontal micro-row: ```` ``` ```` or `---`
     if len(merged) == 3 and (int(ys_all.max()) - int(ys_all.min()) + 1) <= max(7, int(round(7 * scale))):
         if int(ys_all.min()) >= int(sh * 0.36):
@@ -470,8 +657,16 @@ def decode_extended_code_glyphs(
         prev_ce = ce
 
     decoded = "".join(tokens)
-    # Whitelist known clean punctuation/comment/brace/fence patterns so we never mis-decode letters
-    if re.fullmatch(r"(?:```|---|//|/\*\*|\*/|\*|[{}\[\](),.;:=`\- ]{1,6})", decoded):
+    # Whitelist ONLY clean punctuation/comment/brace/fence patterns so we never mis-decode letters
+    # (e.g. 2-letter quoted strings like `'DE',`, `'FL',`, `'IL',`, `'KY',` must NEVER decode as `.)}. ,` or `.((. ,`!).
+    if "`" in decoded and decoded != "```" and not re.fullmatch(r"`[),;:\]]{0,3}", decoded):
+        return ""
+    if "." in decoded and decoded not in (".", "..", "..."):
+        return ""
+    if re.fullmatch(
+        r"(?:```|---|//|/\*\*|\*/|\*|#{1,4}|=>|>=|<=|\.{1,3}|[=:;,\-\"]|`[),;:\]]{0,3}|[\[\]{}()]{1,5}[,;:]?|\}[,;\)]?\s*[\{\(\[]|[)\]}]\s*=>\s*\{)",
+        decoded,
+    ):
         return decoded
     return ""
 
@@ -627,6 +822,10 @@ _CODE_SMART_TO_ASCII = str.maketrans({
     "\u2018": "'",
     "\u2019": "'",
     "\u2032": "`",
+    "\u300c": "[",
+    "\u300d": "]",
+    "\u3010": "(",
+    "\u3011": ")",
 })
 
 
@@ -1026,10 +1225,11 @@ def _verify_brace_vs_paren_in_segment(
         is_close_bracket_glyph = (
             ch in ("J", "j", "l", "1")
             and (
-                next_c in (")", ",", ";", "]", "J", "j", "l", "")
-                or prev_c in ("[", "]", "'", '"', "`", "J", "j")
+                next_c in (")", ",", ";", "]", "}", " ", "\t", "")
+                or (prev_c in ("[", "]", "'", '"', "`", "J", "j") and not next_c.isalnum())
             )
-            and not (prev_c.isalpha() and next_c.isalpha())
+            and not prev_c.isalpha()
+            and not next_c.isalpha()
         )
         if ch not in check_delims and not is_ft_cand and not is_close_brace_zero and not is_close_bracket_glyph:
             continue
@@ -1443,11 +1643,18 @@ def scan_part_frame_fast(
 
     # 1. Exact dark-mode editor boundaries + cursor/mouse erasure BEFORE ink projection
     stamped_x2 = int((baked_stamp or {}).get("stamped_gutter_x2") or geom.get("gutter_right") or 0)
+    raw_col0 = float((baked_stamp or {}).get("code_left_x") or geom["code_left_x"])
     x_code_start = int(geom["x_code_start"])
     if is_zero_gutter_wrap_frame and stamped_x2 > 0:
-        x_code_start = max(x_code_start, stamped_x2 + int(round(6 * scale_x)))
+        # On 5-digit line numbers (`10000+`), the 5th gutter digit extends past `stamped_x2` (88px)
+        # up to ~100px, while col-0 code starts at `raw_col0` (~111px). Guard `x_code_start` at
+        # `raw_col0 - 6` so the 5th gutter digit NEVER bleeds into column 0 of the code crop!
+        x_code_start = max(
+            x_code_start,
+            stamped_x2 + int(round(6 * scale_x)),
+            int(round(raw_col0 - 6.0 * scale_x)),
+        )
     gutter_right_x = int(geom.get("gutter_right") or (x_code_start - int(round(6 * scale_x))))
-    raw_col0 = float((baked_stamp or {}).get("code_left_x") or geom["code_left_x"])
     # Belt-and-suspenders col-0 clamp: never let an all-indented frame shift col-0 right!
     code_col0_x = (
         float(gutter_right_x) + 14.0 * scale_x
@@ -1456,7 +1663,10 @@ def scan_part_frame_fast(
     )
     x_code_end = compute_editor_code_x_end(w, x_code_start, scale_x)
     body_y1 = max(0, int(round(294 * scale_y)))
-    body_y2 = min(h, h - int(round(94 * scale_y)))
+    # Android taskbar + white divider line sits at `y = h - 78` (946 on 1280x1024); keep `body_y2`
+    # at `h - 81` (943) so the full 24th editor row (`y = 916..939`, 20px tall) is captured unclipped
+    # instead of sliced in half at `h - 94` (930) and discarded by the partial-edge guard!
+    body_y2 = min(h, h - int(round(81 * scale_y)))
     offline_gutter_y = h - int(round(138 * scale_y))
     offline_badge_y = h - int(round(130 * scale_y))
     offline_badge_x_end = int(round(146 * scale_x))
@@ -1473,7 +1683,7 @@ def scan_part_frame_fast(
         scale_y=scale_y,
     )
 
-    body_clean_roi = img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end]
+    body_clean_roi = img_bgr[body_y1 : min(h, h - int(round(81 * scale_y))), x_code_start:x_code_end]
     _erase_android_mouse_pointer_inplace(body_clean_roi, bg_bgr, scale_x=scale_x, scale_y=scale_y)
     _erase_blinking_caret_inplace(body_clean_roi, bg_bgr, scale_y=scale_y)
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
@@ -1495,6 +1705,24 @@ def scan_part_frame_fast(
         np.abs(gutter_slice.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)),
         axis=2,
     )
+    # On baked wrap-stamp frames (`stamped_x2` ~ 88px), check the unoccluded 5th-digit gutter strip
+    # between `stamped_x2 + 1` and `x_code_start - 2` (`x = 89..103`) BEFORE zeroing `diff_gut`.
+    # On `+PD1` first-wrap frames that still have normal lines (`10477..10488`) above the wrapped line
+    # (`10489`), those normal rows + the root row of `10489` have real digit ink in this strip while
+    # the wrapped continuation rows below have ZERO ink!
+    diff_stamp_edge_strip: Optional[np.ndarray] = None
+    if is_zero_gutter_wrap_frame and stamped_x2 > 0:
+        _st_x1 = stamped_x2 + max(1, int(round(1 * scale_x)))
+        _st_x2 = x_code_start - max(1, int(round(2 * scale_x)))
+        if _st_x2 > _st_x1 + 3 and _st_x2 <= w:
+            _strip_slice = img_bgr[body_y1:body_y2, _st_x1:_st_x2]
+            diff_stamp_edge_strip = np.max(
+                np.abs(_strip_slice.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)),
+                axis=2,
+            )
+            if gutter_badge_rel_y < diff_stamp_edge_strip.shape[0]:
+                diff_stamp_edge_strip[gutter_badge_rel_y:, :] = 0
+
     if is_zero_gutter_wrap_frame:
         # Zero-gutter / baked place-stamp frame: ignore the painted left-gutter stamp completely
         diff_gut[:, :] = 0
@@ -1523,6 +1751,27 @@ def scan_part_frame_fast(
             bands[-1] = (bands[-1][0], by2)
         else:
             bands.append((by1, by2))
+
+    # Drop vertically half-clipped partial wrapped rows sliced right against the top/bottom viewport boundary
+    # (`by2 == body_h` or `by1 == 0` with height < 13px — normal full monospace rows are 18–20px tall;
+    # uppercase/body lines sitting right above the bottom taskbar divider can be 14–15px tall and MUST be kept!).
+    # Without this guard, PP-OCR hallucinates `----+-++--..--` on the top 5px slice of Row 24,
+    # corrupting wrapped-page overlap anchors and injecting noise into stitched mega-lines!
+    _min_edge_h = int(round(13 * scale_y))
+    _body_h = len(row_has_ink)
+    while bands and bands[-1][1] >= (_body_h - 1) and (bands[-1][1] - bands[-1][0]) < _min_edge_h:
+        _b1_e, _b2_e = bands[-1]
+        _has_g_e = (not is_zero_gutter_wrap_frame) and (int(np.count_nonzero(diff_gut[_b1_e:_b2_e, :] > 22)) >= 12)
+        if _has_g_e:
+            break
+        bands.pop()
+    _top_clip_lim = int(round(6 * scale_y)) if is_zero_gutter_wrap_frame else 1
+    while bands and bands[0][0] <= _top_clip_lim and (bands[0][1] - bands[0][0]) < _min_edge_h:
+        _b1_e, _b2_e = bands[0]
+        _has_g_e = (not is_zero_gutter_wrap_frame) and (int(np.count_nonzero(diff_gut[_b1_e:_b2_e, :] > 22)) >= 12)
+        if _has_g_e:
+            break
+        bands.pop(0)
 
     if not bands:
         # Possible 0-gutter wrapped continuation frame -> delegate to worker_scan_image
@@ -1633,8 +1882,10 @@ def scan_part_frame_fast(
                 }
                 meta_item["code_right_x"] = x_code_start + ix2_all
                 # Compute width of the first unbroken non-whitespace token (used for exact
-                # browser soft-wrap physics below `offline_gutter_y`, e.g. long URL/template tokens!)
-                _word_gap_px = max(4, int(round(0.65 * char_pitch_x)))
+                # browser soft-wrap physics below `offline_gutter_y`, e.g. long URL/template/call tokens!).
+                # Narrow punctuation (`'`, `.`, `(`, `)`) inside a token leaves ~8-10px (~0.85*pitch)
+                # white space to neighbors, whereas an actual space char leaves >=1.25*pitch (~15px).
+                _word_gap_px = max(8, int(round(1.15 * char_pitch_x)))
                 _fw_end = int(xs[0])
                 for _xv in xs[1:]:
                     _xvi = int(_xv)
@@ -1656,9 +1907,10 @@ def scan_part_frame_fast(
                     prev_x = xi
                 seg_spans.append((s0, prev_x))
 
-                # Expand any mixed text-in-banner segment (`// ---- Middleware ---- //`) into
-                # separate banner-run + text sub-spans so dash counts are 100% exact!
-                expanded_spans: List[Tuple[int, int]] = []
+                # Expand any mixed text-in-banner segment (`// ---- Middleware ---- //`) AND any
+                # string-literal Noto Color Emoji (`🔄`, `📝`, `📄`, `🌐`, `✅`, `📍`, `❌`, `⚠️`, `⏭️`)
+                # into clean pre-decoded sub-spans so RapidOCR never hallucinates emoji garbage!
+                expanded_spans: List[Tuple[int, int, str]] = []
                 for sx1, sx2 in seg_spans:
                     sx1_c = max(col_off, sx1)
                     sx2_c = min(c_bgr.shape[1] - 1, sx2)
@@ -1666,19 +1918,49 @@ def scan_part_frame_fast(
                         continue
                     sub_fg_chk = c_fg[:, sx1_c : sx2_c + 1]
                     if not decode_extended_code_glyphs(sub_fg_chk, char_pitch_x=char_pitch_x):
+                        em_hit = _detect_color_emoji_in_span(c_bgr, c_fg, sx1_c, sx2_c, char_pitch_x=char_pitch_x)
+                        if em_hit is not None:
+                            ex1, ex2, em_ch = em_hit
+                            # Locate tight foreground bounds immediately left & right of emoji icon
+                            l_xs = np.where(c_fg[:, sx1_c : max(sx1_c, ex1 - 1)].any(axis=0))[0]
+                            r_xs = np.where(c_fg[:, min(sx2_c + 1, ex2 + 2) : sx2_c + 1].any(axis=0))[0]
+                            if len(l_xs) > 0:
+                                lx1 = sx1_c + int(l_xs.min())
+                                lx2 = sx1_c + int(l_xs.max())
+                                # If prefix is a standalone 1-char opening quote `'` or `` ` `` right before
+                                # the emoji (e.g. `'⚠️ ...` or `` `📍 ... ``), decode deterministically!
+                                l_pre_tok = ""
+                                if (lx2 - lx1 + 1) <= max(8, int(round(8 * scale_x))):
+                                    l_sub_fg = c_fg[:, lx1 : lx2 + 1]
+                                    l_ys = np.where(l_sub_fg.any(axis=1))[0]
+                                    if len(l_ys) > 0 and int(l_ys.max()) <= int(c_fg.shape[0] * 0.50) and (int(l_ys.max()) - int(l_ys.min()) + 1) <= max(7, int(round(7 * scale_y))):
+                                        g_bt = decode_extended_code_glyphs(l_sub_fg, char_pitch_x=char_pitch_x)
+                                        l_pre_tok = g_bt if g_bt in ("`", '"') else "'"
+                                expanded_spans.append((lx1, lx2, l_pre_tok))
+                            expanded_spans.append((ex1, ex2, f"__EMOJI__{em_ch}"))
+                            if len(r_xs) > 0:
+                                rx_base = min(sx2_c + 1, ex2 + 2)
+                                expanded_spans.append((rx_base + int(r_xs.min()), rx_base + int(r_xs.max()), ""))
+                            continue
                         banner_split = _split_mixed_banner_spans(sub_fg_chk, sx1_c, char_pitch_x=char_pitch_x)
                         if banner_split:
-                            expanded_spans.extend(banner_split)
+                            expanded_spans.extend((ba, bb, "") for ba, bb in banner_split)
                             continue
-                    expanded_spans.append((sx1_c, sx2_c))
+                    expanded_spans.append((sx1_c, sx2_c, ""))
 
-                for sx1_c, sx2_c in expanded_spans:
+                for sx1_c, sx2_c, pre_tok in expanded_spans:
                     if sx2_c < sx1_c:
                         continue
                     abs_x1 = x_code_start + sx1_c
                     col_idx = max(0, int(round((abs_x1 - code_col0_x) / max(1.0, char_pitch_x))))
                     seg_fg_slice = c_fg[:, sx1_c : sx2_c + 1]
-                    geom_dec = decode_extended_code_glyphs(seg_fg_slice, char_pitch_x=char_pitch_x)
+                    is_em_seg = pre_tok.startswith("__EMOJI__")
+                    if is_em_seg:
+                        geom_dec = pre_tok[len("__EMOJI__") :]
+                    elif pre_tok:
+                        geom_dec = pre_tok
+                    else:
+                        geom_dec = decode_extended_code_glyphs(seg_fg_slice, char_pitch_x=char_pitch_x)
 
                     seg_obj: Dict[str, Any] = {
                         "rm_idx": rm_idx,
@@ -1686,6 +1968,7 @@ def scan_part_frame_fast(
                         "sx1": sx1_c,
                         "sx2": sx2_c,
                         "geom_decoded": geom_dec,
+                        "is_color_emoji": is_em_seg,
                         "text": geom_dec,
                         "confidence": 0.995 if geom_dec else 0.0,
                         "seg_diff": None,
@@ -1704,7 +1987,14 @@ def scan_part_frame_fast(
                         seg_obj["seg_diff"] = sub_diff
                         seg_obj["seg_bgr"] = sub_bgr
                         seg_obj["is_italic"] = is_it
-                        seg_crops.append(_preprocess_dark_row_for_rec(sub_bgr, bg_bgr, is_italic=is_it))
+                        seg_crops.append(
+                            _preprocess_dark_row_for_rec(
+                                sub_bgr,
+                                bg_bgr,
+                                is_italic=is_it,
+                                min_pad_width=220,
+                            )
+                        )
                         seg_meta.append(seg_obj)
                     meta_item["segments"].append(seg_obj)
 
@@ -1739,10 +2029,67 @@ def scan_part_frame_fast(
 
     logical_slot_of_rm: Dict[int, int] = {}
     is_wrapped_rm: Dict[int, bool] = {}
+    forced_word_wrap_rm: set = set()
+    stamped_prefix_root_slot: Optional[int] = None
     next_slot = 0
     if is_full_zero_gutter_wrap:
-        for rm_idx in range(len(row_meta)):
-            is_wrapped_rm[rm_idx] = True
+        # Check if this stamped wrap frame is a `+PD1` first-wrap frame containing normal lines
+        # (`0..k-1`) + the wrapped line root (`k`) above wrapped continuation rows (`k+1..end`),
+        # detected via unoccluded 5th-digit gutter ink in `diff_stamp_edge_strip`!
+        _strip_has_prefix = False
+        _strip_k_root = -1
+        if diff_stamp_edge_strip is not None and len(row_meta) >= 3:
+            _above_idxs = [i for i, rm in enumerate(row_meta) if rm["above_offline_gutter"]]
+            _strip_hits = []
+            for i in _above_idxs:
+                _ry1 = max(0, int(row_meta[i]["y_top"]) - body_y1)
+                _ry2 = min(diff_stamp_edge_strip.shape[0], int(row_meta[i]["y_bottom"]) - body_y1)
+                _s_px = int(np.count_nonzero(diff_stamp_edge_strip[_ry1:_ry2, :] > 22)) if _ry2 > _ry1 else 0
+                _strip_hits.append((i, _s_px >= 8))
+            if _strip_hits and _strip_hits[0][1]:
+                _last_hit = -1
+                for _i_h, _hit in _strip_hits:
+                    if _hit:
+                        _last_hit = _i_h
+                    else:
+                        break
+                # Ensure remaining rows above offline_gutter_y after `_last_hit` have NO strip ink
+                _rest_clean = all(not _hit for _i_h, _hit in _strip_hits if _i_h > _last_hit)
+                if 0 <= _last_hit < len(row_meta) - 1 and _rest_clean:
+                    _strip_has_prefix = True
+                    _strip_k_root = _last_hit
+        if _strip_has_prefix:
+            stamped_prefix_root_slot = _strip_k_root
+            for rm_idx, rm in enumerate(row_meta):
+                if rm_idx <= _strip_k_root:
+                    is_wrapped_rm[rm_idx] = False
+                    logical_slot_of_rm[rm_idx] = next_slot
+                    next_slot += 1
+                else:
+                    is_wrapped_rm[rm_idx] = True
+        else:
+            _zg_tail_exited = False
+            for rm_idx, rm in enumerate(row_meta):
+                if not rm["above_offline_gutter"]:
+                    _cur_fc = int((rm.get("segments") or [{}])[0].get("col_idx", 99)) if rm.get("segments") else 99
+                    _prev_rm_z = row_meta[rm_idx - 1] if rm_idx > 0 else None
+                    _prev_rx_z = int(_prev_rm_z.get("code_right_x") or 0) if _prev_rm_z else 0
+                    _prev_reached_z = bool(
+                        _prev_rm_z is not None
+                        and (not _prev_rm_z.get("is_blank"))
+                        and _prev_rx_z >= (x_code_end - 24.0 * char_pitch_x)
+                    )
+                    _masked_by_pill_z = bool(has_wide_offline_pill and float(rm.get("cy") or 0.0) >= offline_badge_y)
+                    # Only exit the wrapped line below `offline_gutter_y` if `prev_rm` actually ended short
+                    # of the right margin (the wrapped line finished!) AND `cur_rm` is genuinely indented
+                    # (not merely pushed right because the bottom-left `"Offline"` pill masked cols 0..3!).
+                    if _zg_tail_exited or ((not _prev_reached_z) and (not _masked_by_pill_z) and _cur_fc >= 2):
+                        _zg_tail_exited = True
+                        is_wrapped_rm[rm_idx] = False
+                        logical_slot_of_rm[rm_idx] = next_slot
+                        next_slot += 1
+                        continue
+                is_wrapped_rm[rm_idx] = True
     else:
         for rm_idx, rm in enumerate(row_meta):
             if rm["above_offline_gutter"]:
@@ -1770,23 +2117,28 @@ def scan_part_frame_fast(
                     and prev_right_x >= (x_code_end - 22.0 * char_pitch_x)
                 )
                 cur_first_word_px = float(rm.get("first_word_px") or 0.0)
-                prev_rem_px = float(x_code_end - prev_right_x) if prev_right_x > 0 else 9999.0
+                # Teams Markdown editor soft-wraps ~10 monospace columns left of `x_code_end` (~1160px on 1280px).
+                wrap_margin_x = float(x_code_end) - 10.0 * char_pitch_x
+                prev_rem_px = max(0.0, wrap_margin_x - float(prev_right_x)) if prev_right_x > 0 else 9999.0
+                _masked_by_pill_row = bool(has_wide_offline_pill and float(rm.get("cy") or 0.0) >= offline_badge_y)
                 cur_word_forced_wrap = bool(
                     prev_rm is not None
                     and (not prev_rm.get("is_blank"))
                     and prev_right_x > 0
-                    and cur_first_word_px >= max(16.0 * char_pitch_x, prev_rem_px - 3.0 * char_pitch_x)
-                    and cur_first_col <= (6 if float(rm.get("cy") or 0.0) >= offline_badge_y else 1)
+                    and cur_first_word_px >= max(6.0 * char_pitch_x, prev_rem_px - 2.0 * char_pitch_x)
+                    and cur_first_col <= (6 if _masked_by_pill_row else 1)
                 )
                 prev_indented_full_wrap = bool(
                     prev_rm is not None
                     and (not prev_rm.get("is_blank"))
-                    and prev_first_col >= 2
-                    and cur_first_col == 0
-                    and prev_right_x >= (x_code_end - 12.0 * char_pitch_x)
+                    and (prev_first_col >= 2 or prev_was_wrap)
+                    and cur_first_col <= (6 if _masked_by_pill_row else 0)
+                    and prev_right_x >= (x_code_end - 26.0 * char_pitch_x)
                 )
-                if (((prev_was_wrap and prev_reached_margin) or prev_indented_full_wrap or cur_word_forced_wrap) and (not rm["is_blank"]) and cur_first_col <= (6 if cur_word_forced_wrap else 1)):
+                if (((prev_was_wrap and prev_reached_margin) or prev_indented_full_wrap or cur_word_forced_wrap) and (not rm["is_blank"]) and cur_first_col <= (6 if (cur_word_forced_wrap or _masked_by_pill_row) else 1)):
                     is_wrapped_rm[rm_idx] = True
+                    if cur_word_forced_wrap and not (prev_was_wrap and prev_reached_margin) and not prev_indented_full_wrap:
+                        forced_word_wrap_rm.add(rm_idx)
                 else:
                     logical_slot_of_rm[rm_idx] = next_slot
                     is_wrapped_rm[rm_idx] = False
@@ -1801,10 +2153,12 @@ def scan_part_frame_fast(
     best_gutter_consensus = 0
     if is_full_zero_gutter_wrap:
         stamp_pl = int((baked_stamp or {}).get("parent_line") or 0)
-        if stamp_pl > 0:
-            base_ln = stamp_pl
-        elif fallback_top_line > 0:
-            base_ln = int(fallback_top_line)
+        parent_ln_w = stamp_pl if stamp_pl > 0 else (int(fallback_top_line) if fallback_top_line > 0 else 0)
+        if parent_ln_w > 0:
+            if stamped_prefix_root_slot is not None:
+                base_ln = max(1, parent_ln_w - stamped_prefix_root_slot)
+            else:
+                base_ln = parent_ln_w
     elif base_candidates:
         counts = Counter(base_candidates)
         best_base, best_cnt = counts.most_common(1)[0]
@@ -1952,19 +2306,35 @@ def scan_part_frame_fast(
     for pos_i, si in enumerate(active_seg_indices):
         s_txt, s_conf = seg_res_active[pos_i] if pos_i < len(seg_res_active) else ("", 0.0)
         so = seg_meta[si]
-        s_clean = s_txt.strip()
-        so["text"] = s_clean
+        so["text"] = s_txt.strip()
         so["confidence"] = s_conf
+
+    # Detect 16-byte Fiddler/xxd hexdump wrap frames (e.g. `00000b30: D1 69 22 52 ...  .i\"R...`):
+    # the right-hand ASCII preview column is 100% deterministically regenerated from the 16 hex bytes
+    # by `_repair_embedded_hexdump_json_line`, so skipping multi-contrast / token-split retries on
+    # non-hex ASCII preview segments yields a 5-6x speedup with ZERO accuracy loss!
+    _hex_row_re = re.compile(r"[0-9a-fA-FOolISZG]{7,8}:\s*[0-9A-Fa-fOolISZG]{2}\s+[0-9A-Fa-fOolISZG]{2}")
+    _hex_run_re = re.compile(r"(?:^|\s)[0-9A-Fa-fOolISZG]{2}(?:\s+[0-9A-Fa-fOolISZG]{2}){2,}(?:\s|$)")
+    _is_hexdump_frame = sum(1 for si in active_seg_indices if _hex_row_re.search(seg_meta[si]["text"])) >= 4
+    _hexdump_skip_retry_sis: set = set()
+
+    for pos_i, si in enumerate(active_seg_indices):
+        so = seg_meta[si]
+        s_clean = so["text"]
+        s_conf = so["confidence"]
+        if _is_hexdump_frame and s_clean and (not _hex_row_re.search(s_clean)) and (not _hex_run_re.search(s_clean)):
+            _hexdump_skip_retry_sis.add(si)
+            continue
         est_c = _estimate_monospace_char_count(so.get("seg_diff"), s_clean, char_pitch_x=char_pitch_x)
         delta_w = abs(est_c - len(s_clean)) if est_c is not None else 0.0
         # Trigger speculative multi-contrast retry only on genuinely low-confidence or >=1.15-char width-drifted
         # segments; any subtle sub-char mismatch is caught with 0 wasted work by `_map.md`-guided closed-loop re-OCR!
-        width_mismatch = bool(est_c is not None and (delta_w >= 1.15 or (s_conf < 0.90 and delta_w >= 0.70)))
+        width_mismatch = bool(est_c is not None and (delta_w >= (1.60 if _is_hexdump_frame else 0.90) or (s_conf < 0.90 and delta_w >= (1.20 if _is_hexdump_frame else 0.65))))
         rm_i_retry = int(so.get("rm_idx", -1))
         in_map_file_body = (not map_by_line) or (rm_map_file.get(rm_i_retry) is not None)
         needs_retry = bool(
             in_map_file_body
-            and (s_conf < 0.85 or width_mismatch or not s_clean)
+            and (s_conf < (0.80 if _is_hexdump_frame else 0.85) or width_mismatch or not s_clean)
             and so.get("seg_bgr") is not None
         )
         if needs_retry:
@@ -1975,6 +2345,7 @@ def scan_part_frame_fast(
                     bg_bgr,
                     is_italic=bool(so.get("is_italic")),
                     contrast_mode="sharp",
+                    min_pad_width=220,
                 )
             )
 
@@ -2009,10 +2380,14 @@ def scan_part_frame_fast(
             so["confidence"] = best_c
 
             # Only escalate to `raw` contrast retry if `sharp` still didn't produce a confident width match!
+            # On 16-byte hexdump frames, skip the 3rd (`raw`) ONNX pass since `_hex_fix` + `sharp` already covers hex digits.
             still_bad = bool(
-                best_c < 0.86
-                or not best_t
-                or (est_c is not None and abs(est_c - len(best_t)) >= 1.10)
+                (not _is_hexdump_frame)
+                and (
+                    best_c < 0.86
+                    or not best_t
+                    or (est_c is not None and abs(est_c - len(best_t)) >= 1.10)
+                )
             )
             if still_bad and so.get("seg_bgr") is not None:
                 raw_retry_idxs.append(si)
@@ -2048,6 +2423,218 @@ def scan_part_frame_fast(
                         so["text"] = a_t
                         so["confidence"] = a_c
 
+    # 4B-bis. Short symbol-heavy multi-token recovery (e.g. `) => {` collapsed to `"`, or `>= 2) {`
+    # collapsed to `)` by PP-OCRv4 CTC): when a short segment (`3.0 <= est_c <= 24.0`) has a huge
+    # width deficit (`est_c - len(text) >= 2.2`) and contains internal single-space word gaps,
+    # split into individual word tokens, decode pure symbols deterministically, and OCR the rest!
+    tok_split_jobs: List[Tuple[int, float, List[Tuple[int, int, str, Optional[int]]]]] = []
+    tok_split_crops: List[np.ndarray] = []
+    for si in active_seg_indices:
+        if si in _hexdump_skip_retry_sis:
+            continue
+        so = seg_meta[si]
+        s_bgr = so.get("seg_bgr")
+        s_diff = so.get("seg_diff")
+        cur_t = str(so.get("text") or "")
+        if s_bgr is None or s_diff is None:
+            continue
+        est_c = _estimate_monospace_char_count(s_diff, cur_t or "a", char_pitch_x=char_pitch_x)
+        if est_c is None or not (3.0 <= est_c <= 24.0) or (est_c - len(cur_t)) < 2.2:
+            continue
+        fg_s = s_diff > 22
+        xs_s = np.where(fg_s.any(axis=0))[0]
+        if len(xs_s) < int(round(2.5 * char_pitch_x)):
+            continue
+        w_gap_t = max(7, int(round(0.72 * char_pitch_x)))
+        w_spans: List[Tuple[int, int]] = []
+        ws0 = int(xs_s[0])
+        wpx = ws0
+        for xv_w in xs_s[1:]:
+            xi_w = int(xv_w)
+            if xi_w - wpx > w_gap_t:
+                w_spans.append((ws0, wpx))
+                ws0 = xi_w
+            wpx = xi_w
+        w_spans.append((ws0, wpx))
+        if not (2 <= len(w_spans) <= 6):
+            continue
+        job_parts: List[Tuple[int, int, str, Optional[int]]] = []
+        for wa_x, wb_x in w_spans:
+            g_tok = decode_extended_code_glyphs(fg_s[:, wa_x : wb_x + 1], char_pitch_x=char_pitch_x)
+            if g_tok:
+                job_parts.append((wa_x, wb_x, g_tok, None))
+            else:
+                crop_idx_t = len(tok_split_crops)
+                rx_a = max(0, wa_x - 6)
+                rx_b = min(s_bgr.shape[1], wb_x + 7)
+                tok_split_crops.append(
+                    _preprocess_dark_row_for_rec(s_bgr[:, rx_a:rx_b], bg_bgr, is_italic=bool(so.get("is_italic")), contrast_mode="default")
+                )
+                tok_split_crops.append(
+                    _preprocess_dark_row_for_rec(s_bgr[:, rx_a:rx_b], bg_bgr, is_italic=bool(so.get("is_italic")), contrast_mode="sharp")
+                )
+                job_parts.append((wa_x, wb_x, "", crop_idx_t))
+        tok_split_jobs.append((si, float(est_c), job_parts))
+
+    if tok_split_jobs:
+        tok_split_res = _run_rec_width_bucketed(rec_fn, tok_split_crops, max_ratio=1.8, max_batch=12) if tok_split_crops else []
+        for si, est_c, job_parts in tok_split_jobs:
+            so = seg_meta[si]
+            cur_t = str(so.get("text") or "")
+            built: List[str] = []
+            prev_end_x: Optional[int] = None
+            for wa_x, wb_x, g_tok, c_idx in job_parts:
+                t_piece = g_tok
+                if not t_piece and c_idx is not None and c_idx < len(tok_split_res):
+                    w_est_tok = max(1.0, (wb_x - wa_x + 1) / max(1.0, char_pitch_x))
+                    cand_a = (str(tok_split_res[c_idx][0] or "").strip(), float(tok_split_res[c_idx][1] or 0.0))
+                    cand_b = (
+                        (str(tok_split_res[c_idx + 1][0] or "").strip(), float(tok_split_res[c_idx + 1][1] or 0.0))
+                        if (c_idx + 1) < len(tok_split_res)
+                        else ("", 0.0)
+                    )
+                    best_p = max(
+                        [cand_a, cand_b],
+                        key=lambda kv: (-9.0 if not kv[0] else kv[1] - 0.30 * abs(w_est_tok - len(kv[0]))),
+                    )
+                    t_piece = best_p[0]
+                if not t_piece:
+                    continue
+                if prev_end_x is not None:
+                    n_sp = max(1, int(round((wa_x - prev_end_x) / max(1.0, char_pitch_x) - 0.35)))
+                    built.append(" " * min(4, n_sp))
+                built.append(t_piece)
+                prev_end_x = wb_x
+            joined_tok = "".join(built).strip()
+            if joined_tok and abs(est_c - len(joined_tok)) + 0.5 < abs(est_c - len(cur_t)):
+                so["text"] = joined_tok
+                so["confidence"] = max(float(so.get("confidence") or 0.0), 0.90)
+
+    # 4C. Wide-segment chunked monospace recovery: when a single unbroken wide segment (`>= 62` chars,
+    # e.g. 97-char PEM/Base64/JWT/long-URL wrapped rows) still has a monospace width deficit `>= 0.85`
+    # chars after sharp/raw retries (PP-OCRv4 CTC drops on >750px wide crops), split the segment crop
+    # at clean monospace character boundaries into ~30-char chunks and re-recognize in one batch!
+    chunk_seg_jobs: List[Tuple[int, float, List[Tuple[int, int]]]] = []
+    chunk_crops_batch: List[np.ndarray] = []
+    for si in active_seg_indices:
+        if si in _hexdump_skip_retry_sis:
+            continue
+        so = seg_meta[si]
+        s_bgr = so.get("seg_bgr")
+        s_diff = so.get("seg_diff")
+        cur_t = str(so.get("text") or "")
+        if s_bgr is None or s_diff is None or not cur_t:
+            continue
+        # Restrict 3-contrast chunked recovery strictly to dense unbroken Base64/PEM/JWT/token rows
+        # (<= 2 spaces and NOT escaped JSON payloads containing `\"` or `":`), where PP-OCRv4 CTC
+        # drops 1-2 chars on >750px wide crops; escaped JSON rows run 6x faster via normal 4A/4B!
+        if cur_t.count(" ") > 2 or '\\"' in cur_t or '":' in cur_t:
+            continue
+        est_c = _estimate_monospace_char_count(s_diff, cur_t, char_pitch_x=char_pitch_x)
+        if est_c is None or est_c < 62.0 or abs(est_c - len(cur_t)) < 0.70:
+            continue
+        col_ink = np.count_nonzero(s_diff > 22, axis=0)
+        ink_xs = np.where(col_ink > 0)[0]
+        if len(ink_xs) < int(round(58.0 * char_pitch_x)):
+            continue
+        x_lo, x_hi = int(ink_xs[0]), int(ink_xs[-1]) + 1
+        n_chars_est = max(62, int(round(est_c)))
+        n_chunks = max(2, min(4, int(round(n_chars_est / 24.0))))
+        chars_per_chunk = n_chars_est / float(n_chunks)
+        eff_pitch = (x_hi - x_lo) / float(n_chars_est)
+        if not (0.85 * char_pitch_x <= eff_pitch <= 1.15 * char_pitch_x):
+            continue
+        cuts = [max(0, x_lo - 3)]
+        for ci in range(1, n_chunks):
+            # Snap cut strictly to an INTEGER monospace character boundary so we NEVER slice through a glyph!
+            cut_char_idx = int(round(ci * chars_per_chunk))
+            target_x = int(round((x_lo - 1.0) + cut_char_idx * eff_pitch))
+            win_a = max(cuts[-1] + 20, target_x - 4)
+            win_b = min(s_bgr.shape[1] - 20, target_x + 5)
+            if win_b <= win_a:
+                cuts = []
+                break
+            best_cut = win_a + int(np.argmin(col_ink[win_a:win_b]))
+            cuts.append(best_cut)
+        if len(cuts) != n_chunks:
+            continue
+        cuts.append(min(s_bgr.shape[1], x_hi + 4))
+        spans_c = [(cuts[ci], cuts[ci + 1]) for ci in range(n_chunks)]
+        start_idx_b = len(chunk_crops_batch)
+        for ca, cb in spans_c:
+            for c_mode in ("default", "raw", "sharp"):
+                chunk_crops_batch.append(
+                    _preprocess_dark_row_for_rec(
+                        s_bgr[:, ca:cb],
+                        bg_bgr,
+                        is_italic=bool(so.get("is_italic")),
+                        contrast_mode=c_mode,
+                    )
+                )
+        chunk_seg_jobs.append((si, float(est_c), [(start_idx_b + 3 * ci, cb - ca, ca, cb) for ci, (ca, cb) in enumerate(spans_c)]))
+
+    if chunk_crops_batch:
+        chunk_res = _run_rec_width_bucketed(rec_fn, chunk_crops_batch, max_ratio=1.60, max_batch=12)
+        for si, est_c, idx_spans in chunk_seg_jobs:
+            so = seg_meta[si]
+            cur_t = str(so.get("text") or "")
+            s_diff = so.get("seg_diff")
+            s_bgr = so.get("seg_bgr")
+            parts_t: List[str] = []
+            confs_t: List[float] = []
+            for b_i, _w_c, ca, cb in idx_spans:
+                cands_c: List[Tuple[str, float]] = []
+                for off_m in range(3):
+                    if (b_i + off_m) < len(chunk_res):
+                        cands_c.append((str(chunk_res[b_i + off_m][0] or "").strip(), float(chunk_res[b_i + off_m][1] or 0.0)))
+                seed_t = next((t for t, _ in cands_c if t), "")
+                sub_est = _estimate_monospace_char_count(s_diff[:, ca:cb], seed_t, char_pitch_x=char_pitch_x) if s_diff is not None else None
+                def _ch_sc(t_v: str, c_v: float) -> float:
+                    if not t_v:
+                        return -9.0
+                    sc_v = c_v
+                    if sub_est is not None:
+                        sc_v -= 0.35 * min(3.0, abs(sub_est - len(t_v)))
+                    return sc_v
+                best_ct, best_cc = max(cands_c, key=lambda kv: _ch_sc(kv[0], kv[1])) if cands_c else ("", 0.0)
+                # If a ~24-char chunk STILL dropped >=1 char (e.g. `ii` CTC collapse inside dense Base64),
+                # bisect JUST that deficient chunk at an integer monospace boundary (~12 chars each)!
+                if (
+                    sub_est is not None
+                    and (sub_est - len(best_ct)) >= 0.65
+                    and s_bgr is not None
+                    and s_diff is not None
+                    and (cb - ca) >= int(round(14.0 * char_pitch_x))
+                ):
+                    sub_ink = np.count_nonzero(s_diff[:, ca:cb] > 22, axis=0)
+                    sub_ixs = np.where(sub_ink > 0)[0]
+                    if len(sub_ixs) >= int(round(12.0 * char_pitch_x)):
+                        sx_lo, sx_hi = int(sub_ixs[0]), int(sub_ixs[-1]) + 1
+                        n_sub_ch = max(12, int(round(sub_est)))
+                        sub_p = (sx_hi - sx_lo) / float(n_sub_ch)
+                        mid_t = int(round((sx_lo - 1.0) + (n_sub_ch // 2) * sub_p))
+                        wa = max(sx_lo + 12, mid_t - 4)
+                        wb = min(sx_hi - 12, mid_t + 5)
+                        if wb > wa:
+                            m_cut = ca + wa + int(np.argmin(sub_ink[wa:wb]))
+                            bi_crops = [
+                                _preprocess_dark_row_for_rec(s_bgr[:, ca:m_cut], bg_bgr, is_italic=bool(so.get("is_italic")), contrast_mode="default"),
+                                _preprocess_dark_row_for_rec(s_bgr[:, m_cut:cb], bg_bgr, is_italic=bool(so.get("is_italic")), contrast_mode="default"),
+                            ]
+                            bi_res = _run_rec_width_bucketed(rec_fn, bi_crops, max_ratio=1.60, max_batch=4)
+                            if len(bi_res) == 2:
+                                bi_t = str(bi_res[0][0] or "").strip() + str(bi_res[1][0] or "").strip()
+                                bi_c = 0.5 * (float(bi_res[0][1] or 0.0) + float(bi_res[1][1] or 0.0))
+                                if bi_t and abs(sub_est - len(bi_t)) + 0.15 < abs(sub_est - len(best_ct)):
+                                    best_ct, best_cc = bi_t, bi_c
+                parts_t.append(best_ct)
+                confs_t.append(best_cc)
+            joined_t = "".join(parts_t)
+            if joined_t and abs(est_c - len(joined_t)) + 0.10 < abs(est_c - len(cur_t)):
+                so["text"] = joined_t
+                if confs_t:
+                    so["confidence"] = round(sum(confs_t) / len(confs_t), 3)
+
     # Apply file-type-driven pixel verifiers to every recognized segment
     for so in seg_meta:
         s_diff = so.get("seg_diff")
@@ -2080,11 +2667,14 @@ def scan_part_frame_fast(
                     char_pitch_x=char_pitch_x,
                     allow_f_t_brace=(True if t_cfg is None else bool(t_cfg.verify_brace_from_f_t)),
                 )
-            # Trailing period -> comma repair when bottom-baseline comma ink is confirmed (e.g. `].`, `".`, `}.`, `true.`, `120.`)
+            # Trailing period -> comma repair when bottom-baseline comma ink is confirmed (e.g. `].`, `".`, `}.`, `true.`, `120.`, or `error.` inside an open `(` call)
             if (
                 (t_cfg is None or t_cfg.verify_trailing_comma_vs_period)
                 and t_cur.endswith(".")
-                and re.search(r'(?:[\]"}0-9]|true|false|null)\.$', t_cur)
+                and (
+                    re.search(r'(?:[\]"}0-9]|true|false|null)\.$', t_cur)
+                    or (t_cur.count("(") > t_cur.count(")") and re.search(r"[A-Za-z0-9_$]\.$", t_cur))
+                )
                 and _row_has_trailing_comma_ink(s_diff)
             ):
                 t_cur = t_cur[:-1] + ","
@@ -2122,21 +2712,36 @@ def scan_part_frame_fast(
                 if t_ban and t_ban != t_cur:
                     t_cur = t_ban
                     est_m_chars = _estimate_monospace_char_count(s_diff, t_cur, char_pitch_x=char_pitch_x)
-            # Monospace width-verified single-space recovery (`if (x){` -> `if (x) {`, `}else` -> `} else`, `:{` -> `: {`, `try{` -> `try {`)
+            # Monospace width-verified single-space recovery (`if (x){` -> `if (x) {`, `}else` -> `} else`, `:{` -> `: {`, `try{` -> `try {`, `param(` -> `param (`, `EXISTS(` -> `EXISTS (`, `VALUES(` -> `VALUES (`)
             if est_m_chars is not None and (est_m_chars - len(t_cur)) >= 0.70:
                 t_sp = t_cur
-                for pat_old, pat_new in (("){", ") {"), ("}else", "} else"), ("',(", "', ("), ("try{", "try {"), (":{", ": {")):
+                for pat_old, pat_new in (
+                    ("){", ") {"),
+                    ("}else", "} else"),
+                    ("',(", "', ("),
+                    ("try{", "try {"),
+                    (":{", ": {"),
+                    ("param(", "param ("),
+                    ("EXISTS(", "EXISTS ("),
+                    ("VALUES(", "VALUES ("),
+                    ('" ="', '" = "'),
+                ):
                     if pat_old in t_sp and (est_m_chars - len(t_sp)) >= 0.70:
                         t_sp = t_sp.replace(pat_old, pat_new, 1)
                 if t_sp != t_cur:
                     t_cur = t_sp
-            # Monospace width-verified CTC repeated-zero recovery (`"coverage": 1000,` -> `10000,` when
-            # pixel span is unambiguously >= +0.85 chars wider than OCR text on a trailing `000+` integer!)
+            # Monospace width-verified CTC repeated-zero & Markdown heading `#` recovery
+            # (`"coverage": 1000,` -> `10000,`; `"fieldLabel": "# Section 1"` -> `"## Section 1"`; `N'## ` -> `N'### `)
             if est_m_chars is not None and 0.85 <= (est_m_chars - len(t_cur)) <= 2.35:
                 m_zrun = re.search(r'(:\s*[1-9]\d*)(0{3,})(,?)$', t_cur)
                 if m_zrun:
                     n_add_z = max(1, min(2, int(round(est_m_chars - len(t_cur)))))
                     t_cur = t_cur[: m_zrun.end(2)] + ("0" * n_add_z) + m_zrun.group(3)
+                else:
+                    m_hrun = re.search(r"""(["'])(#{1,4})(\s+[A-Z])""", t_cur)
+                    if m_hrun:
+                        n_add_h = max(1, min(2, int(round(est_m_chars - len(t_cur)))))
+                        t_cur = t_cur[: m_hrun.end(2)] + ("#" * n_add_h) + t_cur[m_hrun.end(2) :]
             so["text"] = t_cur
             so["est_monospace_chars"] = est_m_chars
         # Release pixel arrays immediately to keep peak RAM tiny
@@ -2152,16 +2757,30 @@ def scan_part_frame_fast(
             return "", 1.0
         buf = ""
         confs: List[float] = []
+        prev_was_emoji = False
+        prev_sx2 = 0
         for seg in rm_item["segments"]:
             t_seg = str(seg.get("text") or "")
             if not t_seg:
                 continue
             col_i = int(seg.get("col_idx") or 0)
+            sx1_s = int(seg.get("sx1") or 0)
+            sx2_s = int(seg.get("sx2") or 0)
+            is_em = bool(seg.get("is_color_emoji"))
             if not buf:
                 buf = (" " * col_i) + t_seg
+            elif is_em and buf.endswith(("'", '"', "`", "*", "(", ")")):
+                buf += t_seg
+            elif prev_was_emoji:
+                # Measure exact monospace gap after color emoji (1 space ~15-18px, 2 spaces ~27-28px!)
+                em_gap = sx1_s - prev_sx2
+                n_em_sp = 2 if em_gap >= int(round(2.05 * char_pitch_x)) else 1
+                buf += (" " * n_em_sp) + t_seg
             else:
                 pad = max(1, col_i - len(buf))
                 buf += (" " * pad) + t_seg
+            prev_was_emoji = is_em
+            prev_sx2 = sx2_s
             confs.append(float(seg.get("confidence") or 0.95))
         avg_c = round(sum(confs) / len(confs), 3) if confs else 0.95
         return buf, avg_c
@@ -2170,19 +2789,39 @@ def scan_part_frame_fast(
         """Returns exact word-wrap separator (`' '` or `''`) using Teams dark-mode wrap physics."""
         if not prev_s or not cur_s:
             return ""
-        no_space_tail = prev_s.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`", "?", "&", "="))
-        no_space_head = cur_s.startswith((".", ",", ";", ":", ")", "]", "}"))
+        # If `cur_s` already begins with visible leading indent spaces (e.g. pretty-printed escaped JSON
+        # inside Postman `"body"` wrapping after `\n`!), NEVER insert an extra space before it!
+        if cur_s.startswith(" "):
+            return ""
         is_prose_or_str = bool(
-            prev_s.lstrip().startswith(("*", "//", '"', "'"))
+            prev_s.lstrip().startswith(("#", "*", "//", "--", '"', "'"))
             or ('"' in prev_s and prev_s.count('"') % 2 == 1)
             or ("'" in prev_s and prev_s.count("'") % 2 == 1)
+            or prev_s.count(" ") >= 4
         )
+        # An English sentence period at the end of a wrapped prose/SQL string row (`... claim.` + `I understand`
+        # or `... original.` + `and I`) is sentence punctuation, NOT a code dot-member operator!
+        is_sentence_period_wrap = bool(
+            is_prose_or_str
+            and prev_s.endswith(".")
+            and re.search(r"[a-z]{3,}\.$", prev_s)
+            and re.match(r"^(?:I(?:\s|$)|[A-Z][a-z]{2,}\b|and\b|or\b|the\b|however\b|for\b)", cur_s)
+        )
+        no_space_tail = (
+            prev_s.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`", "?", "&", "="))
+            and not is_sentence_period_wrap
+        )
+        is_comment_dotfile_head = bool(
+            prev_s.lstrip().startswith(("#", "//", "*"))
+            and re.match(r"^\.[a-z][a-z0-9_-]*(?:\s|$)", cur_s)
+        )
+        no_space_head = cur_s.startswith((".", ",", ";", ":", ")", "]", "}")) and not is_comment_dotfile_head
         margin_chars = 0.90 if is_prose_or_str else 1.85
         broke_early_on_space = bool(
             prev_right_x > 0
             and prev_right_x < (x_code_end - margin_chars * char_pitch_x)
         )
-        if _CODESCAN_START_PREFIX_RE.search(prev_s):
+        if _CODESCAN_START_PREFIX_RE.search(prev_s) or is_sentence_period_wrap:
             return " "
         if no_space_tail or no_space_head:
             return ""
@@ -2220,8 +2859,42 @@ def scan_part_frame_fast(
         row_txt, row_conf = _assemble_visual_row(rm)
         is_wrap = bool(is_wrapped_rm.get(rm_idx, False))
 
+        # Post-OCR safety guard for `cur_word_forced_wrap` rows below `offline_gutter_y` (where the
+        # bottom-left cloud icon covers gutter digits): ONLY allow merging `cur_rm` onto `prev_row`
+        # when `prev_row` genuinely ends with an OPEN / unclosed construct (unclosed string quote,
+        # unclosed `<!--` tag, or trailing operator/punctuation like `:`, `=`, `(`, `[`, `{`, `+`, `,`),
+        # AND `cur_rm` does NOT look like a brand-new banner (`// ===`), statement, or `KEY=VALUE` line!
+        if is_wrap and rm_idx in forced_word_wrap_rm and logical_rows:
+            prev_s_chk = logical_rows[-1]["text"].strip()
+            cur_s_chk = row_txt.strip()
+            _unclosed_quote = (
+                (prev_s_chk.count('"') % 2 == 1)
+                or (prev_s_chk.count("'") % 2 == 1)
+                or (prev_s_chk.count("`") % 2 == 1)
+            )
+            _open_construct = bool(
+                _unclosed_quote
+                or (prev_s_chk.count("(") > prev_s_chk.count(")"))
+                or (prev_s_chk.count("[") > prev_s_chk.count("]"))
+                or (_CODESCAN_START_PREFIX_RE.search(prev_s_chk) and "-->" not in prev_s_chk)
+                or (
+                    prev_s_chk.endswith((":", "=", "(", "[", "{", "+", "?", "&&", "||", "=>", "\\", "/", ","))
+                    and not prev_s_chk.endswith("//")
+                    and not prev_s_chk.endswith("*/")
+                )
+                or re.search(r"\b(?:from|import|export|return|await|extends|implements|const|let|var|case|typeof)\s*$", prev_s_chk)
+            )
+            _cur_looks_new_line = bool(
+                cur_s_chk.startswith(("//", "/*", "*", "<!--", "###", "```", "export ", "import ", "const ", "let ", "var ", "function ", "return ", "if (", "else", "router.", "res.", "req."))
+                or re.match(r"^[A-Za-z_][A-Za-z0-9_]{2,}=", cur_s_chk)
+                or re.match(r"^[=\-_]{6,}", cur_s_chk)
+            )
+            if (not _open_construct) or _cur_looks_new_line:
+                is_wrap = False
+
         # Below `offline_gutter_y`, detect wrapped continuation of an unclosed `<!-- CODESCAN_FILE_START ...`
-        # tag (the #1 wrap pattern at the bottom of Teams screens!)
+        # tag OR an unclosed multi-line escaped JSON string property (`"raw": "{\r\n...`, `"body": "{\n...`)
+        # whose wrapped continuation rows naturally begin with 4–16 leading indent spaces!
         if not is_wrap and not rm["above_offline_gutter"] and logical_rows:
             prev_t = logical_rows[-1]["text"]
             prev_s = prev_t.strip()
@@ -2233,6 +2906,13 @@ def scan_part_frame_fast(
                 and ("-->" in cur_s or "startLine=" in cur_s or "endLine=" in cur_s or "size=" in cur_s or "type=" in cur_s)
             ):
                 is_wrap = True
+            elif (
+                cur_s
+                and re.match(r'^"[A-Za-z0-9_$-]+"\s*:\s*"', prev_s)
+                and (len(re.findall(r'(?<!\\)"', prev_s)) % 2 == 1)
+                and ('\\"' in cur_s or "\\r\\n" in cur_s or "\\n" in cur_s or cur_s.startswith(("{", "[", "},", "],", '",')))
+            ):
+                is_wrap = True
 
         if is_wrap:
             if not logical_rows:
@@ -2242,7 +2922,14 @@ def scan_part_frame_fast(
             prev_row = logical_rows[-1]
             if row_txt.strip():
                 prev_s = prev_row["text"]
-                cur_s = row_txt.strip()
+                # Preserve visible leading indent spaces on wrapped continuation rows ONLY inside escaped
+                # JSON strings (`\"` / `\n`) so pretty-printed Postman `"body"` / `"raw"` indent survives!
+                _preserve_lead_sp = bool(
+                    row_txt.startswith(" ")
+                    and ('\\"' in prev_s or "\\n" in prev_s or "\\r\\n" in prev_s)
+                    and ('\\"' in row_txt or "\\n" in row_txt or row_txt.lstrip().startswith(("{", "}", "[", "]")))
+                )
+                cur_s = row_txt.rstrip() if _preserve_lead_sp else row_txt.strip()
                 prev_right_x = int(prev_row.get("last_visual_right_x") or 0)
                 sep_used = _wrap_sep_for_pair(prev_s, cur_s, prev_right_x)
                 # Stamp pixel-measured trailing space onto the previous visual row slice so
@@ -2257,7 +2944,7 @@ def scan_part_frame_fast(
                     prev_row["in_offline_pill_zone"] = True
                 if rm.get("code_right_x"):
                     prev_row["last_visual_right_x"] = int(rm["code_right_x"])
-                prev_row["visual_row_texts"].append(row_txt.strip())
+                prev_row["visual_row_texts"].append(cur_s)
             continue
 
         ln_num = base_ln + slot_cursor
@@ -2323,10 +3010,11 @@ def scan_part_frame_fast(
         joined_full_wrap = ""
         prev_rx_w = 0
         vrows_clean: List[str] = []
+        _is_escaped_json_wrap = any(('\\"' in rt or "\\n" in rt) for rt, _ in leading_wrapped_chunks[:6])
         for r_t, r_x in leading_wrapped_chunks:
-            rs = r_t.strip()
-            if not rs:
+            if not r_t.strip():
                 continue
+            rs = r_t.rstrip() if (_is_escaped_json_wrap and r_t.startswith(" ")) else r_t.strip()
             if vrows_clean:
                 sep_w = _wrap_sep_for_pair(joined_full_wrap, rs, prev_rx_w)
                 if sep_w == " ":

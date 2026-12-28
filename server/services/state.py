@@ -931,6 +931,7 @@ def append_wrapped_continuation_line(
     is_root_chunk: bool = False,
     visual_rows: Optional[List[str]] = None,
     wrap_telemetry: Optional[Dict[str, Any]] = None,
+    defer_stitch: bool = False,
     **extra_meta: Any,
 ) -> Dict[str, Any]:
     """
@@ -956,24 +957,35 @@ def append_wrapped_continuation_line(
     wt = wrap_telemetry if isinstance(wrap_telemetry, dict) else {}
 
     existing = document_lines.get(ln)
-    if existing is not None and hasattr(existing, "meta") and not is_root_chunk:
-        meta = dict(existing.meta)
+    if existing is not None and not is_root_chunk:
+        if hasattr(existing, "meta"):
+            meta = dict(existing.meta)
+            root_txt_ex = str(existing)
+        elif isinstance(existing, dict):
+            meta = dict(existing)
+            root_txt_ex = str(existing.get("text") or "")
+        else:
+            meta = {}
+            root_txt_ex = str(existing)
         chunks_map = dict(meta.get("wrapped_chunks") or {})
         row_chunks_map = dict(meta.get("wrapped_row_chunks") or {})
         chunk_meta_map = dict(meta.get("wrapped_chunk_meta") or {})
         chunk_order = list(meta.get("wrapped_chunk_order") or [])
-        if not chunks_map:
+        if not chunks_map and root_txt_ex:
             root_fid = str(meta.get("frame_id") or "root")
-            root_txt = str(existing)
-            if root_txt:
-                chunks_map[root_fid] = root_txt
-                chunk_order.append(root_fid)
-                chunk_meta_map[root_fid] = {
-                    "is_root_chunk": True,
-                    "pd_from_parent": 0,
-                    "wrap_subpage": 0,
-                    "page_index": int(meta.get("page_index") or 0),
-                }
+            chunks_map[root_fid] = root_txt_ex
+            root_vrows = meta.get("visual_row_texts")
+            if isinstance(root_vrows, list) and any(str(r).strip() for r in root_vrows):
+                row_chunks_map[root_fid] = [str(r) for r in root_vrows if str(r).strip()]
+            else:
+                row_chunks_map[root_fid] = [root_txt_ex]
+            chunk_order.append(root_fid)
+            chunk_meta_map[root_fid] = {
+                "is_root_chunk": True,
+                "pd_from_parent": 0,
+                "wrap_subpage": 0,
+                "page_index": int(meta.get("page_index") or 0),
+            }
     else:
         meta = {
             "line_number": ln,
@@ -1033,7 +1045,10 @@ def append_wrapped_continuation_line(
             "order_idx": ord_i,
         })
 
-    if len(chunk_entries) == 1 and chunk_entries[0].get("text"):
+    if defer_stitch and len(chunk_entries) > 1:
+        full_text = str(existing) if (existing is not None and not is_root_chunk) else clean_chunk
+        stitch_report = {"total_pages": len(chunk_entries), "deferred": True, "continuity_verified": True}
+    elif len(chunk_entries) == 1 and chunk_entries[0].get("text"):
         # Single-frame wrapped line already assembled with exact monospace indentation & word-wrap
         # space physics by `part_fast_ocr_engine` — NEVER strip/re-join its visual_rows!
         full_text = str(chunk_entries[0]["text"])
@@ -1068,6 +1083,53 @@ def append_wrapped_continuation_line(
     meta.pop("text", None)
     document_lines[ln] = MasterLine(full_text, **meta)
     return document_lines[ln].to_dict()
+
+
+def finalize_wrapped_lines(line_numbers: Optional[List[int]] = None) -> Dict[int, str]:
+    """
+    Stitches all deferred multi-page wrapped lines in O(K) total work (single stitch pass per
+    logical line instead of O(K^2) re-stitching on every chunk append) and returns `{ln: full_text}`.
+    """
+    from services.wrap_gutter_stamp_service import stitch_wrapped_page_chunks
+
+    targets = list(line_numbers) if line_numbers is not None else list(document_lines.keys())
+    out_texts: Dict[int, str] = {}
+    for ln in targets:
+        existing = document_lines.get(ln)
+        if existing is None or not hasattr(existing, "meta"):
+            continue
+        meta = dict(existing.meta)
+        rep = meta.get("wrap_stitch_report") or {}
+        if not rep.get("deferred"):
+            continue
+        chunks_map = meta.get("wrapped_chunks") or {}
+        row_chunks_map = meta.get("wrapped_row_chunks") or {}
+        chunk_meta_map = meta.get("wrapped_chunk_meta") or {}
+        chunk_order = meta.get("wrapped_chunk_order") or []
+        chunk_entries: List[Dict[str, Any]] = []
+        for ord_i, k in enumerate(chunk_order):
+            txt_k = chunks_map.get(k, "")
+            rows_k = row_chunks_map.get(k)
+            if not txt_k and not rows_k:
+                continue
+            cm = chunk_meta_map.get(k) or {}
+            chunk_entries.append({
+                "frame_id": k,
+                "text": txt_k,
+                "visual_rows": rows_k,
+                "is_root_chunk": bool(cm.get("is_root_chunk")),
+                "pd_from_parent": int(cm.get("pd_from_parent") or 0),
+                "wrap_subpage": int(cm.get("wrap_subpage") or 0),
+                "page_index": int(cm.get("page_index") or 0),
+                "order_idx": ord_i,
+            })
+        if chunk_entries:
+            full_text, stitch_report = stitch_wrapped_page_chunks(chunk_entries)
+            meta["wrap_stitch_report"] = stitch_report
+            meta.pop("text", None)
+            document_lines[ln] = MasterLine(full_text, **meta)
+            out_texts[ln] = full_text
+    return out_texts
 
 orchestration_state: Dict[str, Any] = {
     "status": "IDLE", "last_command": "NONE", "source": "system", "invoked_by": "System ⚙️", "active_step": "START_READY",
@@ -1948,7 +2010,7 @@ def record_diagnostics_trace_event(
         project_diagnostics_trace["completed_at_ms"] = ts_ms
 
     if persist:
-        save_diagnostics_trace()
+        save_diagnostics_trace(force=True)
     return ev
 
 
@@ -1970,7 +2032,7 @@ def update_bundle_metadata_driver_in_trace(
     project_diagnostics_trace["bundle_metadata_driver"] = merged
     project_diagnostics_trace["metadata_driver_active"] = True
     if persist:
-        save_diagnostics_trace()
+        save_diagnostics_trace(force=True)
     return merged
 
 
@@ -1996,7 +2058,7 @@ def update_part_metadata_driver_in_trace(
     if decl_lns > 0 and int(project_diagnostics_trace.get("target_total_lines") or 0) <= 0:
         project_diagnostics_trace["target_total_lines"] = decl_lns
     if persist:
-        save_diagnostics_trace()
+        save_diagnostics_trace(force=True)
     return merged
 
 
@@ -2188,7 +2250,7 @@ def record_code_scan_start_trace(
             del project_diagnostics_trace["lifecycle_events"][0]
 
     if persist:
-        save_diagnostics_trace()
+        save_diagnostics_trace(force=True)
     return trace_record
 
 
@@ -2209,7 +2271,7 @@ def reassign_codescan_trace_frame_id(
             ev["frame_id"] = new_frame_id
             changed = True
     if changed and persist:
-        save_diagnostics_trace()
+        save_diagnostics_trace(force=True)
 
 
 def sync_codescan_verification_to_trace(
@@ -2286,7 +2348,7 @@ def sync_codescan_verification_to_trace(
         headless_telemetry_session["process_accuracy"] = proc_acc
 
     if persist:
-        save_diagnostics_trace()
+        save_diagnostics_trace(force=True)
 
 
 def ensure_diagnostics_trace_backfilled() -> Dict[str, Any]:
@@ -4522,12 +4584,55 @@ def reconcile_eof_total_lines_and_complete_project(
     and telemetry.
     """
     pid = project_id or get_current_project_id()
-    max_doc_ln = max(document_lines.keys(), default=0) if document_lines else 0
+    proj_cur = (db.get_project(pid) if pid else (db.get_active_project() or {})) or {}
+    idx_list = proj_cur.get("codescan_index") if isinstance(proj_cur.get("codescan_index"), list) else []
+    part_hdr = proj_cur.get("part_header") if isinstance(proj_cur.get("part_header"), dict) else {}
+    max_idx_end = max(
+        (int(e.get("end_line") or e.get("endLine") or 0) for e in idx_list if isinstance(e, dict)),
+        default=0,
+    )
+    expected_md_lines = int(part_hdr.get("expected_markdown_lines") or 0)
     max_frame_bot = max(((f.get("bottom_line", 0) or 0) for f in captured_frames.values()), default=0) if captured_frames else 0
-    corrected_total = max(int(actual_eof_line or 0), int(max_doc_ln or 0), int(max_frame_bot or 0))
+
+    # Authoritative single-part upper line ceiling: prevents phantom multi-part/global line keys
+    # (e.g. L95,112 leaked into an L1,078 part) from corrupting `target_total_lines`!
+    bound_ceiling = 0
+    if max_idx_end > 0:
+        bound_ceiling = max(
+            max_idx_end + 15,
+            expected_md_lines + 5 if (max_idx_end <= expected_md_lines <= max_idx_end + 15) else 0,
+        )
+    elif max_frame_bot > 0:
+        bound_ceiling = max_frame_bot + 15
+
+    if bound_ceiling > 0 and document_lines:
+        phantom_keys = [k for k in list(document_lines.keys()) if int(k) > bound_ceiling]
+        if phantom_keys:
+            print(
+                f"[reconcile_eof_total_lines_and_complete_project] Pruning {len(phantom_keys)} phantom "
+                f"out-of-bounds line(s) > {bound_ceiling} (max={max(phantom_keys)}) on {pid}"
+            )
+            for pk in phantom_keys:
+                document_lines.pop(pk, None)
+
+    valid_doc_keys = [int(k) for k in document_lines.keys() if bound_ceiling <= 0 or int(k) <= bound_ceiling] if document_lines else []
+    max_doc_ln = max(valid_doc_keys, default=0)
+    eff_actual_eof = int(actual_eof_line or 0)
+    if bound_ceiling > 0 and eff_actual_eof > bound_ceiling:
+        eff_actual_eof = (
+            expected_md_lines
+            if (max_idx_end > 0 and max_idx_end <= expected_md_lines <= max_idx_end + 15)
+            else max(int(max_frame_bot or 0), int(max_idx_end + 1 if max_idx_end > 0 else 0))
+        )
+    corrected_total = max(eff_actual_eof, int(max_doc_ln or 0), int(max_frame_bot or 0))
+    if bound_ceiling > 0 and corrected_total > bound_ceiling:
+        corrected_total = (
+            expected_md_lines
+            if (max_idx_end > 0 and max_idx_end <= expected_md_lines <= max_idx_end + 15)
+            else max(int(max_frame_bot or 0), int(max_idx_end + 1 if max_idx_end > 0 else 0))
+        )
     if corrected_total <= 0:
-        proj_cur = db.get_project(pid) if pid else (db.get_active_project() or {})
-        corrected_total = int((proj_cur or {}).get("target_total_lines") or 0)
+        corrected_total = int(proj_cur.get("target_total_lines") or 0)
 
     prev_target = int(
         dag_state.get("nodes", {}).get("init_end", {}).get("total_lines")
@@ -4539,7 +4644,7 @@ def reconcile_eof_total_lines_and_complete_project(
     if corrected_total > 0:
         # Guard against prematurely marking a project `completed` when `init_end` placed lines at EOF
         # (`max_doc_ln == corrected_total`) but the body still has uncaptured gaps!
-        actual_doc_cnt = len(document_lines) if document_lines else 0
+        actual_doc_cnt = len(valid_doc_keys)
         has_near_full_coverage = bool(actual_doc_cnt >= max(1, corrected_total - 4))
         if pid:
             try:
@@ -5928,7 +6033,7 @@ async def activate_or_create_bundle_part_project(
     elif (
         active_pid
         and str(active_pid) not in protected_pids_set
-        and active_lines == 0
+        and active_line_cnt == 0
         and active_frames == 0
         and not active_proj.get("bundle_id")
         and int(active_proj.get("part_number") or 0) <= 0

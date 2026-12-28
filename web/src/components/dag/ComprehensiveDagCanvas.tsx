@@ -890,21 +890,21 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
     if (vw < 120 || vh < 120) return;
 
     if (focusGroup === 'all') {
-      const pad = 20;
+      const pad = 12;
       const sx = (vw - pad * 2) / CANVAS_W;
       const sy = (vh - pad * 2) / CANVAS_H;
-      const nextZoom = Math.max(0.42, Math.min(1.05, Math.min(sx, sy)));
-      const ox = Math.max(10, Math.round((vw - CANVAS_W * nextZoom) / 2));
-      const oy = Math.max(8, Math.round((vh - CANVAS_H * nextZoom) / 2));
+      const nextZoom = Math.max(0.22, Math.min(1.05, Math.min(sx, sy)));
+      const ox = Math.max(6, Math.round((vw - CANVAS_W * nextZoom) / 2));
+      const oy = Math.max(6, Math.round((vh - CANVAS_H * nextZoom) / 2));
       setZoom(Number(nextZoom.toFixed(3)));
       setPan({ x: ox, y: oy });
     } else {
       const box = GROUP_STAGES.find((g) => g.code === focusGroup);
       if (!box) return;
-      const pad = 44;
+      const pad = 28;
       const sx = (vw - pad * 2) / box.w;
-      const sy = (vh - pad * 2) / (box.h + 180);
-      const nextZoom = Math.max(0.65, Math.min(1.25, Math.min(sx, sy)));
+      const sy = (vh - pad * 2) / (box.h + 160);
+      const nextZoom = Math.max(0.38, Math.min(1.25, Math.min(sx, sy)));
       const cx = box.x + box.w / 2;
       const cy = box.y + box.h / 2;
       setZoom(Number(nextZoom.toFixed(3)));

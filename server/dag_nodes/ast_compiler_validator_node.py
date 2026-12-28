@@ -339,7 +339,7 @@ class AstCompilerValidatorNode(BaseDagNode):
                     h_rec = file_hmap.get(file_line) or file_hmap.get(str(file_line)) or {}
                     global_md_line = int(h_rec.get("bundle_line") or (start_md_line + file_line))
                     part_num = int(h_rec.get("part_number") or file_entry.get("part_number") or 1)
-                    part_ln = int(h_rec.get("part_line") or global_md_line)
+                    part_ln = int(h_rec.get("part_line") or (global_md_line if part_num <= 1 else 0))
                     part_pid = str(h_rec.get("part_project_id") or project_id or "")
                     gutter_ln = int(h_rec.get("image_gutter_line") or part_ln)
                     fid = str(h_rec.get("frame_id") or d.get("frame_id") or "")
@@ -497,28 +497,77 @@ class AstCompilerValidatorNode(BaseDagNode):
         if auto_healed_lines_count > 0:
             # Propagate AST-healed lines back to `state.document_lines`, SQLite `document_lines`,
             # and SQLite `vfs_files` so OCR Line Inspector, Reproduced Markdown, and Sandbox IDE stay 100% synced!
+            # CRITICAL: Always persist using the single-part `part_line` (NEVER the multi-part stitched
+            # `global_md_line`) and clamp strictly within the target part project's valid line bounds so
+            # G5 can NEVER inject phantom out-of-bounds line numbers into a single-part SQLite table!
             import db as _db_ast
+            active_pid = str(state.get_current_project_id() or project_id or "")
+            _part_max_line_cache: Dict[str, int] = {}
+
+            def _max_valid_line_for_part(target_pid: str) -> int:
+                if not target_pid:
+                    return 0
+                if target_pid in _part_max_line_cache:
+                    return _part_max_line_cache[target_pid]
+                max_bound = 0
+                try:
+                    p_rec = _db_ast.get_project(target_pid) or {}
+                    idx_l = p_rec.get("codescan_index") if isinstance(p_rec.get("codescan_index"), list) else []
+                    idx_end = max(
+                        (int(e.get("end_line") or e.get("endLine") or 0) for e in idx_l if isinstance(e, dict)),
+                        default=0,
+                    )
+                    ph = p_rec.get("part_header") if isinstance(p_rec.get("part_header"), dict) else {}
+                    exp_md = int(ph.get("expected_markdown_lines") or 0)
+                    if idx_end > 0:
+                        max_bound = max(idx_end + 15, exp_md + 5 if (idx_end <= exp_md <= idx_end + 15) else 0)
+                    else:
+                        f_rows = _db_ast.get_frames(target_pid) or []
+                        f_max = max((int(fr.get("bottom_line") or 0) for fr in f_rows if isinstance(fr, dict)), default=0)
+                        if f_max > 0:
+                            max_bound = f_max + 15
+                        else:
+                            decl_l = int(p_rec.get("declared_part_lines") or p_rec.get("target_total_lines") or 0)
+                            if decl_l > 0:
+                                max_bound = decl_l + 15
+                except Exception:
+                    max_bound = 0
+                _part_max_line_cache[target_pid] = max_bound
+                return max_bound
+
             for h_det in healed_lines_details:
-                g_ln = int(h_det.get("global_md_line") or 0)
+                h_part_num = int(h_det.get("part_number") or 1)
+                part_ln = int(h_det.get("part_line") or 0)
+                if part_ln <= 0 and h_part_num <= 1:
+                    part_ln = int(h_det.get("global_md_line") or 0)
                 h_txt = str(h_det.get("healed_text") or "")
                 h_pid = str(h_det.get("part_project_id") or project_id or "")
                 h_fid = str(h_det.get("frame_id") or "")
-                if g_ln > 0:
-                    existing_dl = state.document_lines.get(g_ln)
+                if part_ln <= 0:
+                    continue
+                max_allowed = await asyncio.to_thread(_max_valid_line_for_part, h_pid)
+                if max_allowed > 0 and part_ln > max_allowed:
+                    print(
+                        f"[ASTCompilerValidatorNode] Skipping out-of-bounds AST heal write "
+                        f"part_line={part_ln} > max_allowed={max_allowed} for project {h_pid}"
+                    )
+                    continue
+                if h_pid == active_pid or (not h_pid and not active_pid):
+                    existing_dl = state.document_lines.get(part_ln)
                     if existing_dl is not None and hasattr(existing_dl, "meta"):
                         m_copy = dict(existing_dl.meta)
                         m_copy["ast_healed"] = True
                         m_copy["status"] = "verified"
-                        state.document_lines[g_ln] = state.MasterLine(h_txt, **m_copy)
-                    elif g_ln in state.document_lines or not h_pid or h_pid == project_id:
-                        state.document_lines[g_ln] = state.MasterLine(
-                            h_txt, line_number=g_ln, gutter_number=g_ln, frame_id=h_fid, status="verified", ast_healed=True
+                        state.document_lines[part_ln] = state.MasterLine(h_txt, **m_copy)
+                    elif part_ln in state.document_lines or (max_allowed <= 0 or part_ln <= max_allowed):
+                        state.document_lines[part_ln] = state.MasterLine(
+                            h_txt, line_number=part_ln, gutter_number=part_ln, frame_id=h_fid, status="verified", ast_healed=True
                         )
-                    if h_pid:
-                        try:
-                            await asyncio.to_thread(_db_ast.save_document_line, h_pid, g_ln, h_txt, confidence=1.0, frame_id=h_fid, verified=True)
-                        except Exception:
-                            pass
+                if h_pid:
+                    try:
+                        await asyncio.to_thread(_db_ast.save_document_line, h_pid, part_ln, h_txt, confidence=1.0, frame_id=h_fid, verified=True)
+                    except Exception:
+                        pass
             if project_id:
                 try:
                     await asyncio.to_thread(_db_ast.save_vfs_files, project_id, vfs_files)

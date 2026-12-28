@@ -856,7 +856,14 @@ def verify_part_target_assurance(
 
     frames_list = list(frames or [])
     doc_map = document_lines if isinstance(document_lines, dict) else {}
-    doc_line_nums = sorted(int(k) for k in doc_map.keys() if int(k) > 0)
+    all_doc_line_nums = sorted(int(k) for k in doc_map.keys() if int(k) > 0)
+    phantom_bound = (
+        max(effective_target_lines, max_idx_end) + 15
+        if (max_idx_end > 0 or effective_target_lines > 0)
+        else 0
+    )
+    phantom_doc_lines = [k for k in all_doc_line_nums if phantom_bound > 0 and k > phantom_bound]
+    doc_line_nums = [k for k in all_doc_line_nums if phantom_bound <= 0 or k <= phantom_bound]
     max_doc_line = doc_line_nums[-1] if doc_line_nums else 0
     min_doc_line = doc_line_nums[0] if doc_line_nums else 0
 
@@ -1037,6 +1044,7 @@ def verify_part_target_assurance(
         "min_doc_line": min_doc_line,
         "max_doc_line": max_doc_line,
         "doc_line_count": len(doc_line_nums),
+        "phantom_lines_ignored_count": len(phantom_doc_lines),
         "ocr_gap_count": ocr_gap_count,
         "ocr_missing_lines": ocr_missing_lines,
         "ocr_gap_ranges": ocr_gap_ranges[:20],

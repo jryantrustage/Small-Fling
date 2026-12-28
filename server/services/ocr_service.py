@@ -1449,6 +1449,7 @@ async def _sequential_rescan_all_frames_task_impl(
 
     processed_count = 0
     total_lines_rescanned = 0
+    deferred_wrapped_lines: set = set()
 
     session = state.start_headless_telemetry_session("batch_sequential_rescan", total_frames=total_frames)
     if hasattr(state, "ws_manager") and state.ws_manager:
@@ -1617,13 +1618,16 @@ async def _sequential_rescan_all_frames_task_impl(
 
                 lead_cont = aux.get("leading_wrapped_continuation")
                 if lead_cont and lead_cont.get("line_number") and lead_cont.get("text"):
+                    _lead_ln = int(lead_cont["line_number"])
+                    deferred_wrapped_lines.add(_lead_ln)
                     state.append_wrapped_continuation_line(
-                        int(lead_cont["line_number"]),
+                        _lead_ln,
                         fid,
                         lead_cont["text"],
                         is_root_chunk=False,
                         page_index=finfo.get("page_index"),
                         visual_rows=(lead_cont.get("visual_row_texts") if isinstance(lead_cont.get("visual_row_texts"), list) else None),
+                        defer_stitch=True,
                     )
 
                 eff_wt_for_stitch = (
@@ -1639,6 +1643,7 @@ async def _sequential_rescan_all_frames_task_impl(
                     final_txt = "" if blank_locked else l_item.get("text", "")
                     item_vrows = l_item.get("visual_row_texts") if isinstance(l_item.get("visual_row_texts"), list) else None
                     if l_item.get("is_wrapped_continuation"):
+                        deferred_wrapped_lines.add(int(ln))
                         state.append_wrapped_continuation_line(
                             ln,
                             fid,
@@ -1648,6 +1653,7 @@ async def _sequential_rescan_all_frames_task_impl(
                             visual_rows=item_vrows,
                             wrap_telemetry=eff_wt_for_stitch,
                             confidence=l_item.get("confidence", 0.99),
+                            defer_stitch=True,
                         )
                         continue
                     if l_item.get("is_wrapped") and not blank_locked:
@@ -1674,6 +1680,7 @@ async def _sequential_rescan_all_frames_task_impl(
                             wrap_extra["y_bottom"] = int(l_item.get("y_bottom") or 0)
                         if l_item.get("est_monospace_chars") is not None:
                             wrap_extra["est_monospace_chars"] = float(l_item.get("est_monospace_chars"))
+                        deferred_wrapped_lines.add(int(ln))
                         state.append_wrapped_continuation_line(
                             ln,
                             fid,
@@ -1682,6 +1689,7 @@ async def _sequential_rescan_all_frames_task_impl(
                             page_index=finfo.get("page_index"),
                             visual_rows=item_vrows,
                             wrap_telemetry=None,
+                            defer_stitch=True,
                             **wrap_extra,
                         )
                         continue
@@ -1857,6 +1865,11 @@ async def _sequential_rescan_all_frames_task_impl(
                 except Exception:
                     pass
         else:
+            if deferred_wrapped_lines:
+                await asyncio.to_thread(
+                    state.finalize_wrapped_lines,
+                    sorted(deferred_wrapped_lines),
+                )
             await asyncio.to_thread(state.save_persisted_state)
             await asyncio.to_thread(state.assemble_and_save_reconstructed_markdown)
 

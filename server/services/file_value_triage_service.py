@@ -211,6 +211,29 @@ for _pid, _pmeta in SWARM_PROFILES.items():
         _EXT_TO_PROFILE_ID[_ext] = _pid
 
 
+_VALID_EXT_RE = re.compile(r"^\.[a-z0-9][a-z0-9_-]{0,14}$")
+
+
+def normalize_file_extension(file_path: str = "", file_type: str = "") -> str:
+    """
+    Returns a clean lowercase file extension (e.g. `.ts`, `.json`), preferring the canonical
+    suffix from `file_path` whenever `file_type` is missing or OCR-corrupted (e.g. `.,ts`).
+    """
+    clean_p = str(file_path or "").strip().replace("\\", "/")
+    path_ext = Path(clean_p).suffix.lower() if clean_p else ""
+    if path_ext and _VALID_EXT_RE.match(path_ext):
+        return path_ext
+    ft_raw = str(file_type or "").strip().lower()
+    if ft_raw:
+        # Strip OCR comma/punctuation noise between `.` and letters (e.g. `.,ts` -> `.ts`)
+        ft_clean = re.sub(r"^[.,;:\s]+", ".", ft_raw)
+        if not ft_clean.startswith("."):
+            ft_clean = f".{ft_clean}"
+        if _VALID_EXT_RE.match(ft_clean):
+            return ft_clean
+    return path_ext or ft_raw
+
+
 def resolve_file_type_swarm_profile(
     file_path: str = "",
     file_type: str = "",
@@ -220,10 +243,7 @@ def resolve_file_type_swarm_profile(
     """
     clean_p = str(file_path or "").strip().replace("\\", "/")
     name_low = Path(clean_p).name.lower() if clean_p else ""
-    ext = Path(clean_p).suffix.lower() if clean_p else ""
-    if not ext and file_type:
-        ft_c = str(file_type).strip().lower()
-        ext = ft_c if ft_c.startswith(".") else f".{ft_c}"
+    ext = normalize_file_extension(clean_p, file_type)
 
     if name_low in ("dockerfile", "makefile"):
         return dict(SWARM_PROFILES["shell_devops"])

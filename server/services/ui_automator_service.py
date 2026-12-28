@@ -750,8 +750,10 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
         # Group tokens on the same horizontal row so split filenames (e.g. prefix + '_part3.md') are merged
         tokens.sort(key=lambda t: (t["cy"], t["x1"]))
         for tok in tokens:
-            if tok["y1"] < int(215 * scale_y) and tok["x1"] < int(960 * scale_x):
-                if not tok["text"].lower().endswith(".md") and len(tok["text"]) >= 3 and "teams" not in tok["text"].lower():
+            t_low_row = tok["text"].lower()
+            is_md_tok = t_low_row.endswith((".md", ".markdown")) or ".md" in t_low_row or ".markdown" in t_low_row
+            if tok["y1"] < int(215 * scale_y) and tok["x1"] < int(960 * scale_x) and not is_md_tok:
+                if len(tok["text"]) >= 3 and "teams" not in t_low_row:
                     folder_name = normalize_bundle_identifier_ocr(tok["text"])
                 continue
             if tok["y1"] >= int(190 * scale_y):

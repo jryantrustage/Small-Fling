@@ -471,20 +471,82 @@ def _has_distinct_numeric_mismatch(a: str, b: str) -> bool:
     (e.g., `ROW0020` vs `ROW0022`, `"order": 1` vs `"order": 2`) while allowing
     classic single-char OCR letter/digit swaps (`ALPHA` <-> `A1PHA`, `O` <-> `0`).
     """
-    a_nums = re.findall(r"\d+", a)
-    b_nums = re.findall(r"\d+", b)
+    # Normalize OCR `O`/`o` adjacent to digits or dots (`HCO8` == `HC08`, `5ol` == `50l`, `1.0.O` == `1.0.0`) FIRST
+    a_norm_o = re.sub(r"(?<=[A-Z0-9.])[Oo](?=[\d\".,\s\\\]\}])|(?<=\d)[Oo](?=[0-9A-Za-z\"\s,\\\]\}.])", "0", a)
+    b_norm_o = re.sub(r"(?<=[A-Z0-9.])[Oo](?=[\d\".,\s\\\]\}])|(?<=\d)[Oo](?=[0-9A-Za-z\"\s,\\\]\}.])", "0", b)
+    # Strip OCR backslash/pipe-as-ones escape noise adjacent to quotes/backslashes/slashes/letters
+    # (e.g. `{11I"settingCode11\": \1"`, `11/n111/n`, `\11\n111\n`, `501\"` vs `50l\"`) so triple-escaped
+    # JSON-in-JSON rows don't false-trigger numeric ID mismatch!
+    a_norm_d = re.sub(
+        r"(?:[\\lI!]+1+|1+[\\lI!]+)(?=[\"\\lI!:,}/n])|(?<=[\"\\{,:/])1+(?=[\"\\lI!/n])|(?<=[A-Za-z0-9)])1+(?=[\\\"/])",
+        "",
+        a_norm_o,
+    )
+    b_norm_d = re.sub(
+        r"(?:[\\lI!]+1+|1+[\\lI!]+)(?=[\"\\lI!:,}/n])|(?<=[\"\\{,:/])1+(?=[\"\\lI!/n])|(?<=[A-Za-z0-9)])1+(?=[\\\"/])",
+        "",
+        b_norm_o,
+    )
+    a_nums = re.findall(r"\d+", a_norm_d)
+    b_nums = re.findall(r"\d+", b_norm_d)
     if a_nums == b_nums:
         return False
     # If both have numeric runs of equal count and ANY run differs in pure digits (e.g. 0020 vs 0022)
     if len(a_nums) == len(b_nums) and len(a_nums) > 0:
         for na, nb in zip(a_nums, b_nums):
-            if na != nb:
+            if na != nb and (na.lstrip("0") or "0") != (nb.lstrip("0") or "0"):
                 return True
     # Also check character-aligned positions for pure digit-vs-different-digit differences
     if len(a) == len(b):
         for ca, cb in zip(a, b):
             if ca != cb and ca.isdigit() and cb.isdigit():
                 return True
+    return False
+
+
+def _has_distinct_field_code_mismatch(a: str, b: str) -> bool:
+    """
+    Prevents repetitive JSON data-array rows such as
+    `{"value":"","fieldCode":"FIELD-PURCHASE-VEHICLE-PRICE"},` vs
+    `{"value":"","fieldCode":"FIELD-PURCHASE-VEHICLE-MILEAGE"},`
+    from falsely scoring >= 0.86 similarity solely because they share 88% boilerplate prefix.
+    Strictly scoped to single-fieldCode compact rows whose final semantic token clearly diverges
+    (`seg_sim < 0.55`) so multi-field rows or single-char OCR typos/dropped hyphens NEVER break
+    valid multi-row page overlaps (e.g. `P6#42 doc 10489`).
+    """
+    has_a_fc = "fieldCode" in a
+    has_b_fc = "fieldCode" in b
+    if has_a_fc != has_b_fc:
+        if len(a) >= 30 and len(b) >= 30:
+            # One row introduces `"fieldCode":` while the other does not (e.g. `icalChk_ChronicDisorder","value":"false"` vs `"value":"false"},{ "fieldCode":"FIELD-HEALTH-`)
+            if re.search(r'(?:FIELD|PROGRESS)-[A-Za-z0-9_-]{4,}', a if has_a_fc else b):
+                return True
+        return False
+    if not has_a_fc:
+        return False
+    a_fcs = re.findall(r"(?:FIELD|PROGRESS)-[A-Za-z0-9_-]*", a)
+    b_fcs = re.findall(r"(?:FIELD|PROGRESS)-[A-Za-z0-9_-]*", b)
+    if len(a_fcs) != 1 or len(b_fcs) != 1:
+        return False
+    na = re.sub(r"([0-9])[Il1]$", r"\1", a_fcs[0])
+    nb = re.sub(r"([0-9])[Il1]$", r"\1", b_fcs[0])
+    if na == nb:
+        return False
+    # One row wrapped mid-fieldCode (`FIELD-HEALTH-QUESTION-`) while the other has a complete code (`FIELD-HEALTH-QUESTION-MedicalChk_AlcoholDrug`)
+    if (na.endswith("-") and not nb.endswith("-") and len(nb) >= len(na) + 6) or (
+        nb.endswith("-") and not na.endswith("-") and len(na) >= len(nb) + 6
+    ):
+        return True
+    pa = re.split(r"[-_]", na)
+    pb = re.split(r"[-_]", nb)
+    if len(pa) == len(pb) and len(pa) >= 3:
+        diff_segs = [(sa, sb) for sa, sb in zip(pa, pb) if sa != sb]
+        if len(diff_segs) == 1:
+            sa, sb = diff_segs[0]
+            if len(sa) >= 4 and len(sb) >= 4:
+                seg_sim = float(SequenceMatcher(None, sa, sb, autojunk=False).ratio())
+                if seg_sim < 0.55:
+                    return True
     return False
 
 
@@ -496,7 +558,7 @@ def _row_similarity_fast(a_str: str, b_str: str) -> float:
         return 0.0
     if a == b:
         return 1.0
-    if _has_distinct_numeric_mismatch(a, b):
+    if _has_distinct_numeric_mismatch(a, b) or _has_distinct_field_code_mismatch(a, b):
         return 0.45
     if len(a) >= 14 and len(b) >= 14 and (a in b or b in a):
         return min(0.99, (min(len(a), len(b)) / float(max(len(a), len(b)))) * 0.15 + 0.84)
@@ -539,7 +601,10 @@ def find_wrapped_page_row_overlap(
     for k in range(cap, 0, -1):
         p_tail = p_clean[-k:]
         n_head = n_clean[:k]
-        if k == 1 and len(re.sub(r"\s+", "", p_tail[0])) < 10:
+        # Allow short 1-row exact tail overlap (`>= 4` non-space chars, e.g. `asserting`, `check.");`)
+        # whenever `next_rows` is a 1-row `leading_wrapped_continuation` tail (len(n_clean) == 1)!
+        min_k1_len = 4 if len(n_clean) == 1 else 10
+        if k == 1 and len(re.sub(r"\s+", "", p_tail[0])) < min_k1_len:
             continue
         if all(re.sub(r"\s+", "", p_tail[i]) == re.sub(r"\s+", "", n_head[i]) for i in range(k)):
             exact_k = k
@@ -571,9 +636,19 @@ def find_wrapped_page_row_overlap(
         if k == 1:
             p0_ns = re.sub(r"\s+", "", p_tail[0])
             n0_ns = re.sub(r"\s+", "", n_head[0])
-            if len(p0_ns) < 10:
+            # 1-row leading_wrapped_continuation tail whose previous bottom row was left-clipped by
+            # the bottom-left Offline pill (e.g. `tion.',{` vs `Section.',{`): replace clipped tail with clean LC!
+            if (
+                len(n_clean) == 1
+                and 5 <= len(p0_ns) < len(n0_ns) <= len(p0_ns) + 6
+                and n0_ns.lower().endswith(p0_ns.lower())
+            ):
+                k1_ok = True
+                avg_sim = max(avg_sim, 0.94)
+            elif len(p0_ns) < (4 if len(n_clean) == 1 else 10):
                 continue
-            k1_ok = avg_sim >= 0.86
+            else:
+                k1_ok = avg_sim >= 0.86
             if not k1_ok and len(p0_ns) >= 40 and len(n0_ns) >= 40:
                 ci_sim = float(SequenceMatcher(None, p0_ns.lower(), n0_ns.lower(), autojunk=False).ratio())
                 rh_p = p0_ns[len(p0_ns) // 2 :].lower()
@@ -583,10 +658,95 @@ def find_wrapped_page_row_overlap(
                     k1_ok = True
                     avg_sim = max(avg_sim, ci_sim)
             if not k1_ok:
-                continue
+                # 1-row top-clipped leading continuation OCR variant (`{{searchString}}",` vs `((searchstring)",`)
+                if len(n_clean) == 1 and len(p0_ns) <= 32 and len(n0_ns) <= 32:
+                    p_al = re.sub(r"[{}()\[\]]", "", p0_ns).lower()
+                    n_al = re.sub(r"[{}()\[\]]", "", n0_ns).lower()
+                    if len(p_al) >= 6 and SequenceMatcher(None, p_al, n_al, autojunk=False).ratio() >= 0.86:
+                        return {
+                            "overlap_rows": 1,
+                            "score": 0.92,
+                            "method": "single_row_delim_fuzzy_keep_prev",
+                            "matched_prev_last": p_clean[-1][:64],
+                            "matched_next_first": n_clean[0][:64],
+                        }
+                # 1-row leading continuation whose previous bottom row was left-clipped by the
+                # bottom-left `"Offline"` pill (e.g. `   960-01-15\"...` vs `\"1960-01-15\"...`):
+                # replace the clipped bottom row with the clean unclipped top-of-next-frame row!
+                if len(n_clean) == 1 and len(p0_ns) >= 16 and len(n0_ns) >= 16:
+                    ci_1 = float(SequenceMatcher(None, p0_ns.lower(), n0_ns.lower(), autojunk=False).ratio())
+                    # Check if prefix of `p0_ns` (first 12 chars) matches `n0_ns` offset by 1..5 clipped chars
+                    p_probe = p0_ns[: min(14, len(p0_ns))].lower()
+                    left_clipped = any(n0_ns[off : off + len(p_probe)].lower() == p_probe for off in range(1, 6))
+                    if ci_1 >= 0.78 or (left_clipped and ci_1 >= 0.70):
+                        k1_ok = True
+                        avg_sim = max(avg_sim, ci_1)
+                if not k1_ok:
+                    continue
         else:
-            if avg_sim < 0.84 or min_sim < 0.78:
+            # Allow the VERY LAST row of Image N (`p_tail[-1]`, which often sits right against the
+            # bottom viewport clipping edge or bottom-left cloud pill and can suffer partial glyph slicing)
+            # to score lower when ALL preceding `k-1` overlap rows align strongly (`min >= 0.84, avg >= 0.88`)!
+            # `stitch_wrapped_page_chunks` replaces `stitched_rows[:-k]` with Image N+1's pristine `cur_rows`.
+            head_sims = sims[:-1]
+            head_avg = sum(head_sims) / float(len(head_sims))
+            head_min = min(head_sims)
+            # The bottom-left `"Offline"` pill spans 2 visual rows (~56px), left-clipping cols 0..4 on both
+            # `p_tail[-2]` and `p_tail[-1]`. When `k >= 4` and either:
+            #   (a) all preceding `k - 2` rows match strongly while both bottom pill rows retain >= 0.68, OR
+            #   (b) `k - 1` of the `k` rows match at >= 0.92 (avg >= 0.95) and the single lower-scoring row
+            #       sits in the bottom-2 pill zone (`>= k - 2`) with >= 0.40 similarity (e.g. `   tification` vs `Certification`),
+            # accept the overlap so Image N+1's pristine top rows cleanly replace Image N's pill-clipped bottom!
+            head2_sims = sims[:-2] if k >= 4 else []
+            non_min_idx = min(range(k), key=lambda _idx: sims[_idx])
+            other_sims = [sims[_idx] for _idx in range(k) if _idx != non_min_idx]
+            pill_single_outlier_ok = bool(
+                k >= 4
+                and non_min_idx >= k - 2
+                and sims[non_min_idx] >= 0.40
+                and min(other_sims) >= 0.92
+                and (sum(other_sims) / float(len(other_sims))) >= 0.95
+            )
+            clipped_bottom2_ok = bool(
+                (
+                    k >= 4
+                    and min(head2_sims) >= 0.88
+                    and (sum(head2_sims) / float(len(head2_sims))) >= 0.92
+                    and min(sims[-2:]) >= 0.68
+                )
+                or pill_single_outlier_ok
+            )
+            # For deep multi-row overlaps (`k >= 6`, e.g. triple-escaped JSON-in-JSON lines where `\\1\"` vs `\\\"`
+            # drops 1-2 rows to ~0.65), accept when at least `k - 2` rows match strongly (`>= 0.80`) and overall
+            # average across all `k` rows is `>= 0.80` with `min >= 0.58`.
+            deep_noisy_ok = bool(
+                k >= 6
+                and avg_sim >= 0.80
+                and min_sim >= 0.58
+                and sum(1 for sv in sims if sv >= 0.80) >= k - 2
+            )
+            clipped_bottom_ok = bool(
+                (k >= 5 and head_min >= 0.74 and head_avg >= 0.82)
+                or (k >= 3 and head_min >= 0.84 and head_avg >= 0.88)
+                or (k == 2 and head_min >= 0.90 and sims[-1] >= 0.45)
+                or clipped_bottom2_ok
+                or deep_noisy_ok
+            )
+            if not ((avg_sim >= 0.84 and min_sim >= 0.78) or clipped_bottom_ok):
                 continue
+            if clipped_bottom_ok:
+                if pill_single_outlier_ok:
+                    ref_avg = sum(other_sims) / float(len(other_sims))
+                    ref_min = min(other_sims)
+                elif clipped_bottom2_ok:
+                    ref_avg = sum(head2_sims) / float(len(head2_sims))
+                    ref_min = min(head2_sims)
+                else:
+                    ref_avg = head_avg
+                    ref_min = head_min
+                if avg_sim < ref_avg:
+                    avg_sim = ref_avg
+                    min_sim = ref_min
         # Tiny tie-break preference for higher k ONLY when every single row is genuinely high-confidence
         # (so a 2-row match with 1-char OCR noise beats an accidental 1-row match, while a bogus k=10 NEVER beats k=2)
         tie_bonus = min(0.015, 0.004 * (k - 1)) if min_sim >= 0.86 else 0.0
@@ -663,6 +823,335 @@ def _dedup_flat_text_overlap(prev_text: str, next_text: str, *, min_overlap: int
     return p_r + " " + n_s, 0
 
 
+def _find_rollback_match_in_stitched(
+    stitched_rows: List[str],
+    cur_rows: List[str],
+    *,
+    max_lookback: int = 300,
+) -> Optional[Tuple[int, float]]:
+    """
+    Detects capture-resume scroll rollbacks/rewinds where a resumed wrap frame (`cur_rows`)
+    starts earlier inside already-stitched `stitched_rows` (e.g. re-capturing 5–6 pages after
+    a live-capture pause/retry, or an initial `+PD1` wrap frame starting 12 rows back inside
+    the root frame!).
+    Requires full multi-row agreement across at least `min_check = 6` consecutive overlapping rows
+    (never just 2-3 boilerplate JSON keys like `ariaLabel`/`helpText`/`placeholder`!) so distinct
+    schema objects are NEVER collapsed while genuine re-captured pages match with >0.85 similarity.
+    Returns `(start_idx_in_stitched, avg_sim)` aligning `cur_rows[0]` to `stitched_rows[start_idx]`,
+    or `None` if no full multi-row rollback match exists.
+    """
+    n_st = len(stitched_rows)
+    n_cur = len(cur_rows)
+    min_verify = 6
+    if n_st < min_verify or n_cur < min_verify:
+        return None
+    lo_pos = max(0, n_st - max_lookback)
+    best_match: Optional[Tuple[int, float]] = None
+    # Quick first-anchor probe at cur_rows[off] (off in 0, 1), then verify ALL overlapping rows!
+    for off in (0, 1):
+        p0 = cur_rows[off]
+        p0_ns = re.sub(r"\s+", "", p0)
+        if len(p0_ns) < 10:
+            continue
+        p1 = cur_rows[off + 1]
+        for pos in range(n_st - min_verify, lo_pos - 1, -1):
+            start_idx = pos - off
+            if start_idx < 0:
+                continue
+            # Fast 2-row pre-filter before full page verification
+            if _row_similarity_fast(stitched_rows[pos], p0) < 0.78:
+                continue
+            if _row_similarity_fast(stitched_rows[pos + 1], p1) < 0.78:
+                continue
+            # Verify ALL overlapping rows (up to 16 rows, minimum `min_verify = 6`)
+            ov_len = min(n_cur - off, n_st - pos, 16)
+            if ov_len < min_verify:
+                continue
+            if off == 1 and _row_similarity_fast(stitched_rows[start_idx], cur_rows[0]) < 0.70:
+                continue
+            sims = [_row_similarity_fast(stitched_rows[pos + j], cur_rows[off + j]) for j in range(ov_len)]
+            avg_s = sum(sims) / float(ov_len)
+            good_cnt = sum(1 for sv in sims if sv >= 0.80)
+            bad_cnt = sum(1 for sv in sims if sv < 0.65)
+            # Require high average across all overlapping rows AND zero diverged rows (allowing 1 noisy row only
+            # on long `>= 12`-row triple-escaped rewinds with `avg_s >= 0.94` where `k < 3` forward overlap failed!)
+            max_bad = 1 if (ov_len >= 12 and avg_s >= 0.94) else 0
+            if avg_s >= 0.85 and good_cnt >= int(round(0.75 * ov_len)) and bad_cnt <= max_bad:
+                if best_match is None or avg_s > best_match[1]:
+                    best_match = (start_idx, avg_s)
+                    if avg_s >= 0.93:
+                        return best_match
+    return best_match
+
+
+def _stitch_hexdump_wrapped_chunks(
+    ordered: List[Dict[str, Any]],
+) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """
+    Deterministic offset-aligned stitcher & canonicalizer for multi-page wrapped JSON string values
+    containing 16-byte `xxd`/Node-Buffer hexdumps (e.g. Postman binary/PDF response `"body": "00000000: 25 50 ..."`
+    with 16KB (`0x4000`) stream-chunk offset resets separated by `\\r\\n\\r\\n`).
+
+    Eliminates OCR-noise overlap misses across 600+ wrapped pages by aligning chunks strictly via
+    their monotonic 16-byte hex offset sequence (`(addr // 16) % 1024`), voting across overlapping
+    frames per byte position, and regenerating the exact JSON-escaped ASCII preview directly from
+    each record's 16 hex bytes (with `\"` for 0x22, `\\\\` for 0x5C, printable 0x20..0x7E, literal
+    0x7F, and `.` otherwise).
+    """
+    from collections import Counter
+
+    if len(ordered) < 3:
+        return None
+
+    first_txt = str(ordered[0].get("text") or "")
+    if not first_txt and ordered[0].get("visual_rows"):
+        first_txt = str(ordered[0]["visual_rows"][0] or "")
+    m_pfx = re.match(
+        r'^(\s*"[A-Za-z0-9_$-]+"\s*:\s*")([0oO]{5,8}\s*:\s*[0-9A-Fa-fOoIl]{2}\s+[0-9A-Fa-fOoIl]{2})',
+        first_txt,
+    )
+    if not m_pfx:
+        return None
+    json_prefix = m_pfx.group(1)
+
+    _rx_addr = re.compile(r"([0oO]{2,7}[0-9a-fA-FoOlI]{1,7})(?:\s*[:;]\s*|[.,]{1,2}\s*(?=[0-9A-Fa-fOoIlSGZ]{2}[\s.]))")
+
+    def _parse_hex_tok(raw_b: str) -> Optional[int]:
+        s_b = raw_b.strip()
+        if s_b in ("]}", "(}", "[]", "[)", "]]", "(]", "[}", ")}"):
+            return 0xCD
+        s_b = s_b.replace("℃", "C").replace("°", "0").upper()
+        s_b = s_b.replace("O", "0").replace("I", "1").replace("L", "1").replace("S", "5").replace("G", "6").replace("Z", "2")
+        if len(s_b) == 2 and all(c in "0123456789ABCDEF" for c in s_b):
+            return int(s_b, 16)
+        return None
+
+    def _parse_chunk(entry: Dict[str, Any]) -> List[Tuple[int, List[int], str, bool]]:
+        vrows = entry.get("visual_rows")
+        if isinstance(vrows, list) and vrows:
+            flat = " ".join(str(r or "").strip() for r in vrows if str(r or "").strip())
+        else:
+            flat = str(entry.get("text") or "").strip()
+        matches = list(_rx_addr.finditer(flat))
+        recs: List[Tuple[int, List[int], str, bool]] = []
+        for i_m, m in enumerate(matches):
+            raw_a = m.group(1)
+            clean_a = raw_a.lower().replace("o", "0").replace("l", "1").replace("i", "1")
+            # Repair OCR-doubled trailing zero (`000039fo0:` -> `000039f0`)
+            if len(clean_a) == 9 and clean_a.endswith("00"):
+                clean_a = clean_a[:-1]
+            try:
+                addr = int(clean_a, 16)
+            except Exception:
+                continue
+            addr_exact = (addr % 16 == 0) and (addr <= 0x3FF0) and (len(clean_a) >= 6)
+            if not addr_exact:
+                # Recover trailing-zero drop (`00000ab:` -> `0x0ab0`) or collapsed zero-run (`00010:` -> inferred by neighbors)
+                if addr <= 0x3FF and (addr * 16) <= 0x3FF0 and clean_a.startswith("000"):
+                    addr = addr * 16
+                    addr_exact = len(clean_a) >= 6
+                elif addr % 16 != 0 or addr > 0x3FF0:
+                    continue
+            seg_start = m.end()
+            seg_end = matches[i_m + 1].start() if i_m + 1 < len(matches) else len(flat)
+            seg = flat[seg_start:seg_end]
+            # Strip stray leading `. ` before first byte (`000e80: . 5F CB ...`)
+            pos = 0
+            m_lead = re.match(r"^\s*\.\s+(?=[0-9A-Fa-fOoIl]{2}[\s.])", seg)
+            if m_lead:
+                pos = m_lead.end()
+            toks: List[int] = []
+            for _ in range(16):
+                # Allow `.` as OCR-corrupted space separator between hex tokens (`AD.1A CE`)
+                m_b = re.match(r"[\s.]*([0-9A-Fa-fOoIlSGZ℃°]{2}|[\[\(\]\)\}]{2})(?=[.\s\\]|$)", seg[pos:])
+                if m_b:
+                    bv = _parse_hex_tok(m_b.group(1))
+                    if bv is not None:
+                        toks.append(bv)
+                        pos += m_b.end()
+                        continue
+                # OCR-duplicated letter inside 2-hex token (`9Cc` -> `9C`, `Cc3` -> `C3`)
+                m_bdup = re.match(r"[\s.]*([0-9A-Fa-fOoIl])([A-Fa-f])\2(?=[.\s\\]|$)|[\s.]*([A-Fa-f])\3([0-9A-Fa-fOoIl])(?=[.\s\\]|$)", seg[pos:], flags=re.IGNORECASE)
+                if m_bdup:
+                    pair = (m_bdup.group(1) + m_bdup.group(2)) if m_bdup.group(1) else (m_bdup.group(3) + m_bdup.group(4))
+                    bv = _parse_hex_tok(pair)
+                    if bv is not None:
+                        toks.append(bv)
+                        pos += m_bdup.end()
+                        continue
+                # Two glued 2-hex bytes (`A1B2`)
+                if len(toks) <= 14:
+                    m_b4 = re.match(r"[\s.]*([0-9A-Fa-fOoIlSGZ]{2})([0-9A-Fa-fOoIlSGZ]{2})(?=[.\s\\]|$)", seg[pos:])
+                    if m_b4:
+                        bv1 = _parse_hex_tok(m_b4.group(1))
+                        bv2 = _parse_hex_tok(m_b4.group(2))
+                        if bv1 is not None and bv2 is not None:
+                            toks.append(bv1)
+                            toks.append(bv2)
+                            pos += m_b4.end()
+                            continue
+                m_b3 = re.match(r"[\s.]*0([0-9A-Fa-fOoIl]{2})(?=[.\s\\]|$)", seg[pos:])
+                if m_b3:
+                    bv = _parse_hex_tok(m_b3.group(1))
+                    if bv is not None:
+                        toks.append(bv)
+                        pos += m_b3.end()
+                        continue
+                # Single-digit OCR drop in middle of hex row (e.g. `C8 40 B 09 45`) followed by more hex bytes
+                m_b1 = re.match(r"[\s.]*([0-9A-Fa-fOoIl])(?=\s+[0-9A-Fa-fOoIl]{2}[\s.])", seg[pos:])
+                if m_b1 and len(toks) < 15:
+                    bv = _parse_hex_tok("0" + m_b1.group(1))
+                    if bv is not None:
+                        toks.append(bv)
+                        pos += m_b1.end()
+                        continue
+                break
+            if len(toks) >= 2:
+                recs.append((addr, toks, seg[pos:].strip(), addr_exact))
+        # Repair single garbled/collapsed offsets (e.g. `00010:` sandwiched between `00001100:` and `00001120:`)
+        for r_i in range(len(recs)):
+            a_cur, t_cur, asc_cur, exact_cur = recs[r_i]
+            if r_i > 0 and r_i + 1 < len(recs):
+                a_prev = recs[r_i - 1][0]
+                a_next = recs[r_i + 1][0]
+                exp_a = (a_prev + 16) % 0x4000
+                if ((a_prev + 32) % 0x4000) == a_next and a_cur != exp_a:
+                    recs[r_i] = (exp_a, t_cur, asc_cur, True)
+            elif not exact_cur and r_i > 0:
+                a_prev = recs[r_i - 1][0]
+                recs[r_i] = ((a_prev + 16) % 0x4000, t_cur, asc_cur, True)
+            elif not exact_cur and r_i + 1 < len(recs):
+                a_next = recs[r_i + 1][0]
+                recs[r_i] = ((a_next - 16) % 0x4000, t_cur, asc_cur, True)
+        return recs
+
+    records_by_abs: Dict[int, List[Tuple[List[int], str]]] = {}
+    last_abs = 0
+    aligned_chunks = 0
+    for ci, entry in enumerate(ordered):
+        recs = _parse_chunk(entry)
+        if not recs:
+            continue
+        # Vote on the chunk's starting offset using exact monotonic anchors; allow 1..2 skipped rows inside a chunk!
+        cands = [(a - 16 * r_i) % 0x4000 for r_i, (a, _, _, _) in enumerate(recs)]
+        a0_best, _ = Counter(cands).most_common(1)[0]
+        if aligned_chunks == 0:
+            cur_base_abs = a0_best // 16
+        else:
+            target_mod = a0_best // 16
+            best_abs: Optional[int] = None
+            for delta in range(-48, 49):
+                cand_abs = last_abs + delta
+                if cand_abs >= 0 and (cand_abs % 1024) == target_mod:
+                    if best_abs is None or abs(delta - (-4)) < abs((best_abs - last_abs) - (-4)):
+                        best_abs = cand_abs
+            if best_abs is None:
+                continue
+            cur_base_abs = best_abs
+        # Map EACH record directly to its true monotonic absolute slot `(stream_16k * 1024 + a // 16)`
+        # so a single skipped/garbled row NEVER shifts subsequent rows on the page by -1!
+        cur_cursor = cur_base_abs
+        max_placed = cur_base_abs
+        for r_i, (a, toks, asc, _ex) in enumerate(recs):
+            slot_mod = a // 16
+            best_slot: Optional[int] = None
+            for off_d in range(-2, 10):
+                cand_s = cur_cursor + off_d
+                if cand_s >= 0 and (cand_s % 1024) == slot_mod:
+                    best_slot = cand_s
+                    break
+            if best_slot is None:
+                continue
+            records_by_abs.setdefault(best_slot, []).append((toks, asc))
+            cur_cursor = best_slot + 1
+            if best_slot > max_placed:
+                max_placed = best_slot
+        last_abs = max_placed
+        aligned_chunks += 1
+
+    if aligned_chunks < 3 or not records_by_abs:
+        return None
+
+    mx_abs = max(records_by_abs.keys())
+    # Detect whether the last chunk closes with a trailing comma (`",`)
+    last_vrows = ordered[-1].get("visual_rows") or [ordered[-1].get("text") or ""]
+    last_tail = str(last_vrows[-1] or "").rstrip()
+    trailing_comma = "," if last_tail.endswith('",') else ""
+
+    def _fmt_ascii_json(bs: List[int]) -> str:
+        out_c: List[str] = []
+        for b in bs:
+            if b == 0x22:
+                out_c.append('\\"')
+            elif b == 0x5C:
+                out_c.append('\\\\')
+            elif 0x20 <= b <= 0x7E:
+                out_c.append(chr(b))
+            elif b == 0x7F:
+                out_c.append("\x7f")
+            else:
+                out_c.append(".")
+        return "".join(out_c)
+
+    def _select_bytes(abs_idx: int, readings: List[Tuple[List[int], str]], is_last: bool) -> List[int]:
+        if not readings:
+            return [0] * 16
+        if is_last:
+            return max((t for t, _ in readings), key=len)
+        full_16 = [t for t, _ in readings if len(t) == 16]
+        if len(full_16) >= 2:
+            # Byte-wise consensus across overlapping frames!
+            return [Counter(t[j] for t in full_16).most_common(1)[0][0] for j in range(16)]
+        if full_16:
+            return list(full_16[0])
+        best_t = list(max((t for t, _ in readings), key=len))
+        if len(best_t) < 16:
+            best_t.extend([0] * (16 - len(best_t)))
+        return best_t[:16]
+
+    out_parts: List[str] = [json_prefix]
+    for abs_i in range(mx_abs + 1):
+        off = (abs_i % 1024) * 16
+        if abs_i > 0:
+            out_parts.append("\\r\\n\\r\\n" if off == 0 else "\\r\\n")
+        is_last = abs_i == mx_abs
+        bs = _select_bytes(abs_i, records_by_abs.get(abs_i, []), is_last=is_last)
+        hex_str = " ".join(f"{b:02X}" for b in bs)
+        pad = (" " * (4 + max(0, 16 - len(bs)) * 3)) if is_last else "    "
+        out_parts.append(f"{off:08x}: {hex_str}{pad}{_fmt_ascii_json(bs)}")
+    out_parts.append(f'\\r\\n"{trailing_comma}')
+    full_text = "".join(out_parts)
+    missing_cnt = sum(1 for i in range(mx_abs + 1) if i not in records_by_abs)
+    return full_text, {
+        "total_pages": len(ordered),
+        "total_visual_rows": mx_abs + 1,
+        "total_chars": len(full_text),
+        "total_overlap_rows_deduped": max(0, aligned_chunks * 4),
+        "total_flat_chars_deduped": 0,
+        "continuity_verified": missing_cnt == 0,
+        "hexdump_records": mx_abs + 1,
+        "hexdump_missing_records": missing_cnt,
+        "boundaries": [{"method": "hexdump_offset_canonical", "overlap_rows": 4, "score": 1.0}],
+    }
+
+
+def _normalize_wrapped_codescan_marker(text: str) -> str:
+    """
+    Repairs common monospace OCR opener/closer confusions on wrapped `CODESCAN_FILE_START`
+    and `CODESCAN_FILE_END` HTML comment markers (e.g. `<1--`, `<|--`, `<l--`, `<I--`, `<!-` -> `<!--`,
+    and `-- >` / `- ->` -> `-->`) so wrapped file-start lines are never dropped by marker parsers.
+    """
+    if not text or "CODESCAN_FILE_" not in text:
+        return text
+    fixed = re.sub(
+        r"^(\s*)<[!|1lIiL]\s*-{1,3}\s*(CODESCAN_FILE_(?:START|END)\b)",
+        r"\1<!-- \2",
+        text,
+    )
+    fixed = re.sub(r"\s*-\s*-\s*>\s*$", " -->", fixed)
+    return fixed
+
+
 def stitch_wrapped_page_chunks(
     chunk_entries: List[Dict[str, Any]],
 ) -> Tuple[str, Dict[str, Any]]:
@@ -694,25 +1183,24 @@ def stitch_wrapped_page_chunks(
             "boundaries": [],
         }
 
+    non_root_entries = [e for e in chunk_entries if not e.get("is_root_chunk")]
+    use_pd_sort = bool(non_root_entries) and all(int(e.get("pd_from_parent") or 0) > 0 for e in non_root_entries)
+
     def _sort_key(e: Dict[str, Any]) -> Tuple[int, int, int, int, int]:
         is_root = 0 if e.get("is_root_chunk") else 1
         pd_p = int(e.get("pd_from_parent") or 0)
         sub_p = int(e.get("wrap_subpage") or 0)
         pg_i = int(e.get("page_index") or 0)
         ord_i = int(e.get("order_idx") or 0)
-        return (
-            is_root,
-            pd_p if pd_p > 0 else (sub_p if sub_p > 0 else 999999),
-            sub_p if sub_p > 0 else 999999,
-            pg_i if pg_i > 0 else 999999,
-            ord_i,
-        )
+        if use_pd_sort:
+            return (is_root, pd_p, sub_p if sub_p > 0 else 999999, pg_i if pg_i > 0 else 999999, ord_i)
+        return (is_root, pg_i if pg_i > 0 else 999999, ord_i, pd_p, sub_p)
 
     ordered = sorted(chunk_entries, key=_sort_key)
 
     # Single-chunk fast path: preserve exact monospace indentation & word-wrap spacing already built by OCR
     if len(ordered) == 1 and str(ordered[0].get("text") or ""):
-        txt0 = str(ordered[0]["text"])
+        txt0 = _normalize_wrapped_codescan_marker(str(ordered[0]["text"]))
         return txt0, {
             "total_pages": 1,
             "total_visual_rows": len([r for r in (ordered[0].get("visual_rows") or []) if str(r).strip()]) or 1,
@@ -722,6 +1210,11 @@ def stitch_wrapped_page_chunks(
             "continuity_verified": True,
             "boundaries": [],
         }
+
+    # Deterministic offset-aligned fast path for multi-page `xxd`/Buffer hexdump JSON strings
+    hex_res = _stitch_hexdump_wrapped_chunks(ordered)
+    if hex_res is not None:
+        return hex_res
 
     all_have_rows = all(
         isinstance(e.get("visual_rows"), list) and len([r for r in e["visual_rows"] if str(r).strip()]) > 0
@@ -749,24 +1242,95 @@ def stitch_wrapped_page_chunks(
             cur_rows = [_norm_vrow(r, keep_lead=False) for r in cur_e["visual_rows"] if str(r).strip()]
             ov = find_wrapped_page_row_overlap(stitched_rows, cur_rows, max_overlap=24)
             k = int(ov["overlap_rows"])
-            if k > 0:
-                # Replace the last k rows of previous page (often close to bottom Offline badge)
-                # with the clean top k rows of the next page — 0 duplicates, 0 lost chars!
-                stitched_rows = stitched_rows[:-k] + cur_rows
-                total_overlap_rows += k
+            # Check rollback rewind ONLY when normal forward overlap failed (`k < 3`) or is weak (`score < 0.88`).
+            # A genuine 3+ row forward page overlap at `>= 0.88` (e.g. `k=4, score=0.99` on consecutive schema objects)
+            # is NEVER a scroll rewind and must never be overridden by a boilerplate match earlier in the document!
+            rb = (
+                _find_rollback_match_in_stitched(stitched_rows, cur_rows)
+                if (k < 3 or float(ov.get("score") or 0.0) < 0.88)
+                else None
+            )
+            if rb is not None and rb[0] < len(stitched_rows) - k:
+                rb_start, rb_score = rb
+                if rb_start + len(cur_rows) <= len(stitched_rows):
+                    total_overlap_rows += len(cur_rows)
+                    k = len(cur_rows)
+                    b_method = "rollback_duplicate_skipped"
+                    b_score = round(rb_score, 4)
+                else:
+                    k = len(stitched_rows) - rb_start
+                    stitched_rows = stitched_rows[:rb_start] + cur_rows
+                    total_overlap_rows += k
+                    b_method = "rollback_resume_bridge"
+                    b_score = round(rb_score, 4)
+            elif k > 0:
+                if ov.get("method") == "single_row_delim_fuzzy_keep_prev" and len(cur_rows) == 1:
+                    # Keep the cleaner bottom row of previous page rather than overwriting with top-clipped noise!
+                    total_overlap_rows += 1
+                else:
+                    # Replace the last k rows of previous page (often close to bottom Offline badge)
+                    # with the clean top k rows of the next page — 0 duplicates, 0 lost chars!
+                    # However, when k >= 3, row 0 of `cur_rows` sits right against the top viewport edge
+                    # whereas `stitched_rows[-k]` sat unoccluded in the middle of the previous page;
+                    # if `cur_rows[0]` suffered top-edge OCR corruption (e.g. `K\"value\"...4I\"` vs clean `{\"value\"...4\"`),
+                    # preserve the cleaner middle-of-page row `stitched_rows[-k]`!
+                    merged_cur = list(cur_rows)
+                    if k >= 3 and len(stitched_rows) >= k and merged_cur:
+                        p_top = stitched_rows[-k]
+                        n_top = merged_cur[0]
+                        if (
+                            p_top.lstrip().startswith(('{\\"', '{"', '\\"'))
+                            and not n_top.lstrip().startswith(('{\\"', '{"', '\\"'))
+                        ):
+                            merged_cur[0] = p_top
+                    stitched_rows = stitched_rows[:-k] + merged_cur
+                    total_overlap_rows += k
+                b_method = ov["method"]
+                b_score = ov["score"]
             else:
-                stitched_rows.extend(cur_rows)
+                # +PD1 top-bleed guard: if chunk 1 (first continuation frame) captured 1..10 prior lines
+                # above the wrapped root line (e.g. `}`, `],`, `{...}`), `stitched_rows[0..1]` appears
+                # inside `cur_rows[off..off+1]`; strip the leaked preamble and bridge cleanly onto root!
+                # NEVER strip a full-page root chunk (`len(stitched_rows) > 10`) unless `cur_rows[s_off]`
+                # literally contains the root line's `"key": "` property prefix!
+                pd1_bridged = False
+                if i == 1 and len(stitched_rows) >= 1 and len(cur_rows) >= 2:
+                    r0_s = stitched_rows[0].strip()
+                    r1_s = stitched_rows[1].strip() if len(stitched_rows) >= 2 else ""
+                    m_rkey = re.match(r'^"([A-Za-z0-9_$-]{3,})"\s*:', r0_s)
+                    rkey_tok = f'"{m_rkey.group(1)}"' if m_rkey else ""
+                    for s_off in range(1, min(14, len(cur_rows))):
+                        sim0 = _row_similarity_fast(r0_s, cur_rows[s_off].strip())
+                        sim1 = _row_similarity_fast(r1_s, cur_rows[s_off + 1].strip()) if (r1_s and s_off + 1 < len(cur_rows)) else sim0
+                        has_root_key = bool(
+                            rkey_tok
+                            and rkey_tok.lower() in cur_rows[s_off].lower()
+                        )
+                        if (has_root_key and sim1 >= 0.68) or (not rkey_tok and len(stitched_rows) <= 10 and sim0 >= 0.80 and sim1 >= 0.78):
+                            lead_ws = stitched_rows[0][: len(stitched_rows[0]) - len(stitched_rows[0].lstrip(" "))]
+                            tail_from_root = cur_rows[s_off:]
+                            stitched_rows = [lead_ws + tail_from_root[0].lstrip(" ")] + tail_from_root[1:]
+                            k = min(len(raw_first), len(tail_from_root))
+                            total_overlap_rows += k
+                            b_method = "pd1_preamble_stripped_root_bridge"
+                            b_score = round(0.5 * (sim0 + sim1), 4)
+                            pd1_bridged = True
+                            break
+                if not pd1_bridged:
+                    stitched_rows.extend(cur_rows)
+                    b_method = ov["method"]
+                    b_score = ov["score"]
             boundaries.append({
                 "from_frame_id": prev_e.get("frame_id"),
                 "to_frame_id": cur_e.get("frame_id"),
                 "overlap_rows": k,
-                "score": ov["score"],
-                "method": ov["method"],
+                "score": b_score,
+                "method": b_method,
                 "prev_last_row": ov["matched_prev_last"],
                 "next_first_row": ov["matched_next_first"],
             })
 
-        full_text = join_wrapped_row_slices(stitched_rows)
+        full_text = _normalize_wrapped_codescan_marker(join_wrapped_row_slices(stitched_rows))
         return full_text, {
             "total_pages": len(ordered),
             "total_visual_rows": len(stitched_rows),
@@ -796,19 +1360,34 @@ def stitch_wrapped_page_chunks(
         if acc_rows and cur_rows:
             ov = find_wrapped_page_row_overlap(acc_rows, cur_rows, max_overlap=24)
             k = int(ov["overlap_rows"])
-            if k > 0:
+            rb = _find_rollback_match_in_stitched(acc_rows, cur_rows) if k <= 5 else None
+            if rb is not None and rb[0] < len(acc_rows) - k:
+                rb_start, _rb_score = rb
+                if rb_start + len(cur_rows) <= len(acc_rows):
+                    k = len(cur_rows)
+                    total_overlap_rows += k
+                    b_method = "rollback_duplicate_skipped"
+                else:
+                    k = len(acc_rows) - rb_start
+                    acc_rows = acc_rows[:rb_start] + cur_rows
+                    acc_text = join_wrapped_row_slices(acc_rows)
+                    total_overlap_rows += k
+                    b_method = "rollback_resume_bridge"
+            elif k > 0:
                 acc_rows = acc_rows[:-k] + cur_rows
                 acc_text = join_wrapped_row_slices(acc_rows)
                 total_overlap_rows += k
+                b_method = ov["method"]
             else:
                 acc_rows.extend(cur_rows)
                 acc_text = join_wrapped_row_slices(acc_rows)
+                b_method = ov["method"]
             boundaries.append({
                 "from_frame_id": ordered[i - 1].get("frame_id"),
                 "to_frame_id": cur_e.get("frame_id"),
                 "overlap_rows": k,
                 "score": ov["score"],
-                "method": ov["method"],
+                "method": b_method,
             })
         else:
             acc_text, dedup_ch = _dedup_flat_text_overlap(acc_text, cur_txt)
@@ -822,6 +1401,7 @@ def stitch_wrapped_page_chunks(
                 "method": "flat_suffix_prefix" if dedup_ch > 0 else "flat_adjacent",
             })
 
+    acc_text = _normalize_wrapped_codescan_marker(acc_text)
     return acc_text, {
         "total_pages": len(ordered),
         "total_visual_rows": len(acc_rows),
