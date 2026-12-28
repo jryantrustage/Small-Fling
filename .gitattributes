@@ -1,0 +1,27 @@
+# Auto-detect text files and normalize line endings cleanly across platforms.
+* text=auto
+
+# Shell scripts always LF
+*.sh text eol=lf
+
+# Windows batch scripts always CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets (never perform line-ending conversion)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.jar binary
+*.apk binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary
+*.blob binary
+*.onnx binary
+*.wasm binary

@@ -1,0 +1,14 @@
+# Exclude high-volume runtime storage, sandboxes, frame captures, and SQLite DBs
+# from ripgrep, workspace indexers, and Antigravity language server scanning.
+server/storage/
+server/data/thumbnails/
+storage/
+android/app/build/
+android/build/
+web/dist/
+node_modules/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.log

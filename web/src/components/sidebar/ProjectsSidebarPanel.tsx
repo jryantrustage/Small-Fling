@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FileCheck2,
   FileText,
   FolderKanban,
   FolderOpen,
@@ -15,6 +16,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import type { LeftDrawerKind } from '../common/ContextualSideSheet';
 import type {
   AlignmentData,
   BundleMapSummary,
@@ -92,6 +94,11 @@ interface ProjectsSidebarPanelProps {
   }) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
+  // Left Pull-Out Drawers (slide out from under this Left Sidebar; all Full-Screen maximizable)
+  activeLeftDrawer?: LeftDrawerKind | null;
+  onToggleLeftDrawer?: (kind: LeftDrawerKind) => void;
+  hasInspectedFileAudit?: boolean;
+  hasActiveBundleMap?: boolean;
   // Consolidated nested frames support (frames nested under each file + part-only frames under the part)
   apiBase?: string;
   activePartFrames?: FrameData[];
@@ -353,6 +360,11 @@ interface BundlePartCardProps {
   onSelectedFileKeyChange: (k: string | null) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
+  // Left Pull-Out Drawers (slide out from under this Left Sidebar; all Full-Screen maximizable)
+  activeLeftDrawer?: LeftDrawerKind | null;
+  onToggleLeftDrawer?: (kind: LeftDrawerKind) => void;
+  hasInspectedFileAudit?: boolean;
+  hasActiveBundleMap?: boolean;
   // Nested Frames props
   apiBase?: string;
   partFrames?: FrameData[];
@@ -502,6 +514,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   onToggleBundleExpanded, onTogglePartExpanded, onSelectBundleMap, onActivateBundlePart,
   onSwitchProject, onExportMarkdown, onExportBundleMarkdown, onExportProject, onExportBundle,
   onDeleteProject, onDeleteBundle, onDeleteAllSessionProjects, onVerifyPartCodescanIndex, onToggleSkipFile, onSelectFile, onOpenFileInAnalyzer,
+  activeLeftDrawer = null, onToggleLeftDrawer, hasInspectedFileAudit = false, hasActiveBundleMap = false,
   apiBase, activePartFrames = [], liveMapFrames = [], selectedFrameId, reprocessingFrameId, deletingFrameId, sequentialRescanStatus,
   onSelectFrame, onDoubleClickFrame, onOpenFrameTrace, onReprocessFrame, onDeleteFrame,
   onStartSequentialRescan, onCancelSequentialRescan, onOpenFramesReport, onReprocessAllFailed,
@@ -638,12 +651,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                 <button
                   type="button"
                   role="menuitem"
-                  className={`sidebar-more-item ${showHierarchyProgress ? 'active' : ''}`}
+                  className={`sidebar-more-item ${(onToggleLeftDrawer ? activeLeftDrawer === 'hierarchy_progress' : showHierarchyProgress) ? 'active' : ''}`}
                   data-testid="toggle-hierarchy-progress-btn"
-                  onClick={() => { setShowHierarchyProgress((v) => !v); setShowMoreActions(false); }}
+                  onClick={() => {
+                    if (onToggleLeftDrawer) onToggleLeftDrawer('hierarchy_progress');
+                    else setShowHierarchyProgress((v) => !v);
+                    setShowMoreActions(false);
+                  }}
                 >
                   <Activity size={12} color="#38bdf8" />
-                  <span>{showHierarchyProgress ? 'Hide Progress Summary' : 'Progress Summary'}</span>
+                  <span>{(onToggleLeftDrawer ? activeLeftDrawer === 'hierarchy_progress' : showHierarchyProgress) ? 'Close Progress Drawer' : 'Hierarchy Progress Drawer'}</span>
                 </button>
                 <button
                   type="button"
@@ -674,6 +691,52 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             )}
           </div>
         </div>
+
+        {/* Left Pull-Out Drawers Strip — drawers glide smoothly out from under this Left Sidebar */}
+        {onToggleLeftDrawer && (
+          <div className="left-drawer-quickbar" data-testid="left-drawer-quickbar" role="tablist" aria-label="Left Pull-Out Drawers">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeLeftDrawer === 'file_audit'}
+              className={`left-drawer-pill accent-emerald ${activeLeftDrawer === 'file_audit' ? 'active' : ''}`}
+              data-testid="left-drawer-trigger-file-audit"
+              onClick={() => onToggleLeftDrawer('file_audit')}
+              title={hasInspectedFileAudit ? 'Pull out File Audit drawer (supports Full Screen)' : 'Pull out File Audit drawer — click any file to inspect its PNG & map attributes'}
+            >
+              <FileCheck2 size={11} />
+              <span>Audit</span>
+              <ChevronRight size={10} className="left-drawer-pill-caret" />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeLeftDrawer === 'bundle_map'}
+              disabled={!hasActiveBundleMap}
+              className={`left-drawer-pill accent-amber ${activeLeftDrawer === 'bundle_map' ? 'active' : ''}`}
+              data-testid="left-drawer-trigger-bundle-map"
+              onClick={() => onToggleLeftDrawer('bundle_map')}
+              title={hasActiveBundleMap ? 'Pull out Bundle _map.md Explorer drawer (supports Full Screen)' : 'No _map.md available for active project'}
+            >
+              <Layers size={11} />
+              <span>Map</span>
+              <ChevronRight size={10} className="left-drawer-pill-caret" />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeLeftDrawer === 'hierarchy_progress'}
+              className={`left-drawer-pill accent-cyan ${activeLeftDrawer === 'hierarchy_progress' ? 'active' : ''}`}
+              data-testid="left-drawer-trigger-progress"
+              onClick={() => onToggleLeftDrawer('hierarchy_progress')}
+              title="Pull out Session -> Project -> Part -> File Progress drawer (supports Full Screen)"
+            >
+              <Activity size={11} />
+              <span>Progress</span>
+              <ChevronRight size={10} className="left-drawer-pill-caret" />
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="projects-sidebar-scroll" data-testid="projects-sidebar-list">

@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { startDrag } from '../utils/apiClient';
-import type { RightFlyoutKind } from '../components/workspace/RightWorkspaceSidebar';
+import type { LeftDrawerKind, RightDrawerKind } from '../components/common/ContextualSideSheet';
 
 export interface UseWorkspaceLayoutParams {
   inspectorMode: 'live' | 'single' | 'ocr_inspect';
@@ -16,26 +16,87 @@ export function useWorkspaceLayout({
   setLiveMode,
   setStreamKey,
 }: UseWorkspaceLayoutParams) {
-  // Left-anchored File Audit fly-out drawer (extends from Left Pane Sidebar)
-  const [leftFileAuditOpen, setLeftFileAuditOpen] = useState(false);
-  const openLeftFileAudit = useCallback(() => setLeftFileAuditOpen(true), []);
-  const closeLeftFileAudit = useCallback(() => setLeftFileAuditOpen(false), []);
-  const toggleLeftFileAudit = useCallback(() => setLeftFileAuditOpen((v) => !v), []);
+  // Left Pull-Out Drawer (slides out from under the Left Sidebar: File Audit, Bundle Map, Progress)
+  const [leftDrawerKind, setLeftDrawerKind] = useState<LeftDrawerKind | null>(null);
+  const [leftDrawerMaximized, setLeftDrawerMaximized] = useState(false);
 
-  // Right-anchored Lower-Level Views / Live Cam / Lines / Frame Trace fly-out drawer (extends from Right Sidebar)
-  const [rightFlyoutKind, setRightFlyoutKind] = useState<RightFlyoutKind | null>(null);
-  const openRightFlyout = useCallback((kind: RightFlyoutKind) => {
-    setRightFlyoutKind(kind);
+  // Right Pull-Out Drawer (slides out from under the Right Sidebar: OCR, Sandbox, Live Cam, Lines, More, Trace)
+  const [rightFlyoutKind, setRightFlyoutKind] = useState<RightDrawerKind | null>(null);
+  const [rightDrawerMaximized, setRightDrawerMaximized] = useState(false);
+
+  const openLeftDrawer = useCallback((kind: LeftDrawerKind, opts?: { maximized?: boolean }) => {
+    setRightFlyoutKind(null);
+    setRightDrawerMaximized(false);
+    setLeftDrawerKind(kind);
+    if (opts?.maximized !== undefined) setLeftDrawerMaximized(opts.maximized);
   }, []);
+
+  const closeLeftDrawer = useCallback(() => {
+    setLeftDrawerKind(null);
+    setLeftDrawerMaximized(false);
+  }, []);
+
+  const toggleLeftDrawer = useCallback((kind: LeftDrawerKind) => {
+    setLeftDrawerKind((prev) => {
+      if (prev === kind) {
+        setLeftDrawerMaximized(false);
+        return null;
+      }
+      setRightFlyoutKind(null);
+      setRightDrawerMaximized(false);
+      return kind;
+    });
+  }, []);
+
+  // Back-compat aliases for File Audit drawer callers
+  const leftFileAuditOpen = leftDrawerKind === 'file_audit';
+  const setLeftFileAuditOpen = useCallback((val: boolean | ((prev: boolean) => boolean)) => {
+    setLeftDrawerKind((prev) => {
+      const next = typeof val === 'function' ? val(prev === 'file_audit') : val;
+      if (next) {
+        setRightFlyoutKind(null);
+        setRightDrawerMaximized(false);
+        return 'file_audit';
+      }
+      return prev === 'file_audit' ? null : prev;
+    });
+  }, []);
+  const openLeftFileAudit = useCallback(() => openLeftDrawer('file_audit'), [openLeftDrawer]);
+  const closeLeftFileAudit = useCallback(() => closeLeftDrawer(), [closeLeftDrawer]);
+  const toggleLeftFileAudit = useCallback(() => toggleLeftDrawer('file_audit'), [toggleLeftDrawer]);
+
+  const openRightFlyout = useCallback((kind: RightDrawerKind, opts?: { maximized?: boolean }) => {
+    setLeftDrawerKind(null);
+    setLeftDrawerMaximized(false);
+    setRightFlyoutKind(kind);
+    if (opts?.maximized !== undefined) setRightDrawerMaximized(opts.maximized);
+  }, []);
+
   const closeRightFlyout = useCallback(() => {
     setRightFlyoutKind(null);
+    setRightDrawerMaximized(false);
   }, []);
-  const toggleRightFlyout = useCallback((kind: RightFlyoutKind) => {
-    setRightFlyoutKind((prev) => (prev === kind ? null : kind));
+
+  const toggleRightFlyout = useCallback((kind: RightDrawerKind) => {
+    setRightFlyoutKind((prev) => {
+      if (prev === kind) {
+        setRightDrawerMaximized(false);
+        return null;
+      }
+      setLeftDrawerKind(null);
+      setLeftDrawerMaximized(false);
+      return kind;
+    });
   }, []);
+
+  const toggleLeftDrawerMaximize = useCallback(() => setLeftDrawerMaximized((m) => !m), []);
+  const toggleRightDrawerMaximize = useCallback(() => setRightDrawerMaximized((m) => !m), []);
+
   const closeAllDrawers = useCallback(() => {
-    setLeftFileAuditOpen(false);
+    setLeftDrawerKind(null);
+    setLeftDrawerMaximized(false);
     setRightFlyoutKind(null);
+    setRightDrawerMaximized(false);
   }, []);
 
   const [studioInitialTab, setStudioInitialTab] = useState<'kiosk' | 'device' | 'processes' | 'telemetry'>('device');
@@ -103,7 +164,7 @@ export function useWorkspaceLayout({
     const startX = e.clientX, startW = framesPanelWidth;
     let latestW = startW;
     startDrag(
-      (m) => { latestW = Math.max(180, Math.min(600, startW + (m.clientX - startX))); setFramesPanelWidth(latestW); },
+      (m) => { latestW = Math.max(220, Math.min(520, startW + (m.clientX - startX))); setFramesPanelWidth(latestW); },
       () => { setIsDraggingFrames(false); try { localStorage.setItem('mc_frames_panel_width', String(latestW)); } catch {} }
     );
   };
@@ -129,11 +190,14 @@ export function useWorkspaceLayout({
   const focusOcrInspector = () => { setFramesMinimized(true); setLinesMinimized(true); setFramesMaximized(false); setLinesMaximized(false); setInspectorMinimized(false); setInspectorMaximized(true); };
   const restoreLines = () => { setLinesMinimized(false); setInspectorMaximized(false); setFramesMaximized(false); setLinesMaximized(false); };
   const minimizeLines = () => { setLinesMinimized(true); setLinesMaximized(false); };
-  const toggleMaximizeLines = () => setLinesMaximized((m) => { const n = !m; if (n) { setInspectorMaximized(false); setFramesMaximized(false); setInspectorMinimized(false); } return n; });
+  const toggleMaximizeLines = () => setLinesMaximized((m) => { const n = !m; if (n) { setInspectorMaximized(false); setFramesMaximized(false); setLinesMinimized(false); } return n; });
 
   return {
+    leftDrawerKind, setLeftDrawerKind, openLeftDrawer, closeLeftDrawer, toggleLeftDrawer,
+    leftDrawerMaximized, setLeftDrawerMaximized, toggleLeftDrawerMaximize,
     leftFileAuditOpen, setLeftFileAuditOpen, openLeftFileAudit, closeLeftFileAudit, toggleLeftFileAudit,
     rightFlyoutKind, setRightFlyoutKind, openRightFlyout, closeRightFlyout, toggleRightFlyout,
+    rightDrawerMaximized, setRightDrawerMaximized, toggleRightDrawerMaximize,
     closeAllDrawers,
     studioInitialTab, setStudioInitialTab,
     dagMinimized, setDagMinimized,

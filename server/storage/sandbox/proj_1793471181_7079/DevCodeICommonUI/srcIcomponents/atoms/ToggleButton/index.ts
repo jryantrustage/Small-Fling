@@ -1,2 +1,0 @@
-typescript
-export * from './ToggleButton';

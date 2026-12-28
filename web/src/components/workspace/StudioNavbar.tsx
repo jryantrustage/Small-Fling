@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
@@ -7,15 +8,22 @@ import {
   CheckCircle2,
   ChevronRight,
   Code2,
+  FileCheck2,
   FolderKanban,
   FolderOpen,
+  GitBranch,
+  Keyboard,
   Layers,
   Maximize2,
+  Monitor,
   PanelLeft,
   ScanLine,
   Settings,
+  SlidersHorizontal,
   Square,
+  Terminal,
 } from 'lucide-react';
+import type { SideSheetKind } from '../common/ContextualSideSheet';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
 import { SessionManagerPopover } from '../session/SessionManagerPopover';
 import type { OcrAndCorrectionScores } from '../../types/dag';
@@ -52,6 +60,12 @@ export interface StudioNavbarProps {
   workspaceMode: WorkspaceMode;
   isBundleMapOpen?: boolean;
   bundleMapLabel?: string;
+  activeDrawerKind?: SideSheetKind | null;
+  activeDrawerSide?: 'left' | 'right' | null;
+  activeDrawerLabel?: string | null;
+  isActiveDrawerMaximized?: boolean;
+  onFocusDagCanvas?: () => void;
+  onToggleActiveDrawerMaximize?: () => void;
   previousViewLabel?: string | null;
   onNavigateBack?: () => void;
   activeProjectName?: string;
@@ -91,6 +105,12 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   workspaceMode,
   isBundleMapOpen = false,
   bundleMapLabel,
+  activeDrawerKind = null,
+  activeDrawerSide = null,
+  activeDrawerLabel = null,
+  isActiveDrawerMaximized = false,
+  onFocusDagCanvas,
+  onToggleActiveDrawerMaximize,
   previousViewLabel,
   onNavigateBack,
   activeProjectName,
@@ -118,6 +138,19 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   isProjectsOpen = false,
   onToggleProjects,
 }) => {
+  const drawerMeta = activeDrawerKind
+    ? ({
+        file_audit: { label: activeDrawerLabel || 'File Audit', accent: '#34d399', icon: <FileCheck2 size={12} color="#34d399" /> },
+        bundle_map: { label: activeDrawerLabel || (bundleMapLabel ? `Map · ${bundleMapLabel}` : 'Bundle Map'), accent: '#f59e0b', icon: <Layers size={12} color="#f59e0b" /> },
+        hierarchy_progress: { label: activeDrawerLabel || 'Progress', accent: '#38bdf8', icon: <Activity size={12} color="#38bdf8" /> },
+        ocr_inspector: { label: activeDrawerLabel || 'OCR Inspector', accent: '#38bdf8', icon: <ScanLine size={12} color="#38bdf8" /> },
+        analyzer_sandbox: { label: activeDrawerLabel || 'Sandbox IDE', accent: '#a78bfa', icon: <Code2 size={12} color="#a78bfa" /> },
+        live_viewport: { label: activeDrawerLabel || 'Live Cam', accent: '#34d399', icon: <Monitor size={12} color="#34d399" /> },
+        verified_lines: { label: activeDrawerLabel || 'Lines', accent: '#22d3ee', icon: <Terminal size={12} color="#22d3ee" /> },
+        lower_views: { label: activeDrawerLabel || 'Tools', accent: '#a78bfa', icon: <SlidersHorizontal size={12} color="#a78bfa" /> },
+        frame_trace: { label: activeDrawerLabel || 'Frame Trace', accent: '#a78bfa', icon: <Keyboard size={12} color="#a78bfa" /> },
+      }[activeDrawerKind])
+    : null;
   const wsMeta = isBundleMapOpen
     ? {
         label: bundleMapLabel ? `Bundle Map · ${bundleMapLabel}` : 'Bundle Map',
@@ -203,15 +236,34 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
 
       <button
         type="button"
-        className="navbar-mode-indicator"
+        className={`navbar-mode-indicator ${!drawerMeta ? 'current-stage' : 'stage-parent'}`}
         data-testid="navbar-active-workspace-pill"
-        style={{ ['--ws-accent' as any]: wsMeta.accent }}
-        onClick={onOpenLowerViewsFlyout}
-        title={`Current view: ${wsMeta.label} — Click for reports & tools`}
+        style={{ ['--ws-accent' as any]: drawerMeta ? '#34d399' : wsMeta.accent }}
+        onClick={drawerMeta && onFocusDagCanvas ? onFocusDagCanvas : onOpenLowerViewsFlyout}
+        title={drawerMeta ? 'Return to unobstructed Center DAG Flow (tuck open drawer)' : 'Center Comprehensive DAG Flow — Click for tools'}
       >
-        {wsMeta.icon}
-        <span className="navbar-mode-label">{wsMeta.shortLabel}</span>
+        {drawerMeta ? <GitBranch size={12} color="#34d399" /> : wsMeta.icon}
+        <span className="navbar-mode-label">{drawerMeta ? 'DAG Flow' : wsMeta.shortLabel}</span>
       </button>
+
+      {drawerMeta && (
+        <>
+          <ChevronRight size={12} className="navbar-breadcrumb-chevron" aria-hidden="true" />
+          <button
+            type="button"
+            className="navbar-mode-indicator navbar-drawer-crumb"
+            data-testid="navbar-active-drawer-pill"
+            style={{ ['--ws-accent' as any]: drawerMeta.accent }}
+            onClick={onToggleActiveDrawerMaximize}
+            title={`${activeDrawerSide === 'left' ? 'Left' : 'Right'} Pull-Out Drawer: ${drawerMeta.label} — Click to toggle Full Screen`}
+          >
+            {drawerMeta.icon}
+            <span className="navbar-mode-label">{drawerMeta.label}</span>
+            <Maximize2 size={10} style={{ opacity: 0.75, marginLeft: '2px' }} />
+            {isActiveDrawerMaximized && <span className="navbar-crumb-fs-dot" title="Full Screen" />}
+          </button>
+        </>
+      )}
 
       {totalFilesCount > 0 && (
         <span

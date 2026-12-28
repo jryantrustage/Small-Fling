@@ -12,11 +12,12 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services import state
@@ -56,6 +57,97 @@ def _create_directory_junction_or_symlink(link_path: Path, target_path: Path) ->
             return False
     except Exception:
         return False
+
+
+def _is_junction_or_symlink(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        if os.name == "nt" and path.exists():
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+    except Exception:
+        pass
+    return False
+
+
+def _unlink_junction_safely(link_path: Path) -> bool:
+    """Safely remove a directory junction or symlink WITHOUT deleting its target contents."""
+    try:
+        if not _is_junction_or_symlink(link_path):
+            return False
+        if os.name == "nt":
+            os.rmdir(link_path)
+        else:
+            os.unlink(link_path)
+        return True
+    except Exception:
+        return False
+
+
+def prune_orphaned_sandboxes(
+    storage_root: Path,
+    keep_project_ids: Optional[Set[str]] = None,
+    active_project_id: str = "",
+    max_junctions: int = 3,
+) -> Dict[str, int]:
+    """
+    Prevents Windows NTFS `node_modules` directory-junction multiplication inside
+    `server/storage/sandbox/` (which previously multiplied 5,175 files x 57 sandboxes =
+    326,000+ workspace files and caused Electron/IDE file watchers & indexers to freeze).
+      1. Removes sandbox directories for deleted/orphaned `proj_*` IDs (safely unlinking
+         junctions first so `shared_node_modules` is never touched).
+      2. Caps live `node_modules` junctions across remaining sandboxes to `max_junctions`
+         most recently modified sandboxes (always preserving `active_project_id`).
+    """
+    sb_root = storage_root / "sandbox"
+    stats = {"removed_dirs": 0, "unlinked_junctions": 0}
+    if not sb_root.exists() or not sb_root.is_dir():
+        return stats
+
+    keep_safe: Set[str] = set()
+    if keep_project_ids:
+        for pid in keep_project_ids:
+            keep_safe.add(re.sub(r"[^a-zA-Z0-9._-]", "_", str(pid or "")))
+    active_safe = re.sub(r"[^a-zA-Z0-9._-]", "_", str(active_project_id or "")) if active_project_id else ""
+
+    live_junction_dirs: List[tuple] = []
+    for entry in list(sb_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        name = entry.name
+        is_orphan = (
+            keep_project_ids is not None
+            and name.startswith("proj_")
+            and name not in keep_safe
+            and name != active_safe
+        )
+        if is_orphan:
+            nm = entry / "node_modules"
+            if _unlink_junction_safely(nm):
+                stats["unlinked_junctions"] += 1
+            try:
+                shutil.rmtree(entry, ignore_errors=True)
+                stats["removed_dirs"] += 1
+            except Exception:
+                pass
+            continue
+        nm = entry / "node_modules"
+        if _is_junction_or_symlink(nm):
+            try:
+                mt = entry.stat().st_mtime
+            except Exception:
+                mt = 0.0
+            live_junction_dirs.append((name == active_safe, mt, nm))
+
+    if max_junctions >= 0 and len(live_junction_dirs) > max_junctions:
+        # Keep active project first, then newest mtimes
+        live_junction_dirs.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        for _, _, nm_path in live_junction_dirs[max_junctions:]:
+            if _unlink_junction_safely(nm_path):
+                stats["unlinked_junctions"] += 1
+
+    return stats
 
 
 def ensure_shared_node_modules(project_root: Path, shared_cache_dir: Path) -> bool:
@@ -416,6 +508,21 @@ class SandboxIdeNode(BaseDagNode):
                 if ensure_shared_node_modules(project_root, shared_nm_dir):
                     sandbox_nm = sandbox_dir / "node_modules"
                     node_modules_linked = _create_directory_junction_or_symlink(sandbox_nm, shared_nm_dir)
+
+            # Prune deleted/orphaned sandbox dirs & cap active node_modules junctions so
+            # workspace indexers & IDE file watchers never multiply thousands of files.
+            try:
+                import db as _db_prune
+                live_pids = {str(p.get("id") or "") for p in (_db_prune.get_projects() or []) if p.get("id")}
+                live_pids.add(project_id)
+                prune_orphaned_sandboxes(
+                    storage_root,
+                    keep_project_ids=live_pids,
+                    active_project_id=project_id,
+                    max_junctions=3,
+                )
+            except Exception:
+                pass
 
             return {
                 "materialized_count": materialized_count,

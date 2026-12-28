@@ -60,13 +60,17 @@ server/storage/data/*
 server/storage/logs/*
 !server/storage/logs/.gitkeep
 server/storage/sandbox/
+server/storage/shared_node_modules/
+server/storage/storage/
 server/storage/bundle_scan_timelines/
 server/storage/.ov_cache/
+server/storage/*.db
+server/storage/*.sqlite
+server/storage/*.png
 server/data/thumbnails/
-storage/bundles/
-storage/exports/
-storage/data/
-storage/reproduced_*.md
+server/data/dag2_accuracy_audit.json
+scripts/.devices_cache.json
+storage/
 project_diagnostics_trace.json
 **/project_diagnostics_trace.json
 

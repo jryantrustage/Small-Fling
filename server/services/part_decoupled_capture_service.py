@@ -3321,6 +3321,14 @@ def check_part_pre_ocr_capture_gate(
         or max_idx_end
         or 0
     )
+    if max_idx_end > 0:
+        # Bidirectional _map.md guard:
+        # 1) Never allow an underestimated code-only line count (e.g. Part 7: 901 vs endLine=907)
+        # 2) Never allow a stale phantom-inflated target_total_lines (e.g. Mock: 10,718 vs endLine=4,048)
+        if eff_target < max_idx_end + 1:
+            eff_target = max_idx_end + 1
+        elif eff_target > max_idx_end + 120:
+            eff_target = max_idx_end + 1
 
     frames_list = list(frames) if frames is not None else ((db.get_frames(eff_pid) if eff_pid else None) or [])
     if not frames_list and eff_pid == state.get_current_project_id() and state.captured_frames:
