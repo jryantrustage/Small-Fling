@@ -3,7 +3,6 @@ import {
   Camera,
   CheckCircle2,
   Code2,
-  Cpu,
   FileBarChart2,
   FileCheck2,
   GitBranch,
@@ -11,7 +10,6 @@ import {
   Layers,
   Monitor,
   ScanLine,
-  Smartphone,
   Sparkles,
   Terminal,
   X,
@@ -952,49 +950,27 @@ function AppContent() {
       accent: '#34d399',
       icon: <GitBranch size={12} />,
       badge: isAnyPipelineRunning ? 'RUNNING' : (activePartLabel || 'LIVE'),
-      headerActions: (
-        <button
-          type="button"
-          className="sw-tile-action-btn"
-          onClick={() => setIsHeadlessTelemetryOpen(true)}
-          title="Open Headless Pipeline Telemetry Modal"
-        >
-          <Cpu size={10} />
-          <span>Telemetry</span>
-        </button>
-      ),
       content: centerDagElement,
     },
     {
       id: 'live_cam',
       row: 'top',
       title: inspectorMode === 'single' && activeFrame
-        ? `Frame Review · Pg ${activeFramePageNum}`
-        : `Live Cam · ${devDisplayName}`,
+        ? `Capture · Pg ${activeFramePageNum}`
+        : 'Capture',
       accent: '#10b981',
       icon: <Monitor size={12} />,
       badge: inspectorMode === 'live' ? (isCurrentDeviceConnected ? 'LIVE' : 'IDLE') : `PG ${activeFramePageNum}`,
       headerActions: (
-        <>
-          <button
-            type="button"
-            className="sw-tile-action-btn"
-            onClick={() => setIsFramesReportOpen(true)}
-            title="Open Captured Frames Diagnostics Report"
-          >
-            <Camera size={10} />
-            <span>Frames ({frames.length})</span>
-          </button>
-          <button
-            type="button"
-            className="sw-tile-action-btn"
-            onClick={() => openSettingsAdbStudio('device')}
-            title="Open Pixel View & ADB Hardware Studio in Settings"
-          >
-            <Smartphone size={10} />
-            <span>ADB</span>
-          </button>
-        </>
+        <button
+          type="button"
+          className="sw-tile-btn"
+          onClick={() => setIsFramesReportOpen(true)}
+          title={`Captured Frames Diagnostics Report (${frames.length} frames)`}
+          aria-label="Captured Frames Report"
+        >
+          <Camera size={11} />
+        </button>
       ),
       content: activeProject ? (
         <CaptureWorkspacePanes
@@ -1115,12 +1091,12 @@ function AppContent() {
       headerActions: (
         <button
           type="button"
-          className="sw-tile-action-btn"
+          className="sw-tile-btn"
           onClick={() => setIsOcrReportOpen(true)}
           title="Open OCR Diagnostics & Quality Report"
+          aria-label="OCR Diagnostics Report"
         >
-          <FileBarChart2 size={10} />
-          <span>OCR Report</span>
+          <FileBarChart2 size={11} />
         </button>
       ),
       content: (
@@ -1367,6 +1343,8 @@ function AppContent() {
         globalCurrentLine={globalCurrentLine}
         globalTargetLines={globalTargetLines}
         globalPercent={globalPercent}
+        wsConnected={wsConnected}
+        latencyMs={polling.latencyMs}
         onToggleTelemetry={() => setIsTelemetryExpanded((p) => !p)}
         onPrimaryPipelineAction={() => {
           if (isAnyPipelineRunning) {
@@ -1675,7 +1653,7 @@ function AppContent() {
         apiBase={API_BASE}
         onRefresh={polling.fetchData}
         onOpenPromptModal={handleOpenPromptModal}
-        hideMinimizedBar={inspectorMode === 'live' && !showBoundingBoxes}
+        hideMinimizedBar={true}
       />
 
       {isPromptModalOpen && (

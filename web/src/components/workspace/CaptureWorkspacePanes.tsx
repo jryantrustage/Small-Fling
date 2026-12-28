@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Activity,
   Camera,
   Download,
   Eye,
@@ -13,7 +12,6 @@ import {
   RefreshCw,
   Scan,
   Search,
-  Smartphone,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -26,7 +24,6 @@ import type {
   ProjectData,
 } from '../../types';
 import type { TelemetryData } from '../../TelemetryToaster';
-import { WindowControls } from '../common/WindowControls';
 import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { LiveResponsiveViewport } from '../LiveResponsiveViewport';
 import { ZeroGutterTelemetryOverlay, formatWrapCharShort } from '../frames/ZeroGutterTelemetryOverlay';
@@ -115,17 +112,14 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   devicePinInput,
   alignmentData,
   telemetry,
-  multipartState,
   headlessMode,
   onToggleHeadlessMode,
   frames,
   sortedFrames,
   liveMapFrames = [],
-  liveMapMeta = null,
   isDagP0Active = false,
   activeFrame,
   activeFramePageNum,
-  effectiveSelectedFrameId,
   selectedLineNumbers,
   inspectorMode,
   onChangeInspectorMode,
@@ -162,13 +156,11 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
     isDraggingFrames, armedSplitter,
     handleSplitterMouseEnter: onSplitterMouseEnter, handleSplitterMouseLeave: onSplitterMouseLeave,
     handleFramesResizer: onFramesResizer,
-    framesMinimized, framesMaximized, inspectorMinimized, inspectorMaximized,
+    framesMinimized, framesMaximized, inspectorMaximized,
     linesMinimized, linesMaximized,
     restoreFrames: onRestoreFrames,
-    minimizeInspector: onMinimizeInspector, toggleMaximizeInspector: onToggleMaximizeInspector,
-    focusOcrInspector: onFocusOcrInspector, handleTogglePhone: onTogglePhone,
+    focusOcrInspector: onFocusOcrInspector,
     handleToggleFrames: onToggleFrames, handleToggleLines: onToggleLines,
-    minimizeLines: onMinimizeLines, toggleMaximizeLines: onToggleMaximizeLines,
   } = layout;
   const onResetFramesPanelWidth = () => setFramesPanelWidth(300);
   const onToggleStudio = () => onOpenAdbStudioSettings?.();
@@ -194,7 +186,6 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
     if (line.frame_id && line.frame_id !== 'manual') onSelectFrameId(line.frame_id);
   };
   const [isInfoHovered, setIsInfoHovered] = useState(false);
-  const [showHierarchyDetails, setShowHierarchyDetails] = useState(false);
   const [showLinesWindowBar, setShowLinesWindowBar] = useState(false);
   const [jumpingToWrapFrameId, setJumpingToWrapFrameId] = useState<string | null>(null);
   const [wrapJumpFeedback, setWrapJumpFeedback] = useState<string | null>(null);
@@ -233,40 +224,12 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   const rawH = telemetry.codescan_hierarchy;
   const hMatches = Boolean(rawH && matchesActiveProject(rawH.bundle?.name || rawH.part?.file_name));
   const h = hMatches ? rawH : undefined;
-  const bundle = h?.bundle;
   const part = h?.part;
-  const mpMatches = matchesActiveProject((multipartState as any).bundle_name || (multipartState as any).bundle_prefix);
-  const alignMatches = matchesActiveProject(alignmentData.file_name);
-  const bt = mpMatches ? multipartState.bundle_totals : undefined;
-  const partNum = activeProject.part_number || part?.number || (mpMatches ? multipartState.current_part : 0) || (alignMatches ? alignmentData.part_number : 0) || 1;
-  const totalParts = activeProject.total_parts || part?.total_parts || (mpMatches ? multipartState.total_parts : 0) || (alignMatches ? alignmentData.total_parts : 0) || 1;
-  const predCur = mpMatches ? (multipartState.predetermined_parts || []).find((pt) => pt.part_number === partNum) : undefined;
   const rawAf = h?.active_file || (hMatches ? (telemetry.active_codescan_file || telemetry.capture_telemetry?.active_codescan_file) : undefined);
-  const af = rawAf && rawAf.path ? {
-    ...rawAf,
-    expected_size: rawAf.expected_size ?? rawAf.size ?? 0,
-    expected_lines: rawAf.expected_lines ?? rawAf.lines ?? 0,
-    expected_chars: rawAf.expected_chars ?? rawAf.chars ?? 0,
-  } : null;
+  const af = rawAf && rawAf.path ? rawAf : null;
   const procAcc = hMatches ? (telemetry.process_accuracy || part?.process_accuracy || af?.process_accuracy) : undefined;
-  const steering = telemetry.ocr_steering_guide;
-  const isMultipart = Boolean(totalParts > 1 || bundle?.is_multipart || (mpMatches && multipartState.is_multipart) || (alignMatches && alignmentData.is_multipart));
-  const bundleName = activeProject.bundle_name || activeProject.name || bundle?.name || (mpMatches ? ((multipartState as any).bundle_name || (multipartState as any).bundle_prefix) : '') || (alignMatches ? alignmentData.file_name : '') || 'Markdown Scan';
-  const filesCaptured = part?.files_captured ?? 0;
-  const filesDeclared = part?.files_declared || activeProject.files_in_part || predCur?.files_in_part || 0;
-  const bundleFilesCaptured = bundle?.bundle_files_captured ?? filesCaptured;
-  const totalProjectFiles = bundle?.total_project_files || bt?.total_project_files || bt?.sum_files_across_parts || activeProject.total_project_files || predCur?.total_project_files || 0;
-  const sizeKbCaptured = part?.size_kb_captured ?? 0;
-  const sizeKbDeclared = part?.size_kb_declared || activeProject.part_size_kb || predCur?.part_size_kb || 0;
-  const totalBundleSizeKb = bundle?.total_bundle_size_kb || bt?.total_bundle_size_kb || 0;
-  const linesCaptured = part?.lines_captured || documentData.total_lines || telemetry.current_bottom_line || 0;
-  const linesDeclared = part?.lines_declared || activeProject.declared_lines || predCur?.declared_lines || activeProject.target_total_lines || telemetry.target_total_lines || 0;
-  const charsCaptured = part?.chars_captured ?? 0;
-  const charsDeclared = part?.chars_declared || activeProject.declared_chars || predCur?.declared_chars || 0;
-  const totalBundleChars = bundle?.total_bundle_chars || bt?.total_bundle_chars || 0;
   const partAcc = procAcc?.overall_accuracy_pct ?? part?.overall_accuracy_pct ?? 100;
   const fileAcc = af?.distinct_accuracy_pct ?? af?.process_accuracy?.overall_accuracy_pct ?? partAcc;
-  const rescanTargets: any[] = steering?.rescan_targets || [];
 
   const handleUnlockPhone = async () => {
     try {
@@ -407,174 +370,99 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
     );
   }
 
-  // Mode 2: Live Viewport / Single Frame / Inline OCR Inspector inside Right Fly-Out Drawer
+  // Mode 2: Streamlined Live Viewport / Single Frame inside Simultaneous Workbench Tile (zero duplicate chrome)
   if (renderMode === 'live_viewport_drawer') {
     return (
       <main className="frame-inspector-panel flyout-embedded-panel" style={{ flex: '1 1 100%', minWidth: 0, height: '100%' }}>
-          <div className="panel-header">
-            <div className="ui-segmented">
-              <button type="button" className={`ui-segmented-btn ${inspectorMode === 'live' ? 'active' : ''}`} onClick={() => { onChangeInspectorMode('live'); onSwitchLiveMode('desktop'); onRefreshStream(); }} style={{ fontSize: '11px', padding: '3px 8px' }}>
-                <Monitor size={11} /><span>Live Desktop</span>
-              </button>
-              <button
-                type="button"
-                className={`ui-segmented-btn ${inspectorMode === 'single' ? 'active' : ''}`}
-                onClick={() => {
-                  if (ocrInspectImageId && ocrInspectImageId !== 'dag_node3_capture_temp') {
-                    onSelectFrameId(ocrInspectImageId);
-                  }
-                  onChangeInspectorMode('single');
-                }}
-                style={{ fontSize: '11px', padding: '3px 8px' }}
-              >
-                Single Frame{activeFrame ? ` (Pg ${activeFramePageNum})` : ''}
-              </button>
-              <button
-                type="button"
-                className={`ui-segmented-btn ${inspectorMode === 'ocr_inspect' ? 'active' : ''}`}
-                onClick={() => onOpenInlineOcrInspector(effectiveSelectedFrameId || (latestFrame ? latestFrame.frame_id : 'dag_node3_capture_temp'))}
-                style={{ fontSize: '11px', padding: '3px 8px' }}
-                title="Open OCR Full Inspector inline (Double-click any captured frame to inspect directly)"
-              >
-                <FileText size={11} /><span>OCR Inspector{activeFrame ? ` (Pg ${activeFramePageNum})` : ''}</span>
-              </button>
-            </div>
+          {/* Single Consolidated Control Row — zero duplicate Maximize/Close, zero redundant OCR tab */}
+          <div className="panel-header" style={{ padding: '4px 8px', gap: '6px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+              <div className="ui-segmented">
+                <button type="button" className={`ui-segmented-btn ${inspectorMode === 'live' ? 'active' : ''}`} onClick={() => { onChangeInspectorMode('live'); onSwitchLiveMode('desktop'); onRefreshStream(); }} style={{ fontSize: '10.5px', padding: '2px 7px' }}>
+                  <Monitor size={10} /><span>Capture</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ui-segmented-btn ${inspectorMode === 'single' ? 'active' : ''}`}
+                  onClick={() => {
+                    if (ocrInspectImageId && ocrInspectImageId !== 'dag_node3_capture_temp') {
+                      onSelectFrameId(ocrInspectImageId);
+                    }
+                    onChangeInspectorMode('single');
+                  }}
+                  style={{ fontSize: '10.5px', padding: '2px 7px' }}
+                >
+                  Frame{activeFrame ? ` Pg ${activeFramePageNum}` : ''}
+                </button>
+              </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               {inspectorMode === 'live' && (
                 <>
-                  <div className="live-refreshed-badge"><span className="dot" /><span>{inspectorAgoSec <= 1 ? 'LIVE' : `${inspectorAgoSec}s ago`}</span></div>
+                  <div className="ui-segmented">
+                    <button type="button" className={`ui-segmented-btn ${liveMode === 'desktop' ? 'active' : ''}`} onClick={() => onSwitchLiveMode('desktop')} title="External Desktop Display (1080p)" style={{ padding: '2px 6px', fontSize: '10px' }}>
+                      Desktop
+                    </button>
+                    <button type="button" className={`ui-segmented-btn ${liveMode === 'phone' ? 'active' : ''}`} onClick={() => onSwitchLiveMode('phone')} title="Phone Portrait Display" style={{ padding: '2px 6px', fontSize: '10px' }}>
+                      Phone
+                    </button>
+                  </div>
+                  <button type="button" className="ui-icon-btn" onClick={handleUnlockPhone} title="Wake & Unlock Phone Screen (PIN 1213)" style={{ height: '21px', fontSize: '10px', padding: '0 6px', color: 'var(--color-cyan)' }}>
+                    Unlock
+                  </button>
+                  <button type="button" className="ui-icon-btn" onClick={handleTeamsPinQuickAuth} title={`Enter Microsoft Teams Passcode (${devicePinInput || '2992'})`} style={{ height: '21px', fontSize: '10px', padding: '0 6px', color: '#fbbf24' }}>
+                    PIN
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+              {inspectorMode === 'live' && (
+                <>
+                  <button type="button" className={`live-ai-boxes-btn ${showBoundingBoxes ? 'active' : ''}`} onClick={onToggleBoundingBoxes} style={{ padding: '2px 6px', height: '21px', fontSize: '10px' }} title="Toggle Content Framing Overlays">
+                    {showBoundingBoxes ? <Eye size={10} /> : <EyeOff size={10} />}<span>Framing</span>
+                  </button>
                   <div style={{ position: 'relative', display: 'inline-flex' }} onMouseEnter={() => setIsInfoHovered(true)} onMouseLeave={() => setIsInfoHovered(false)}>
                     <button
                       type="button"
                       className={`live-info-btn ${showInspectorMetaPopover || isInfoHovered ? 'active' : ''}`}
                       onClick={() => onToggleInspectorMetaPopover()}
-                      title="View live metadata details (Hover for quick attributes, Click for full details)"
+                      title="Live display metadata & alignment details"
+                      style={{ height: '21px', padding: '0 6px', fontSize: '10px' }}
                     >
-                      <Info size={11} /><span>INFO</span>
+                      <Info size={10} />
                     </button>
-
                     {isInfoHovered && !showInspectorMetaPopover && (
                       <div
                         className="live-info-dynamic-hover-box"
-                        style={{ position: 'absolute', top: 'calc(100% + 6px)', right: 0, width: '320px', background: 'linear-gradient(180deg, #131923 0%, #0d1117 100%)', border: '1.5px solid #58a6ff', borderRadius: '8px', boxShadow: '0 12px 32px rgba(0,0,0,0.85), 0 0 20px rgba(88, 166, 255, 0.3)', padding: '10px 12px', zIndex: 1200, display: 'flex', flexDirection: 'column', gap: '6px', fontFamily: 'var(--font-mono, monospace)', pointerEvents: 'auto' }}
+                        style={{ position: 'absolute', top: 'calc(100% + 6px)', right: 0, width: '300px', background: 'linear-gradient(180deg, #131923 0%, #0d1117 100%)', border: '1.5px solid #58a6ff', borderRadius: '8px', boxShadow: '0 12px 32px rgba(0,0,0,0.85)', padding: '10px 12px', zIndex: 1200, display: 'flex', flexDirection: 'column', gap: '6px', fontFamily: 'var(--font-mono, monospace)', pointerEvents: 'auto' }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <Info size={13} color="#58a6ff" />
-                            <span style={{ fontSize: '11px', fontWeight: 800, color: '#f0f6fc' }}>LIVE DESKTOP METADATA</span>
-                          </div>
+                          <span style={{ fontSize: '11px', fontWeight: 800, color: '#f0f6fc' }}>CAPTURE</span>
                           <span style={{ fontSize: '9px', color: '#00ff9d', fontWeight: 700 }}>{inspectorAgoSec <= 1 ? 'LIVE' : `${inspectorAgoSec}s ago`}</span>
                         </div>
-                        <div style={{ fontSize: '10px', color: '#8b949e', display: 'flex', flexDirection: 'column', gap: '4px', background: 'rgba(0,0,0,0.3)', padding: '6px 8px', borderRadius: '5px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Display Mode:</span><strong style={{ color: '#fff' }}>Desktop 1080p @ 60Hz</strong></div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Top Gutter:</span><strong style={{ color: '#22c55e' }}>▲ Line #{alignmentData?.first_line_number || telemetry.current_top_line || 1}</strong></div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Bottom Gutter:</span><strong style={{ color: '#ef4444' }}>▼ Line #{alignmentData?.last_line_number || telemetry.current_bottom_line || 50}</strong></div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                            <span>Alignment:</span>
-                            <strong style={{ color: alignmentData?.is_aligned ? '#00ff9d' : '#ffa657' }}>{alignmentData?.is_aligned ? 'TEAMS ALIGNED ✔' : 'AUTO-ALIGNING...'}</strong>
-                          </div>
+                        <div style={{ fontSize: '10px', color: '#8b949e', display: 'flex', flexDirection: 'column', gap: '3px', background: 'rgba(0,0,0,0.3)', padding: '6px 8px', borderRadius: '5px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Top Gutter:</span><strong style={{ color: '#22c55e' }}>▲ Ln #{alignmentData?.first_line_number || telemetry.current_top_line || 1}</strong></div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Bottom Gutter:</span><strong style={{ color: '#ef4444' }}>▼ Ln #{alignmentData?.last_line_number || telemetry.current_bottom_line || 50}</strong></div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Alignment:</span><strong style={{ color: alignmentData?.is_aligned ? '#00ff9d' : '#ffa657' }}>{alignmentData?.is_aligned ? 'ALIGNED ✔' : 'ALIGNING...'}</strong></div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Accuracy:</span><strong style={{ color: '#38bdf8' }}>{Number(af ? fileAcc : partAcc).toFixed(1)}%</strong></div>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '2px' }}>
-                          <button type="button" onClick={(e) => { e.stopPropagation(); onToggleInspectorMetaPopover(true); setIsInfoHovered(false); }} style={{ background: 'rgba(88, 166, 255, 0.15)', border: '1px solid #58a6ff', color: '#58a6ff', padding: '3px 8px', borderRadius: '4px', fontSize: '9.5px', fontWeight: 700, cursor: 'pointer' }}>Open Full Details</button>
-                          <button type="button" onClick={(e) => { e.stopPropagation(); onAutoFixViewport(); }} style={{ background: 'rgba(0, 255, 157, 0.12)', border: '1px solid #00ff9d', color: '#00ff9d', padding: '3px 8px', borderRadius: '4px', fontSize: '9.5px', fontWeight: 700, cursor: 'pointer' }}>Auto-Fix Viewport</button>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <button type="button" onClick={(e) => { e.stopPropagation(); onToggleInspectorMetaPopover(true); setIsInfoHovered(false); }} style={{ background: 'rgba(88, 166, 255, 0.15)', border: '1px solid #58a6ff', color: '#58a6ff', padding: '3px 8px', borderRadius: '4px', fontSize: '9.5px', fontWeight: 700, cursor: 'pointer' }}>Full Details</button>
+                          <button type="button" onClick={(e) => { e.stopPropagation(); onAutoFixViewport(); }} style={{ background: 'rgba(0, 255, 157, 0.12)', border: '1px solid #00ff9d', color: '#00ff9d', padding: '3px 8px', borderRadius: '4px', fontSize: '9.5px', fontWeight: 700, cursor: 'pointer' }}>Auto-Fix</button>
                         </div>
                       </div>
                     )}
                   </div>
-                  <button type="button" className="btn btn-sm btn-outline" onClick={onRefreshStream} style={{ padding: '2px 8px', fontSize: '10px' }}><RefreshCw size={11} /></button>
                 </>
               )}
               {inspectorMode === 'single' && activeFrame && (
-                <button type="button" className="btn-scan-ocr" onClick={onScanFrameOcr} disabled={isScanningOcr}>
-                  <Scan size={13} className={isScanningOcr ? 'spinning' : ''} /><span>{isScanningOcr ? 'Scanning...' : 'OCR Scan'}</span>
+                <button type="button" className="btn-scan-ocr" onClick={onScanFrameOcr} disabled={isScanningOcr} style={{ padding: '2px 7px', fontSize: '10px' }}>
+                  <Scan size={11} className={isScanningOcr ? 'spinning' : ''} /><span>{isScanningOcr ? 'Scanning...' : 'OCR Scan'}</span>
                 </button>
               )}
               {scanStatusMsg && <span className="scan-status-pill">{scanStatusMsg}</span>}
-              <WindowControls
-                windowName="Live Viewport & Inspector"
-                onMinimize={onMinimizeInspector}
-                isMinimized={inspectorMinimized}
-                onMaximize={onToggleMaximizeInspector}
-                isMaximized={inspectorMaximized}
-                onClose={onTogglePhone}
-              />
             </div>
-          </div>
-
-          <div style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border-color)', padding: '4px 10px', display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '10px', fontFamily: 'var(--font-mono, monospace)', lineHeight: 1.35 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap' }}>
-                <span className={`ui-pill ${isMultipart ? 'ui-pill-info' : 'ui-pill-primary'}`} style={{ fontSize: '9.5px', padding: '0 5px' }}>
-                  {isMultipart ? `Pt ${partNum}/${totalParts}` : 'Single MD'}
-                </span>
-                <span style={{ color: 'var(--text-main)', fontWeight: 600, maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={bundleName}>{bundleName}</span>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  Ln <strong style={{ color: 'var(--color-primary)' }}>{linesCaptured.toLocaleString()}/{linesDeclared ? linesDeclared.toLocaleString() : '—'}</strong>
-                </span>
-                {af && af.path && (
-                  <span style={{ color: 'var(--color-cyan)', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer' }} title={`Active file: ${af.path}`} onClick={() => setShowHierarchyDetails((p) => !p)}>
-                    &middot; {af.short_name || af.path}
-                  </span>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                <span className={`ui-pill ${(af ? fileAcc : partAcc) >= 99 ? 'ui-pill-primary' : 'ui-pill-warning'}`} style={{ fontSize: '9.5px', padding: '0 5px' }}>
-                  {Number(af ? fileAcc : partAcc).toFixed(1)}% acc
-                </span>
-                <button type="button" onClick={() => setShowHierarchyDetails((p) => !p)} className="ui-icon-btn" style={{ height: '20px', fontSize: '9.5px' }} title="Toggle bundle metrics, per-process accuracy, correlated captures, and OCR steering details">
-                  {showHierarchyDetails ? 'Hide details' : `Details${rescanTargets.length > 0 ? ` (${rescanTargets.length})` : ''}`}
-                </button>
-              </div>
-            </div>
-
-            {showHierarchyDetails && (
-              <div style={{ padding: '6px 8px', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '6px', display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '9.5px', color: 'var(--text-secondary)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', color: 'var(--text-muted)' }}>
-                  {(filesDeclared > 0 || filesCaptured > 0 || totalProjectFiles > 0) && (
-                    <span>Files: <strong style={{ color: 'var(--text-main)' }}>{filesCaptured}/{filesDeclared || filesCaptured}</strong>{totalProjectFiles > 0 ? ` (${bundleFilesCaptured}/${totalProjectFiles} total)` : ''}</span>
-                  )}
-                  {(sizeKbDeclared > 0 || totalBundleSizeKb > 0) && (
-                    <span>Size: <strong style={{ color: 'var(--text-main)' }}>{sizeKbCaptured}/{sizeKbDeclared}KB</strong>{isMultipart && totalBundleSizeKb > 0 ? ` (${totalBundleSizeKb}KB bundle)` : ''}</span>
-                  )}
-                  {(charsDeclared > 0 || totalBundleChars > 0) && (
-                    <span>Chars: <strong style={{ color: 'var(--text-main)' }}>{charsCaptured.toLocaleString()}/{(charsDeclared || totalBundleChars).toLocaleString()}</strong></span>
-                  )}
-                </div>
-                {procAcc && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', color: 'var(--text-secondary)' }}>
-                    <strong style={{ color: 'var(--color-purple)' }}>Accuracy:</strong>
-                    <span>Capture <strong>{procAcc.capture_accuracy_pct ?? 100}%</strong></span>
-                    <span>&middot; OCR <strong>{procAcc.ocr_accuracy_pct ?? 100}%</strong></span>
-                    <span>&middot; Pos <strong>{procAcc.position_accuracy_pct ?? 100}%</strong></span>
-                    <span>&middot; Asm <strong>{procAcc.assembly_accuracy_pct ?? 100}%</strong></span>
-                  </div>
-                )}
-                {af && af.path && (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                    <span>
-                      <strong style={{ color: 'var(--color-cyan)' }}>Active File #{af.index || 1}/{af.total_in_part || filesDeclared || 1}:</strong> <code>{af.path}</code> &middot; {af.actual_size ?? 0}/{af.expected_size ?? 0}B &middot; {af.actual_lines ?? 0}/{af.expected_lines ?? 0} ln &middot; {af.actual_chars ?? 0}/{af.expected_chars ?? 0} ch
-                    </span>
-                    {af.source_frame_ids && af.source_frame_ids.length > 0 && (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-                        <strong style={{ color: 'var(--color-purple)' }}>Frames:</strong>
-                        {af.source_frame_ids.slice(-5).map((fid: string) => (
-                          <button key={fid} type="button" onClick={() => { onSelectFrameId(fid); onChangeInspectorMode('single'); }} className="ui-icon-btn" style={{ height: '18px', fontSize: '9px', padding: '0 4px' }} title={`Open correlated screen capture ${fid}`}>
-                            {fid}
-                          </button>
-                        ))}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {steering?.steering_prompt_hint && (
-                  <div style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={steering.steering_prompt_hint}>
-                    <strong style={{ color: 'var(--color-primary)' }}>Steering:</strong> {steering.steering_prompt_hint}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           <div
@@ -583,38 +471,6 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
           >
             {inspectorMode === 'live' ? (
               <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', position: 'relative' }}>
-                <div className="ui-compact-bar" style={{ padding: '4px 10px', flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <div className="ui-segmented">
-                      <button type="button" className={`ui-segmented-btn ${liveMode === 'desktop' ? 'active' : ''}`} onClick={() => onSwitchLiveMode('desktop')} title="Switch to External Desktop Mode Display (16:9 1080p landscape)" style={{ padding: '2px 7px', fontSize: '10px' }}>
-                        <Monitor size={10} /><span>Desktop</span>
-                      </button>
-                      <button type="button" className={`ui-segmented-btn ${liveMode === 'phone' ? 'active' : ''}`} onClick={() => onSwitchLiveMode('phone')} title="Switch to Phone Display (9:20 portrait mirror)" style={{ padding: '2px 7px', fontSize: '10px' }}>
-                        <Smartphone size={10} /><span>Phone</span>
-                      </button>
-                    </div>
-                    <button type="button" className="ui-icon-btn" onClick={handleUnlockPhone} title="Wake Phone Screen (Display #0) & Unlock Android OS Lockscreen using Phone PIN 1213 (Never 2992)" style={{ height: '22px', fontSize: '10px', color: 'var(--color-cyan)' }}>
-                      Unlock Phone (1213)
-                    </button>
-                    <button type="button" className="ui-icon-btn" onClick={handleTeamsPinQuickAuth} title={`Authenticate Microsoft Teams Passcode using configured Teams PIN (${devicePinInput || '2992'})`} style={{ height: '22px', fontSize: '10px', color: '#fbbf24' }}>
-                      Teams PIN ({devicePinInput || '2992'})
-                    </button>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <div className="actuator-progress-bar" style={{ fontSize: '10px' }}>
-                      <Activity size={11} color={isShowingMapFrames ? '#f59e0b' : 'var(--color-primary)'} />
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {isShowingMapFrames
-                          ? `Map Pg ${telemetry.current_page || liveMapFrames.length || 1} · Ln ${telemetry.current_bottom_line || latestFrame?.bottom_line || 0}${liveMapMeta?.eofLines ? `/${liveMapMeta.eofLines.toLocaleString()}` : ''}`
-                          : `Pg ${telemetry.current_page || frames.length || 1} · Target Ln ${telemetry.current_bottom_line ? telemetry.current_bottom_line + 1 : (documentData.max_line ? documentData.max_line + 1 : 50)}/${activeProject.target_total_lines || telemetry.target_total_lines || 9953}`}
-                      </span>
-                    </div>
-                    <button type="button" className={`live-ai-boxes-btn ${showBoundingBoxes ? 'active' : ''}`} onClick={onToggleBoundingBoxes} style={{ padding: '2px 7px', height: '22px', fontSize: '10px' }} title="Toggle Content Framing Overlays">
-                      {showBoundingBoxes ? <Eye size={10} /> : <EyeOff size={10} />}<span>Framing</span>
-                    </button>
-                  </div>
-                </div>
                 <div style={{ flex: 1, position: 'relative', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                   <LiveResponsiveViewport
                     streamUrl={`${apiBase}/api/device/stream?mode=${liveMode}&serial=${encodeURIComponent(deviceInfo?.active_serial || '')}&t=${streamKey}`}
@@ -876,7 +732,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                 <Scan size={36} color="#30363d" />
                 <p>No frame selected.</p>
                 <button type="button" className="btn btn-sm btn-primary" onClick={() => { onChangeInspectorMode('live'); onSwitchLiveMode('desktop'); }}>
-                  <Monitor size={12} /><span>Switch to Live Desktop</span>
+                  <Monitor size={12} /><span>Switch to Capture</span>
                 </button>
               </div>
             )}
@@ -898,13 +754,6 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                 </button>
               )}
             </div>
-            <WindowControls
-              windowName="Verified Lines Panel"
-              onMinimize={onMinimizeLines}
-              onMaximize={onToggleMaximizeLines}
-              isMaximized={linesMaximized}
-              onClose={onMinimizeLines}
-            />
           </div>
 
           <div className="panel-sub-bar" style={{ justifyContent: 'space-between', gap: '6px' }}>

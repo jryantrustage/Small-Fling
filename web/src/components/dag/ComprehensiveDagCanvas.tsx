@@ -90,7 +90,7 @@ interface DataStoreBox {
   id: string;
   title: string;
   tables: string;
-  engine: 'SQLite' | 'Session DB' | 'SQLite + Disk' | 'SQLite + WS';
+  engine: 'SQLite' | 'Stage DB' | 'SQLite + Disk' | 'SQLite + WS';
   accent: string;
   x: number;
   y: number;
@@ -588,7 +588,7 @@ const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
 const DATA_STORES: DataStoreBox[] = [
   {
     id: 'store_sessions_projects',
-    title: 'sessions & projects',
+    title: 'stages & projects',
     tables: 'sessions · projects · session_projects',
     engine: 'SQLite',
     accent: '#a78bfa',
@@ -603,7 +603,7 @@ const DATA_STORES: DataStoreBox[] = [
     id: 'store_bundle_maps',
     title: 'bundle_maps & index',
     tables: 'bundle_maps · map_parts · map_files',
-    engine: 'Session DB',
+    engine: 'Stage DB',
     accent: '#eab308',
     x: 254,
     y: 866,
@@ -625,7 +625,7 @@ const DATA_STORES: DataStoreBox[] = [
     h: 154,
     writers: ['part_metadata_scan', 'frame_acquire', 'part_gutter_align', 'part_wrap_align', 'part_gap_backtrack'],
     readers: ['verification_trigger', 'batch_frames_ocr', 'local_ai_ocr', 'frame_ocr', 'document_assemble', 'ast_compiler_validator'],
-    actionLabel: 'Live Viewport',
+    actionLabel: 'Capture',
   },
   {
     id: 'store_document_lines',
@@ -645,7 +645,7 @@ const DATA_STORES: DataStoreBox[] = [
     id: 'store_verification_runs',
     title: 'file_verification_runs',
     tables: 'file_verification_runs · codescan_audit',
-    engine: 'Session DB',
+    engine: 'Stage DB',
     accent: '#f472b6',
     x: 978,
     y: 866,
@@ -1124,7 +1124,7 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
     switch (storeId) {
       case 'store_sessions_projects':
         return {
-          primary: `${ds.projects_count} proj · ${ds.sessions_count} sess`,
+          primary: `${ds.projects_count} proj · ${ds.sessions_count} stage${ds.sessions_count === 1 ? '' : 's'}`,
           secondary: activeProject
             ? `Active: ${activeProject.status || 'active'} · Target ${targetTotalLines.toLocaleString()}L`
             : 'No active project yet',
@@ -1241,29 +1241,29 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
       data-testid="comprehensive-dag-workspace"
       aria-label="Comprehensive Operational DAG Flow Canvas"
     >
-      {/* Streamlined Top Operational Toolbar */}
+      {/* Minimal Single-Row Operational Toolbar */}
       <div className="cdag-toolbar" data-testid="cdag-toolbar">
         <div className="cdag-toolbar-left">
-          <div className={`cdag-live-pill ${activeRunningNode ? 'running' : ''}`} data-testid="cdag-live-status-pill">
-            <span className="cdag-live-dot" />
-            <span className="cdag-live-text">
-              {activeRunningNode && activeNodeMeta
-                ? `LIVE: ${activeRunningNode.groupCode}.${activeNodeMeta.step} ${activeNodeMeta.shortName}`
-                : 'PIPELINE DAG · 22 NODES · 7 STORES'}
-            </span>
-          </div>
+          {activeRunningNode && activeNodeMeta && (
+            <div className="cdag-live-pill running" data-testid="cdag-live-status-pill">
+              <span className="cdag-live-dot" />
+              <span className="cdag-live-text">
+                {`${activeRunningNode.groupCode}.${activeNodeMeta.step} ${activeNodeMeta.shortName}`}
+              </span>
+            </div>
+          )}
 
           <div className="cdag-scope-pills" role="tablist" aria-label="DAG Stage Scope" data-testid="dag-group-scope-rail">
             {(
               [
-                { id: 'all', label: 'All' },
-                { id: 'G1', label: 'G1 Map' },
-                { id: 'G2', label: 'G2 Init' },
-                { id: 'G3', label: 'G3 Capture' },
-                { id: 'G4', label: 'G4 OCR' },
-                { id: 'G5', label: 'G5 IDE' },
-                { id: 'R', label: 'R Guard' },
-              ] as Array<{ id: GroupScopeFilter; label: string }>
+                { id: 'all', label: 'All', title: 'Show all 22 pipeline nodes & 7 data stores' },
+                { id: 'G1', label: 'G1', title: 'Group 1: Bundle & _map.md Acquisition' },
+                { id: 'G2', label: 'G2', title: 'Group 2: Part Initialization & EOF Calibration' },
+                { id: 'G3', label: 'G3', title: 'Group 3: Capture & Zero-Skip Alignment' },
+                { id: 'G4', label: 'G4', title: 'Group 4: Decoupled OCR, Verify & Reproduce' },
+                { id: 'G5', label: 'G5', title: 'Group 5: Analyzer, AST & Sandbox IDE' },
+                { id: 'R', label: 'R', title: 'Recovery & Auth Detour Guard' },
+              ] as Array<{ id: GroupScopeFilter; label: string; title: string }>
             ).map((g) => (
               <button
                 key={g.id}
@@ -1273,6 +1273,7 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
                 className={`cdag-scope-btn ${groupFilter === g.id ? 'active' : ''} ${g.id === 'R' && isTroubleshootLockout ? 'alert' : ''}`}
                 data-testid={`cdag-scope-${g.id}`}
                 onClick={() => handleSelectScope(g.id)}
+                title={g.title}
               >
                 {g.label}
               </button>

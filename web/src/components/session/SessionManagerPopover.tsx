@@ -25,6 +25,13 @@ export interface SessionManagerPopoverProps {
   onSessionDataCleared?: (opts?: { deletedAllSessions?: boolean; sessionId?: string }) => void;
 }
 
+function formatStageLabel(rawName?: string | null, isDefault?: boolean, fallbackId?: string): string {
+  const trimmed = (rawName || '').trim();
+  if (isDefault || /^primary(\s+session)?$/i.test(trimmed)) return 'Capture';
+  if (/^session\s+(\d+)$/i.test(trimmed)) return trimmed.replace(/^session\s+/i, 'Stage ');
+  return trimmed || (fallbackId ? fallbackId.slice(0, 10) : 'Stage');
+}
+
 export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
   apiBase,
   onSessionSwitched,
@@ -303,7 +310,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
         className={`device-target-pill session-manager-pill ${open ? 'active' : ''}`}
         data-testid="session-manager-btn"
         onClick={() => setOpen((p) => !p)}
-        title={`${currentSession?.name || currentSessionId} (${sessions.length || 1} active)\n${currentSession?.description || 'Standby · No projects yet'}`}
+        title={`${formatStageLabel(currentSession?.name, currentSession?.is_default, currentSessionId)} (${sessions.length || 1} active)\n${currentSession?.description || 'Capture'}`}
       >
         <span
           style={{
@@ -316,7 +323,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
         />
         <Layers size={12} color="#a78bfa" />
         <span className="session-pill-name" style={{ maxWidth: '108px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {currentSession?.name || currentSessionId.slice(0, 10)}
+          {formatStageLabel(currentSession?.name, currentSession?.is_default, currentSessionId)}
         </span>
         {currentSession?.short_description && (currentSession.bundles_count ?? 0) > 0 && (
           <span
@@ -337,12 +344,12 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
           className="session-manager-popover"
           data-testid="session-manager-popover"
           role="dialog"
-          aria-label="Active Rehydrate Sessions"
+          aria-label="Active Rehydrate Stages"
         >
           <div className="session-popover-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Layers size={13} color="#a78bfa" />
-              <span style={{ fontWeight: 700, fontSize: '12px' }}>Active Sessions ({sessions.length})</span>
+              <span style={{ fontWeight: 700, fontSize: '12px' }}>Active Stages ({sessions.length})</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
               <button
@@ -351,7 +358,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                 data-testid="new-session-btn"
                 disabled={isCreating}
                 onClick={() => void handleCreateSession(false)}
-                title="Create a new isolated session and switch this window to it"
+                title="Create a new isolated stage and switch this window to it"
               >
                 <Plus size={11} />
                 <span>New</span>
@@ -362,7 +369,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                 data-testid="new-session-window-btn"
                 disabled={isCreating}
                 onClick={() => void handleCreateSession(true)}
-                title="Create a new isolated session and open it in a separate browser window"
+                title="Create a new isolated stage and open it in a separate browser window"
               >
                 <ExternalLink size={11} />
                 <span>New Window</span>
@@ -373,7 +380,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                 data-testid="delete-all-sessions-btn"
                 disabled={isDeletingAll}
                 onClick={(e) => void handleDeleteAllSessions(e)}
-                title="Delete all sessions and clear all backend projects, maps, dynamic DBs, and persisted workflow telemetry"
+                title="Delete all stages and clear all backend projects, maps, dynamic DBs, and persisted workflow telemetry"
               >
                 <Trash2 size={10} />
                 <span>{isDeletingAll ? 'Clearing...' : confirmDeleteAll ? 'Confirm All?' : 'Delete All'}</span>
@@ -384,7 +391,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                   className="session-action-btn"
                   data-testid="cancel-delete-all-sessions-btn"
                   onClick={(e) => { e.stopPropagation(); setConfirmDeleteAll(false); }}
-                  title="Cancel deleting all sessions"
+                  title="Cancel deleting all stages"
                 >
                   Cancel
                 </button>
@@ -393,7 +400,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                 type="button"
                 className="session-icon-close-btn"
                 onClick={() => setOpen(false)}
-                aria-label="Close session manager"
+                aria-label="Close stage manager"
               >
                 <X size={13} />
               </button>
@@ -415,13 +422,13 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                   <div className="session-row-top">
                     <div className="session-row-identity">
                       <span className={`session-status-dot ${s.is_any_dag_running ? 'running' : 'idle'}`} />
-                      <span className="session-row-name" title={s.session_id}>{s.name}</span>
+                      <span className="session-row-name" title={s.session_id}>{formatStageLabel(s.name, s.is_default, s.session_id)}</span>
                       {isCur && (
                         <span className="session-tag current">
                           <Check size={9} /> Current
                         </span>
                       )}
-                      {s.is_default && <span className="session-tag muted">Primary</span>}
+                      {s.is_default && <span className="session-tag muted">Capture</span>}
                     </div>
                     <div className="session-row-actions" onClick={(e) => e.stopPropagation()}>
                       {!isCur && (
@@ -430,7 +437,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                           className="session-mini-btn"
                           data-testid={`switch-session-btn-${s.session_id}`}
                           onClick={() => handleSwitchSession(s.session_id)}
-                          title="Switch this window to this session"
+                          title="Switch this window to this stage"
                         >
                           Switch
                         </button>
@@ -440,7 +447,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                         className="session-mini-btn"
                         data-testid={`open-window-session-btn-${s.session_id}`}
                         onClick={() => openSessionInNewWindow(s.session_id)}
-                        title="Open this session in a new browser window"
+                        title="Open this stage in a new browser window"
                       >
                         <ExternalLink size={10} />
                       </button>
@@ -451,7 +458,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                           data-testid={`stop-session-btn-${s.session_id}`}
                           disabled={isBusy}
                           onClick={(e) => void handleStopSession(s.session_id, e)}
-                          title="Stop all running DAG groups in this session"
+                          title="Stop all running DAG groups in this stage"
                         >
                           <Square size={9} fill="currentColor" />
                           <span>Stop</span>
@@ -464,7 +471,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                           data-testid={`clear-session-projects-btn-${s.session_id}`}
                           disabled={isBusy}
                           onClick={(e) => void handleClearSessionProjects(s.session_id, e)}
-                          title="Delete all projects and project database content for this session"
+                          title="Delete all projects and project database content for this stage"
                         >
                           <FolderX size={10} />
                           <span>Clear Projects</span>
@@ -476,14 +483,14 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                         data-testid={`terminate-session-btn-${s.session_id}`}
                         disabled={isBusy}
                         onClick={(e) => void handleTerminateSession(s.session_id, e)}
-                        title={s.is_default ? 'Stop all tasks, clear all projects & workflow telemetry, and reset Primary session' : 'Terminate session and delete all its projects, maps, files, dynamic DB, and telemetry'}
+                        title={s.is_default ? 'Stop all tasks, clear all projects & workflow telemetry, and reset Capture stage' : 'Terminate stage and delete all its projects, maps, files, dynamic DB, and telemetry'}
                       >
                         <Trash2 size={10} />
                       </button>
                     </div>
                   </div>
 
-                  {/* Dynamic Session Description (Projects & Live Progress) */}
+                  {/* Dynamic Stage Description (Projects & Live Progress) */}
                   {s.description && (
                     <div
                       className="session-row-description"
@@ -495,12 +502,12 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                   )}
 
                   <div className="session-row-meta">
-                    <span className="session-meta-item" title="Session ID">{s.session_id}</span>
+                    <span className="session-meta-item" title="Stage ID">{s.session_id}</span>
                     {s.db_name && (
                       <span
                         className={`session-db-badge ${s.db_backend === 'postgres' ? 'pg' : 'sqlite'}`}
                         data-testid={`session-db-badge-${s.session_id}`}
-                        title={`Dynamic Session Database (${(s.db_backend || 'sqlite').toUpperCase()}): ${s.db_name}`}
+                        title={`Dynamic Stage Database (${(s.db_backend || 'sqlite').toUpperCase()}): ${s.db_name}`}
                       >
                         {(s.db_backend === 'postgres' ? 'PG' : 'DB')}·{s.db_name.replace(/^(?:rehydrate|small_fling)_sess_/, '')}
                       </span>
@@ -581,7 +588,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                         </div>
                       </>
                     ) : (
-                      <div className="session-projects-empty">No projects in this session</div>
+                      <div className="session-projects-empty">No projects in this stage</div>
                     )}
                   </div>
                 </div>

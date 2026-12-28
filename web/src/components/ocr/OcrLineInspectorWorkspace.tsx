@@ -1357,8 +1357,8 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         className="ocr-canvas-pane"
         style={{ flex: `${leftSplitPct} 1 0`, minWidth: compactMode ? '160px' : '280px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
-        <div className="panel-header" style={{ flexWrap: 'wrap', gap: '5px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0 }}>
+        <div className="panel-header" style={{ flexWrap: 'wrap', gap: '4px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
             <button
               type="button"
               className="ui-icon-btn"
@@ -1367,10 +1367,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
               style={showFilmstrip ? { color: 'var(--color-cyan)', borderColor: 'rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.1)' } : undefined}
               title={showFilmstrip ? 'Hide internal filmstrip' : `Show internal filmstrip (${frames.length} frames)`}
             >
-              <span>Strip ({frames.length})</span>
+              <span>Strip</span>
             </button>
-            <span style={{ color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
-              {activeFrame ? `Pg ${activeFrame.page_index} · Ln ${activeFrame.top_line}–${activeFrame.bottom_line}` : 'Source Canvas'}
+            <span style={{ color: 'var(--text-main)', whiteSpace: 'nowrap', fontSize: '10.5px' }} title={activeFrame ? `Page ${activeFrame.page_index} · Lines ${activeFrame.top_line}–${activeFrame.bottom_line}` : 'Source Canvas'}>
+              {activeFrame ? (compactMode ? `Pg ${activeFrame.page_index}` : `Pg ${activeFrame.page_index} · Ln ${activeFrame.top_line}–${activeFrame.bottom_line}`) : 'Source'}
             </span>
             {inspectData?.is_cross_part && (
               <span className="ui-pill" style={{ fontSize: '9px', color: 'var(--color-purple)' }}>
@@ -1379,7 +1379,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             )}
             {isLoadingInspect && <RotateCw size={11} className="spin" color="var(--color-cyan)" />}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
             <button
               type="button"
               className="ui-icon-btn"
@@ -1388,27 +1388,26 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
               title="Toggle Horizontal Y-Band Gutter & Row Overlays"
             >
               {showYBandOverlay ? <Eye size={11} /> : <EyeOff size={11} />}
-              <span>Y-Bands</span>
             </button>
             <div className="ui-segmented" style={{ gap: 0 }}>
               <button
                 type="button"
                 className="ui-segmented-btn"
                 onClick={() => setCanvasZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                style={{ padding: '2px 5px' }}
+                style={{ padding: '2px 4px' }}
                 title="Zoom Out"
               >
-                <ZoomOut size={11} />
+                <ZoomOut size={10} />
               </button>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)', padding: '0 4px', fontFamily: 'var(--font-mono)' }}>{Math.round(canvasZoom * 100)}%</span>
+              <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', padding: '0 3px', fontFamily: 'var(--font-mono)' }}>{Math.round(canvasZoom * 100)}%</span>
               <button
                 type="button"
                 className="ui-segmented-btn"
                 onClick={() => setCanvasZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
-                style={{ padding: '2px 5px' }}
+                style={{ padding: '2px 4px' }}
                 title="Zoom In"
               >
-                <ZoomIn size={11} />
+                <ZoomIn size={10} />
               </button>
             </div>
             {activeFrame && (
@@ -1421,7 +1420,6 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                 title="Re-run deterministic gutter grid & pixel energy OCR on this frame"
               >
                 <RotateCw size={11} className={isLoadingInspect ? 'spin' : ''} />
-                <span>Rescan</span>
               </button>
             )}
           </div>
@@ -1647,22 +1645,24 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             >
               <span>Crops</span>
             </button>
-            <button
-              type="button"
-              className="ui-icon-btn"
-              onClick={() => setShowInlineMdDrawer((v) => !v)}
-              data-testid="toggle-ocr-inline-md-btn"
-              style={
-                showInlineMdDrawer
-                  ? { color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)', background: 'var(--color-primary-soft)' }
-                  : { color: 'var(--color-primary)' }
-              }
-              title="Toggle inline Reproduced Markdown & VFS code preview below the OCR table without switching views"
-            >
-              <FileText size={11} />
-              <span>Reproduced MD</span>
-            </button>
-            {analyzerScores && onJumpToAnalyzer && (
+            {!compactMode && (
+              <button
+                type="button"
+                className="ui-icon-btn"
+                onClick={() => setShowInlineMdDrawer((v) => !v)}
+                data-testid="toggle-ocr-inline-md-btn"
+                style={
+                  showInlineMdDrawer
+                    ? { color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)', background: 'var(--color-primary-soft)' }
+                    : { color: 'var(--color-primary)' }
+                }
+                title="Toggle inline Reproduced Markdown & VFS code preview below the OCR table without switching views"
+              >
+                <FileText size={11} />
+                <span>Reproduced MD</span>
+              </button>
+            )}
+            {!compactMode && analyzerScores && onJumpToAnalyzer && (
               <SurfaceFlowConnector
                 variant="surface-jump"
                 fromLabel={`OCR ${analyzerScores.raw_ocr_score_pct.toFixed(0)}%`}

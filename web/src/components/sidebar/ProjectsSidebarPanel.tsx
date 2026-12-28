@@ -614,7 +614,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             className={`sidebar-pill-btn flex-fill ${showHierarchyProgress ? 'accent-cyan' : ''}`}
             data-testid="toggle-hierarchy-progress-btn"
             onClick={() => setShowHierarchyProgress((v) => !v)}
-            title="Show/hide inline Session → Project → Part → File hierarchy progress right inside Explorer"
+            title="Show/hide inline Stage → Project → Part → File hierarchy progress right inside Explorer"
           >
             <Activity size={10} /><span>Progress</span>
           </button>
@@ -625,7 +625,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
               data-testid="delete-all-session-projects-btn"
               disabled={isDeletingAllProjects}
               onClick={onDeleteAllSessionProjects}
-              title="Clear all projects in the active session"
+              title="Clear all projects in the active stage"
             >
               <Trash2 size={10} />
             </button>

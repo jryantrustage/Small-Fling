@@ -1140,10 +1140,10 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             </button>
             <div className="analyzer-mode-tabs" role="tablist" aria-label="Analyzer Views">
               {([
-                { id: 'bridge', label: 'MD ↔ VFS Bridge', icon: Link2, count: rootCauseAnalyses.length || null, countCls: 'amber' },
-                { id: 'editor', label: 'VFS Editor', icon: Code2, count: null, countCls: '' },
-                { id: 'diff', label: 'OCR Diff', icon: GitCompare, count: diffFiles.length > 0 ? diffChangedCount : null, countCls: 'emerald' },
-                { id: 'lineage', label: 'Lineage Map', icon: Network, count: (hierarchicalLineMap?.bundle?.total_parts ?? 0) > 0 ? `${hierarchicalLineMap?.bundle?.total_parts}P` : null, countCls: 'purple' },
+                { id: 'bridge', label: compactMode ? 'Bridge' : 'MD ↔ VFS Bridge', icon: Link2, count: rootCauseAnalyses.length || null, countCls: 'amber' },
+                { id: 'editor', label: compactMode ? 'Editor' : 'VFS Editor', icon: Code2, count: null, countCls: '' },
+                { id: 'diff', label: compactMode ? 'Diff' : 'OCR Diff', icon: GitCompare, count: diffFiles.length > 0 ? diffChangedCount : null, countCls: 'emerald' },
+                { id: 'lineage', label: compactMode ? 'Lineage' : 'Lineage Map', icon: Network, count: (hierarchicalLineMap?.bundle?.total_parts ?? 0) > 0 ? `${hierarchicalLineMap?.bundle?.total_parts}P` : null, countCls: 'purple' },
               ] as const).map((t) => {
                 const Icon = t.icon;
                 return (
@@ -1165,18 +1165,20 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-            <button
-              type="button"
-              className="ui-icon-btn"
-              onClick={() => setShowInlineMdScanPanel((v) => !v)}
-              data-testid="toggle-inline-md-scan-btn"
-              style={showInlineMdScanPanel ? { color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)', background: 'var(--color-primary-soft)' } : { color: 'var(--color-primary)' }}
-              title="View Reproduced Markdown & Associated Scanned Line side-by-side inline without switching views"
-            >
-              <ScanLine size={11} />
-              <span>MD + Scanned</span>
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+            {!compactMode && (
+              <button
+                type="button"
+                className="ui-icon-btn"
+                onClick={() => setShowInlineMdScanPanel((v) => !v)}
+                data-testid="toggle-inline-md-scan-btn"
+                style={showInlineMdScanPanel ? { color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)', background: 'var(--color-primary-soft)' } : { color: 'var(--color-primary)' }}
+                title="View Reproduced Markdown & Associated Scanned Line side-by-side inline without switching views"
+              >
+                <ScanLine size={11} />
+                <span>MD + Scanned</span>
+              </button>
+            )}
             <button
               type="button"
               className="ui-icon-btn"
@@ -1190,14 +1192,14 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               <Eye size={11} />
               <span>Loupe</span>
             </button>
-            {onOpenFileAudit && activeFile && (
+            {!compactMode && onOpenFileAudit && activeFile && (
               <button
                 type="button"
                 className="ui-icon-btn"
                 data-testid="analyzer-open-file-audit-drawer-btn"
                 onClick={() => onOpenFileAudit(activeFile)}
                 style={{ color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.35)', background: 'rgba(16, 185, 129, 0.1)' }}
-                title="Open File Audit & Source PNG Proof in Left Sidebar Fly-Out Drawer"
+                title="Open File Audit & Source PNG Proof"
               >
                 <CheckCircle2 size={11} />
                 <span>File Audit</span>
@@ -1225,11 +1227,11 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               className="btn btn-sm btn-primary"
               onClick={() => handleSaveFile()}
               disabled={!activeFile || isSavingFile}
-              style={{ padding: '2px 10px', fontSize: '10.5px', height: '24px' }}
+              style={{ padding: '2px 8px', fontSize: '10.5px', height: '22px' }}
               title="Save edits to Sandbox VFS + state.document_lines and run incremental TypeScript AST check"
             >
               <Save size={11} />
-              <span>{isSavingFile ? 'Validating...' : 'Save & Check AST'}</span>
+              <span>{isSavingFile ? 'Validating...' : (compactMode ? 'Save' : 'Save & Check AST')}</span>
             </button>
           </div>
         </div>

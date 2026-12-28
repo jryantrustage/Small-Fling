@@ -641,8 +641,8 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     const cur = pRef.current;
     const sid = getCurrentSessionId();
     const ok = await cur.confirm({
-      title: 'Delete All Session Projects',
-      message: `Permanently delete ALL projects, captured frames, OCR lines, _map.md artifacts, dynamic backend tables, and persisted workflow telemetry for this session (${sid})?`,
+      title: 'Delete All Stage Projects',
+      message: `Permanently delete ALL projects, captured frames, OCR lines, _map.md artifacts, dynamic backend tables, and persisted workflow telemetry for this stage (${sid})?`,
       variant: 'danger',
       confirmText: 'Delete All Projects',
     });

@@ -132,14 +132,14 @@ export const RightWorkspaceSidebar: React.FC<RightWorkspaceSidebarProps> = ({
           className={`right-rail-nav-btn accent-emerald pullout-trigger ${activeRightDrawer === 'live_viewport' ? 'active' : ''}`}
           data-testid="right-rail-flyout-live-viewport"
           onClick={() => onToggleRightDrawer('live_viewport')}
-          title="Pull out Live Desktop Viewport & Single Frame Review (supports Full Screen)"
+          title="Capture"
         >
           <span className="right-rail-flyout-caret"><ChevronLeft size={10} /></span>
           <span className="right-rail-active-bar" />
           <span className="right-rail-icon-wrap">
             <Monitor size={16} />
           </span>
-          <span className="right-rail-label">Live Cam</span>
+          <span className="right-rail-label">Capture</span>
         </button>
 
         <button

@@ -57,14 +57,14 @@ export const LiveMetaInfoPopover: React.FC<Props> = ({
   const { display, device } = meta || {};
 
   return (
-    <div className="live-meta-popover-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label="Live Desktop Metadata">
+    <div className="live-meta-popover-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label="Capture">
       <div className="live-meta-popover-card" onClick={(e) => e.stopPropagation()}>
         <div className="live-meta-header">
           <div className="live-meta-title-group">
             <div className="live-meta-icon-badge"><Info size={14} color="var(--color-primary)" /></div>
             <div>
-              <div className="live-meta-title">LIVE DESKTOP METADATA</div>
-              <div className="live-meta-subtitle">Display, Gutter Alignment &amp; Process Telemetry</div>
+              <div className="live-meta-title">CAPTURE</div>
+              <div className="live-meta-subtitle">Capture</div>
             </div>
           </div>
           <div className="live-meta-actions">

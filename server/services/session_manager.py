@@ -646,7 +646,7 @@ class SessionContext:
         capture_pct = 0.0
         ocr_pct = 0.0
         sandbox_pct = 0.0
-        session_description = "Standby · No projects in session yet — ready for capture"
+        session_description = "Standby · No projects in stage yet — ready for capture"
         session_short_description = "Standby · 0 projects"
         is_any_running = bool(running or self.is_full_pipeline_active())
         try:
@@ -731,7 +731,7 @@ class SessionManager:
             if DEFAULT_SESSION_ID not in self._sessions:
                 ctx = SessionContext(
                     session_id=DEFAULT_SESSION_ID,
-                    name="Primary Session",
+                    name="Capture",
                     containers=default_containers,
                 )
                 self._sessions[DEFAULT_SESSION_ID] = ctx
@@ -785,10 +785,10 @@ class SessionManager:
             ctx = self._sessions.get(sid)
             if ctx is None or ctx.terminated:
                 if sid == DEFAULT_SESSION_ID:
-                    label = name or "Primary Session"
+                    label = name or "Capture"
                 else:
                     self._session_counter += 1
-                    label = (name or "").strip() or f"Session {self._session_counter}"
+                    label = (name or "").strip() or f"Stage {self._session_counter}"
                 containers = self._make_fresh_containers()
                 eff_pid = active_project_id
                 if eff_pid is None and sid != DEFAULT_SESSION_ID:

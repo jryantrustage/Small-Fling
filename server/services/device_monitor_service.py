@@ -1663,7 +1663,7 @@ def evaluate_data_driven_progress(
     t_mono = time.monotonic() if now_mono is None else float(now_mono)
     cur_sid = get_current_session_id()
     cur_sess = session_manager.get_session(cur_sid)
-    cur_sess_name = cur_sess.name if cur_sess else ("Primary Session" if cur_sid == DEFAULT_SESSION_ID else cur_sid)
+    cur_sess_name = cur_sess.name if cur_sess else ("Capture" if cur_sid == DEFAULT_SESSION_ID else cur_sid)
 
     diag = state.get_loop_diagnosis()
     proj = db.get_active_project() or {}
@@ -2459,7 +2459,7 @@ async def push_overlay_status_to_primary(
     extras = {
         "backend_url": detect_local_backend_url(),
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
-        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
+        "session_name": str(evaluation.get("session_name") or "Capture")[:64],
         "project_name": str(evaluation.get("project_name") or "Rehydrate")[:80],
         "part_label": str(evaluation.get("part_label") or "Part 1")[:32],
         "part_file_name": str(evaluation.get("part_file_name") or "")[:96],
@@ -2573,7 +2573,7 @@ async def send_stall_alert_to_secondary(
     extras = {
         "backend_url": detect_local_backend_url(),
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
-        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
+        "session_name": str(evaluation.get("session_name") or "Capture")[:64],
         "event_kind": ev_kind_out,
         "title": title[:96],
         "message": body[:220],
@@ -2605,7 +2605,7 @@ async def send_stall_alert_to_secondary(
         "event_kind": ev_kind_out,
         "severity": sev_out,
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
-        "session_name": str(evaluation.get("session_name") or "Primary Session"),
+        "session_name": str(evaluation.get("session_name") or "Capture"),
         "project_name": str(evaluation.get("project_name") or "Rehydrate"),
         "part_label": str(evaluation.get("part_label") or "Part 1"),
         "file_name": str(evaluation.get("active_file_name") or ""),
@@ -2726,7 +2726,7 @@ async def send_recovery_clear_to_secondary(
     extras = {
         "backend_url": detect_local_backend_url(),
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
-        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
+        "session_name": str(evaluation.get("session_name") or "Capture")[:64],
         "title": title[:96],
         "message": msg[:220],
         "original_root_cause": resolved_cause[:180],
@@ -2755,7 +2755,7 @@ async def send_recovery_clear_to_secondary(
         "timestamp_iso": datetime.now().isoformat(),
         "event_kind": "recovered",
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
-        "session_name": str(evaluation.get("session_name") or "Primary Session"),
+        "session_name": str(evaluation.get("session_name") or "Capture"),
         "project_name": str(evaluation.get("project_name") or "Rehydrate"),
         "part_label": part_lbl,
         "file_name": str(evaluation.get("active_file_name") or ""),
@@ -2831,7 +2831,7 @@ async def send_status_update_to_secondary(
     extras = {
         "backend_url": detect_local_backend_url(),
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
-        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
+        "session_name": str(evaluation.get("session_name") or "Capture")[:64],
         "event_kind": str(event_kind or "progress")[:32],
         "alert_user": bool(alert_user),
         "title": eff_title[:96],
@@ -2863,7 +2863,7 @@ async def send_status_update_to_secondary(
             "timestamp_iso": datetime.now().isoformat(),
             "event_kind": event_kind,
             "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
-            "session_name": str(evaluation.get("session_name") or "Primary Session"),
+            "session_name": str(evaluation.get("session_name") or "Capture"),
             "project_name": proj_name,
             "part_label": part_lbl,
             "file_name": active_file,
@@ -4274,7 +4274,7 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
 
     session_summary = {
         "session_id": req_sid,
-        "session_name": str(sess_ctx.name if sess_ctx else ("Primary Session" if req_sid == DEFAULT_SESSION_ID else req_sid)),
+        "session_name": str(sess_ctx.name if sess_ctx else ("Capture" if req_sid == DEFAULT_SESSION_ID else req_sid)),
         "description": desc_pair["description"],
         "short_description": desc_pair["short_description"],
         "status": str(ev.get("status") or "IDLE"),

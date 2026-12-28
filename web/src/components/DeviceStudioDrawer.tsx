@@ -752,7 +752,7 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                   <h3>PIXEL VIEW &amp; ADB HARDWARE STUDIO</h3>
                   <span className="studio-version-tag">HARDWARE &amp; TELEMETRY</span>
                 </div>
-                {!isIntegrated && !embeddedInModal && <p>Desktop Isolation, Live Viewport, Gutter Alignment &amp; Hardware Control</p>}
+                {!isIntegrated && !embeddedInModal && <p>Capture</p>}
               </div>
             </div>
 

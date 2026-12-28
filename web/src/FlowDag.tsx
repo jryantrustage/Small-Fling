@@ -1917,39 +1917,20 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         );
       })()}
 
-      {/* Phase II Completed Post-Scan Handoff Panel -> Phase III (Generate Tree -> Pattern Fix-Up -> Compile & Image Root-Cause) */}
+      {/* Compact Phase II Completed Action Strip -> Execute Phase III (Analyzer & OCR are already open simultaneously) */}
       {isProjectCompleted && loopDiag && !loopDiag.loop_running && (
         <div
           className="loop-completed-banner phase-handoff-card"
           data-testid="loop-completed-banner"
         >
-          <div className="phase-handoff-left">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span className="phase-handoff-complete-badge">
-                <Check size={12} />
-                <span>PHASE II COMPLETE — 100% EOF</span>
-              </span>
-              <span className="phase-handoff-stats">
-                {loopDiag.target_total_lines.toLocaleString()} lines • {loopDiag.captured_frames_count?.toLocaleString() || 0} frames
-              </span>
-            </div>
-
-            {/* Compact Phase III workflow stepper */}
-            <div className="phase-handoff-next-flow" data-testid="phase3-next-steps-strip">
-              <span className="phase-handoff-next-lbl">PHASE III:</span>
-              <span className={`phase-handoff-stage-pill ${phase3Scores ? 'done' : 'ready'}`}>
-                1. VFS &amp; Attrs
-              </span>
-              <span className="phase-handoff-arrow">→</span>
-              <span className={`phase-handoff-stage-pill ${phase3Scores && (phase3Scores.counts?.pre_compile_fixes ?? 0) > 0 ? 'done' : 'ready'}`}>
-                2. Pattern Fix
-                {phase3Scores ? ` (${(phase3Scores.counts?.pre_compile_fixes ?? 0).toLocaleString()})` : ''}
-              </span>
-              <span className="phase-handoff-arrow">→</span>
-              <span className={`phase-handoff-stage-pill ${phase3Scores && (phase3Scores.counts?.remaining_compiler_errors ?? 1) === 0 ? 'done' : 'ready'}`}>
-                3. Compile Heal
-              </span>
-            </div>
+          <div className="phase-handoff-left" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span className="phase-handoff-complete-badge">
+              <Check size={12} />
+              <span>PHASE II COMPLETE — 100% EOF</span>
+            </span>
+            <span className="phase-handoff-stats">
+              {loopDiag.target_total_lines.toLocaleString()} lines &bull; {loopDiag.captured_frames_count?.toLocaleString() || 0} frames
+            </span>
           </div>
 
           <div className="phase-handoff-actions">
@@ -1959,36 +1940,12 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               onClick={handleRunPhase3AndOpenDiff}
               disabled={runningPhase === 3}
               data-testid="run-phase3-preflight-btn"
-              style={{ padding: '4px 10px', fontSize: '11px' }}
+              style={{ padding: '3px 10px', fontSize: '11px' }}
               title="Run Phase III: Generate VFS files from stitched bundle markdown, compare CODESCAN size/lines/chars, apply OCR pattern fixes & image-backed compile heal"
             >
               {runningPhase === 3 ? <RotateCw size={11} className="spin" /> : <Sparkles size={11} />}
               <span>{runningPhase === 3 ? 'Running Phase III...' : phase3Scores ? 'Re-Run Phase III' : 'Execute Phase III'}</span>
             </button>
-            {onOpenAnalyzerSurface && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() => onOpenAnalyzerSurface('bridge')}
-                  data-testid="open-md-vfs-bridge-banner-btn"
-                  style={{ padding: '4px 9px', fontSize: '11px' }}
-                >
-                  <Network size={11} />
-                  <span>MD ↔ VFS Bridge</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() => onOpenAnalyzerSurface('diff')}
-                  data-testid="open-ocr-diff-banner-btn"
-                  style={{ padding: '4px 9px', fontSize: '11px' }}
-                >
-                  <GitCompare size={11} />
-                  <span>OCR Diff &amp; Scores</span>
-                </button>
-              </>
-            )}
           </div>
         </div>
       )}

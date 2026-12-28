@@ -652,7 +652,7 @@ def build_dynamic_session_description(
             desc = f"{state_prefix} · Discovering projects & _map.md"
             short = f"{state_prefix} · Scanning"
         else:
-            desc = "Standby · No projects in session yet — ready for capture"
+            desc = "Standby · No projects in stage yet — ready for capture"
             short = "Standby · 0 projects"
         return {"description": desc, "short_description": short}
 

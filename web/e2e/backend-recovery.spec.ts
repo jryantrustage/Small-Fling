@@ -117,7 +117,44 @@ test.describe('Connection Startup, Retry Countdown & State Synchronization Recov
         return;
       }
 
-      await route.continue();
+      if (url.pathname === '/api/projects/bundle-maps') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ bundle_maps: {} }) });
+        return;
+      }
+      if (url.pathname === '/api/document') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total_lines: 120, issue_count: 0, min_line: 1, max_line: 120, lines: [] }) });
+        return;
+      }
+      if (url.pathname === '/api/frames' || url.pathname === '/api/recapture-queue') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+        return;
+      }
+      if (url.pathname === '/api/config') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ api_key_configured: false, auto_enter_pin: false }) });
+        return;
+      }
+      if (url.pathname === '/api/pipeline/mode') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ pipeline_mode: 'local' }) });
+        return;
+      }
+      if (url.pathname === '/api/telemetry') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ phase: 'STANDBY', capture_loop_running: false }) });
+        return;
+      }
+      if (url.pathname === '/api/dag/status') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ capture_loop_running: false, running: false, nodes: {}, groups: {} }) });
+        return;
+      }
+      if (url.pathname === '/api/dag/multipart/status') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', multipart_state: { is_multipart: false, available_parts: [], exported_parts: [], auto_chain_enabled: true } }) });
+        return;
+      }
+      if (url.pathname === '/api/sessions') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sessions: [{ id: 'sess_e2e', name: 'Session E2E', is_active: true }], active_session_id: 'sess_e2e' }) });
+        return;
+      }
+
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) });
     });
 
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -219,7 +256,11 @@ test.describe('Connection Startup, Retry Countdown & State Synchronization Recov
         await route.abort('connectionrefused');
         return;
       }
-      await route.continue();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(url.pathname === '/api/projects' || url.pathname === '/api/frames' || url.pathname === '/api/recapture-queue' ? [] : { status: 'ok' }),
+      });
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
@@ -304,6 +345,15 @@ test.describe('Connection Startup, Retry Countdown & State Synchronization Recov
       ws.onMessage(() => {});
     });
 
+    await page.route('**/api/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/frames' || url.pathname === '/api/recapture-queue') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) });
+    });
+
     await page.route('**/api/projects', async (route) => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockProjects) });
     });
@@ -349,10 +399,10 @@ test.describe('Connection Startup, Retry Countdown & State Synchronization Recov
     // Simultaneous workbench shows Explorer & OCR Inspector immediately without view switching
     await expect(page.getByTestId('workbench-tile-ocr_inspector')).toBeVisible({ timeout: 10000 });
 
-    // Click Part 2 chip in the left sidebar strip
-    const part2Chip = page.getByTestId('strip-part-chip-2');
-    await expect(part2Chip).toBeVisible({ timeout: 10000 });
-    await part2Chip.locator('span').last().click();
+    // Click Part 2 card in the Explorer sidebar (simultaneous with OCR Inspector)
+    const part2Card = page.getByTestId('bundle-part-card').filter({ hasText: 'InsuranceApp_part2.md' });
+    await expect(part2Card).toBeVisible({ timeout: 10000 });
+    await part2Card.click();
 
     await expect.poll(() => activatePayloads.length, { timeout: 5000 }).toBeGreaterThanOrEqual(1);
     expect(activatePayloads[0].part_number).toBe(2);

@@ -31,7 +31,7 @@ export type WorkspaceMode = 'capture_dag' | 'ocr_inspector' | 'analyzer_sandbox'
 const STATIC_PRIMARY_PANES: Array<{ id: WorkbenchPaneId; label: string; accent: string; icon: React.ReactNode; title: string }> = [
   { id: 'explorer', label: 'Explorer', accent: '#a78bfa', icon: <FolderKanban size={12} />, title: 'Toggle Projects & Frames Explorer pane (additive — never closes other panes)' },
   { id: 'dag', label: 'DAG', accent: '#34d399', icon: <GitBranch size={12} />, title: 'Toggle Comprehensive Live DAG Flow pane' },
-  { id: 'live_cam', label: 'Live Cam', accent: '#10b981', icon: <Monitor size={12} />, title: 'Toggle Live Viewport & Active Frame pane' },
+  { id: 'live_cam', label: 'Capture', accent: '#10b981', icon: <Monitor size={12} />, title: 'Capture' },
   { id: 'ocr_inspector', label: 'OCR', accent: '#38bdf8', icon: <ScanLine size={12} />, title: 'Toggle OCR Line Inspector pane' },
   { id: 'analyzer_sandbox', label: 'Sandbox', accent: '#c084fc', icon: <Code2 size={12} />, title: 'Toggle Analyzer & Sandbox IDE pane' },
 ];
@@ -72,6 +72,8 @@ export interface StudioNavbarProps {
   globalCurrentLine: number;
   globalTargetLines: number;
   globalPercent: number;
+  wsConnected?: boolean;
+  latencyMs?: number;
   onToggleTelemetry: () => void;
   onPrimaryPipelineAction: () => void;
   onOpenSettings: () => void;
@@ -104,6 +106,8 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   globalCurrentLine,
   globalTargetLines,
   globalPercent,
+  wsConnected = false,
+  latencyMs = 0,
   onToggleTelemetry,
   onPrimaryPipelineAction,
   onOpenSettings,
@@ -213,7 +217,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           className="static-pane-reset-btn"
           data-testid="pane-layout-reset-btn"
           onClick={onResetLayout}
-          title="Restore balanced simultaneous 5-pane layout (Explorer + DAG + Live Cam + OCR + Sandbox)"
+          title="Restore balanced simultaneous 5-pane layout (Explorer + DAG + Capture + OCR + Sandbox)"
           aria-label="Reset simultaneous layout"
         >
           <RotateCcw size={11} />
@@ -226,10 +230,21 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
 
       <div
         className="global-progress-pill"
+        data-testid="navbar-telemetry-pill"
         onClick={onToggleTelemetry}
-        style={{ cursor: 'pointer' }}
-        title="Click to toggle telemetry & event drawer"
+        style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+        title={`Live Telemetry & Event Stream (${wsConnected ? 'WS Live' : 'Polling'}${latencyMs > 0 ? ` · ${latencyMs}ms` : ''}) — Click to expand`}
       >
+        <span
+          style={{
+            width: '6px',
+            height: '6px',
+            borderRadius: '50%',
+            background: wsConnected ? '#34d399' : '#fbbf24',
+            boxShadow: wsConnected ? '0 0 6px #34d399' : 'none',
+            flexShrink: 0,
+          }}
+        />
         <span style={{ color: 'var(--color-primary)' }}>Ln {globalCurrentLine}</span>
         <span style={{ color: 'var(--text-muted)' }}>/</span>
         <span>{globalTargetLines || '—'}</span>
