@@ -518,8 +518,8 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             className="sidebar-pill-btn accent-emerald flex-fill"
             data-testid="sidebar-new-project-btn"
             onClick={onOpenNewProject}
-            disabled={isAutoCreatingProject || isScanningFolderBundle}
-            title="Auto-detect bundle name, create project, and run full DAG pipeline"
+            disabled={isAutoCreatingProject}
+            title="Auto-detect bundle name, create new project, and run full DAG pipeline"
           >
             <Plus size={11} /><span>{isAutoCreatingProject ? 'Starting...' : 'New'}</span>
           </button>

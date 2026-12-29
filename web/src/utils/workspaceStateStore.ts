@@ -41,7 +41,9 @@ export interface OcrInspectorSavedState {
 }
 
 export interface AnalyzerSandboxSavedState {
-  centerViewMode?: 'bridge' | 'editor' | 'diff' | 'lineage';
+  centerViewMode?: 'sandbox' | 'table' | 'bridge' | 'editor' | 'diff' | 'lineage';
+  vfsScopeFilter?: 'all' | 'parsed_100' | 'ast_errors';
+  monacoDiffMode?: boolean;
   activeCategoryFilter?: string | null;
   selectedFilePath?: string;
   focusedFileLine?: number;

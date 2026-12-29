@@ -1,12 +1,34 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Bell, BellOff, Smartphone, AlertTriangle, RefreshCw, Send, Zap, CheckCircle2 } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  Smartphone,
+  AlertTriangle,
+  RefreshCw,
+  Send,
+  Zap,
+  CheckCircle2,
+  Settings2,
+  Plug,
+  Save,
+  ChevronDown,
+  ChevronRight,
+} from 'lucide-react';
 
 interface MonitorConfig {
   enabled: boolean;
   secondary_alerts_enabled: boolean;
   secondary_status_updates_enabled: boolean;
+  secondary_device_name?: string;
   secondary_device_model: string;
+  secondary_device_host?: string;
+  secondary_device_port?: string;
   secondary_device_serial: string;
+  primary_device_name?: string;
+  primary_device_model?: string;
+  primary_device_host?: string;
+  primary_device_port?: string;
+  primary_device_serial?: string;
   primary_overlay_enabled: boolean;
   auto_start_primary_overlay: boolean;
   capture_delay_threshold_burst_s: number;
@@ -16,17 +38,49 @@ interface MonitorConfig {
   live_status_min_interval_s?: number;
 }
 
+interface EnvDeviceDetails {
+  name: string;
+  model: string;
+  host: string;
+  port: string;
+  serial: string;
+  address: string;
+}
+
+interface AvailableAdbDevice {
+  serial: string;
+  model: string;
+  displayName: string;
+  status: string;
+}
+
 interface MonitorStatusSnapshot {
   config: MonitorConfig;
+  backend_url?: string;
+  env_devices?: {
+    primary: EnvDeviceDetails;
+    secondary: EnvDeviceDetails;
+  };
+  available_devices?: AvailableAdbDevice[];
   primary_device: {
+    connected?: boolean;
     serial: string | null;
+    name?: string | null;
+    model?: string | null;
+    host?: string | null;
+    port?: string | null;
+    configured_address?: string | null;
     overlay_enabled: boolean;
     auto_start: boolean;
   };
   secondary_device: {
     connected: boolean;
     serial: string | null;
+    name?: string | null;
     model: string | null;
+    host?: string | null;
+    port?: string | null;
+    configured_address?: string | null;
     alerts_enabled: boolean;
     status_updates_enabled?: boolean;
   };
@@ -73,6 +127,81 @@ interface MonitorStatusSnapshot {
   }>;
 }
 
+type DeviceRole = 'secondary' | 'primary';
+
+interface DeviceFormDraft {
+  name: string;
+  model: string;
+  host: string;
+  port: string;
+  serial: string;
+  pairingPort: string;
+  pairingCode: string;
+  saveToEnv: boolean;
+  showPairing: boolean;
+}
+
+function splitHostAndPort(rawHost: string, existingPort: string): { host: string; port: string } {
+  const h = rawHost.trim();
+  if (h.includes(':') && !h.startsWith('[')) {
+    const idx = h.lastIndexOf(':');
+    const maybePort = h.slice(idx + 1).trim();
+    if (/^\d+$/.test(maybePort)) {
+      return { host: h.slice(0, idx).trim(), port: maybePort };
+    }
+  }
+  return { host: rawHost, port: existingPort };
+}
+
+function buildDraftFromSnap(snap: MonitorStatusSnapshot | null, role: DeviceRole): DeviceFormDraft {
+  const envDev = role === 'secondary' ? snap?.env_devices?.secondary : snap?.env_devices?.primary;
+  const liveDev = role === 'secondary' ? snap?.secondary_device : snap?.primary_device;
+  const cfg = snap?.config;
+  const fallbackName = role === 'secondary' ? 'Pixel 10 Pro XL' : 'Pixel 8 Pro';
+  const fallbackModel = role === 'secondary' ? 'pixel_10' : 'pixel_8';
+
+  let host =
+    envDev?.host ||
+    liveDev?.host ||
+    (role === 'secondary' ? cfg?.secondary_device_host : cfg?.primary_device_host) ||
+    '';
+  let port =
+    envDev?.port ||
+    liveDev?.port ||
+    (role === 'secondary' ? cfg?.secondary_device_port : cfg?.primary_device_port) ||
+    '';
+  const serial =
+    envDev?.serial ||
+    liveDev?.serial ||
+    (role === 'secondary' ? cfg?.secondary_device_serial : cfg?.primary_device_serial) ||
+    '';
+
+  if (!host && serial && serial.includes(':') && !serial.startsWith('adb-')) {
+    const split = splitHostAndPort(serial, port);
+    host = split.host;
+    port = split.port;
+  }
+
+  return {
+    name:
+      envDev?.name ||
+      liveDev?.name ||
+      (role === 'secondary' ? cfg?.secondary_device_name : cfg?.primary_device_name) ||
+      fallbackName,
+    model:
+      envDev?.model ||
+      (role === 'secondary' ? cfg?.secondary_device_model : cfg?.primary_device_model) ||
+      fallbackModel,
+    host,
+    port,
+    serial,
+    pairingPort: '',
+    pairingCode: '',
+    saveToEnv: true,
+    showPairing: false,
+  };
+}
+
 export interface DeviceMonitorPillProps {
   apiBase: string;
 }
@@ -81,13 +210,36 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<MonitorStatusSnapshot | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; kind: 'ok' | 'err' | 'info' } | null>(null);
+  const [editingRole, setEditingRole] = useState<DeviceRole | null>(null);
+  const [drafts, setDrafts] = useState<Record<DeviceRole, DeviceFormDraft>>({
+    secondary: buildDraftFromSnap(null, 'secondary'),
+    primary: buildDraftFromSnap(null, 'primary'),
+  });
+
   const containerRef = useRef<HTMLDivElement>(null);
   const isFetchingMonitorRef = useRef<boolean>(false);
   const openRef = useRef<boolean>(open);
+  const editingRoleRef = useRef<DeviceRole | null>(editingRole);
   useEffect(() => {
     openRef.current = open;
   }, [open]);
+  useEffect(() => {
+    editingRoleRef.current = editingRole;
+  }, [editingRole]);
+
+  const syncDraftsFromSnapshot = useCallback((data: MonitorStatusSnapshot, forceRole?: DeviceRole) => {
+    setDrafts((prev) => ({
+      secondary:
+        forceRole === 'secondary' || editingRoleRef.current !== 'secondary'
+          ? buildDraftFromSnap(data, 'secondary')
+          : prev.secondary,
+      primary:
+        forceRole === 'primary' || editingRoleRef.current !== 'primary'
+          ? buildDraftFromSnap(data, 'primary')
+          : prev.primary,
+    }));
+  }, []);
 
   const fetchMonitorStatus = useCallback(
     async (refreshDevices = false) => {
@@ -99,9 +251,10 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
           `${apiBase}/api/monitor/status${refreshDevices ? '?refresh_devices=true' : ''}`
         );
         if (res.ok) {
-          const data = await res.json();
+          const data: MonitorStatusSnapshot = await res.json();
           if (data && data.config) {
             setSnap(data);
+            syncDraftsFromSnapshot(data);
           }
         }
       } catch {
@@ -110,7 +263,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
         isFetchingMonitorRef.current = false;
       }
     },
-    [apiBase]
+    [apiBase, syncDraftsFromSnapshot]
   );
 
   useEffect(() => {
@@ -137,6 +290,122 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [open]);
 
+  const toggleRoleEditor = (role: DeviceRole) => {
+    if (editingRole === role) {
+      setEditingRole(null);
+      return;
+    }
+    if (snap) {
+      setDrafts((prev) => ({ ...prev, [role]: buildDraftFromSnap(snap, role) }));
+    }
+    setEditingRole(role);
+  };
+
+  const patchDraft = (role: DeviceRole, patch: Partial<DeviceFormDraft>) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [role]: { ...prev[role], ...patch },
+    }));
+  };
+
+  const handleHostChange = (role: DeviceRole, rawValue: string) => {
+    const cur = drafts[role];
+    const { host, port } = splitHostAndPort(rawValue, cur.port);
+    const composedSerial = host.trim() && port.trim() ? `${host.trim()}:${port.trim()}` : cur.serial;
+    patchDraft(role, { host, port, serial: composedSerial });
+  };
+
+  const handlePortChange = (role: DeviceRole, rawPort: string) => {
+    const cleanPort = rawPort.replace(/[^\d]/g, '');
+    const cur = drafts[role];
+    const composedSerial = cur.host.trim() && cleanPort ? `${cur.host.trim()}:${cleanPort}` : cur.serial;
+    patchDraft(role, { port: cleanPort, serial: composedSerial });
+  };
+
+  const handlePickDiscoveredDevice = (role: DeviceRole, serial: string) => {
+    if (!serial) return;
+    const found = (snap?.available_devices || []).find((d) => d.serial === serial);
+    const cur = drafts[role];
+    let nextHost = cur.host;
+    let nextPort = cur.port;
+    if (serial.includes(':') && !serial.startsWith('adb-')) {
+      const sp = splitHostAndPort(serial, '');
+      nextHost = sp.host;
+      nextPort = sp.port;
+    }
+    const low = `${serial} ${found?.model || ''} ${found?.displayName || ''}`.toLowerCase();
+    const nextModel = low.includes('10') || low.includes('mustang')
+      ? 'pixel_10'
+      : low.includes('8') || low.includes('husky')
+        ? 'pixel_8'
+        : cur.model;
+    const nextName = found?.displayName && found.displayName !== serial
+      ? found.displayName
+      : cur.name;
+    patchDraft(role, {
+      name: nextName,
+      model: nextModel,
+      host: nextHost,
+      port: nextPort,
+      serial,
+    });
+  };
+
+  const handleSubmitDeviceConfig = async (role: DeviceRole, connectNow: boolean) => {
+    const d = drafts[role];
+    const endpoint = connectNow ? '/api/monitor/device/connect' : '/api/monitor/device/config';
+    setBusyAction(`${role}_${connectNow ? 'connect' : 'save'}`);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${apiBase}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role,
+          name: d.name.trim(),
+          model: d.model.trim(),
+          host: d.host.trim(),
+          port: d.port.trim(),
+          serial: d.serial.trim() || (d.host.trim() && d.port.trim() ? `${d.host.trim()}:${d.port.trim()}` : ''),
+          pairing_port: d.pairingPort.trim() || undefined,
+          pairing_code: d.pairingCode.trim() || undefined,
+          save_to_env: d.saveToEnv,
+          connect_now: connectNow,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.monitor) {
+        setSnap(data.monitor);
+        syncDraftsFromSnapshot(data.monitor, role);
+      }
+      const envNote = data?.saved_to_env ? ' · Stored in .env' : '';
+      const addrLabel = data?.address || data?.serial || `${d.host}:${d.port}`;
+      if (!connectNow) {
+        setFeedback({
+          kind: res.ok ? 'ok' : 'err',
+          text: res.ok
+            ? `Saved ${d.name || role} (${addrLabel || 'auto'})${envNote} ✔`
+            : `Failed to save device config: ${data?.detail || 'Server error'}`,
+        });
+      } else if (data?.connected) {
+        const modelTag = data?.detected_model ? ` [${data.detected_model}]` : '';
+        setFeedback({
+          kind: 'ok',
+          text: `Connected to ${addrLabel}${modelTag}${envNote} ✔`,
+        });
+      } else {
+        setFeedback({
+          kind: 'err',
+          text: `ADB connect failed for ${addrLabel || 'device'}: ${data?.adb_output || data?.detail || 'Device unreachable'}${envNote}`,
+        });
+      }
+    } catch {
+      setFeedback({ kind: 'err', text: 'Failed to reach backend to update device connection' });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const updateConfig = async (patch: Partial<MonitorConfig>) => {
     setBusyAction('config');
     setFeedback(null);
@@ -149,6 +418,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
       if (res.ok) {
         const data = await res.json();
         setSnap(data);
+        syncDraftsFromSnapshot(data);
       }
     } finally {
       setBusyAction(null);
@@ -166,13 +436,15 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
       });
       const data = await res.json().catch(() => ({}));
       if (data?.monitor) setSnap(data.monitor);
-      setFeedback(
-        data?.status === 'ok'
-          ? `Sent Rehydrate alert to ${data?.alert?.secondary_model || 'Pixel 10'} ✔`
-          : `Alert not delivered: ${data?.reason || 'Pixel 10 not connected'}`
-      );
+      setFeedback({
+        kind: data?.status === 'ok' ? 'ok' : 'err',
+        text:
+          data?.status === 'ok'
+            ? `Sent Rehydrate alert to ${data?.alert?.secondary_model || 'Pixel 10'} ✔`
+            : `Alert not delivered: ${data?.reason || 'Pixel 10 not connected'}`,
+      });
     } catch {
-      setFeedback('Failed to reach backend for test alert');
+      setFeedback({ kind: 'err', text: 'Failed to reach backend for test alert' });
     } finally {
       setBusyAction(null);
     }
@@ -189,13 +461,15 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
       });
       const data = await res.json().catch(() => ({}));
       if (data?.monitor) setSnap(data.monitor);
-      setFeedback(
-        data?.status === 'ok'
-          ? `Sent live process status update to ${sec?.model || 'Pixel 10'} ✔`
-          : `Status update skipped: ${data?.reason || 'Pixel 10 not connected'}`
-      );
+      setFeedback({
+        kind: data?.status === 'ok' ? 'ok' : 'err',
+        text:
+          data?.status === 'ok'
+            ? `Sent live process status update to ${sec?.model || 'Pixel 10'} ✔`
+            : `Status update skipped: ${data?.reason || 'Pixel 10 not connected'}`,
+      });
     } catch {
-      setFeedback('Failed to send status update to Pixel 10');
+      setFeedback({ kind: 'err', text: 'Failed to send status update to Pixel 10' });
     } finally {
       setBusyAction(null);
     }
@@ -211,26 +485,327 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
         body: JSON.stringify(flashRed !== undefined ? { flash_red: flashRed } : {}),
       });
       const data = await res.json().catch(() => ({}));
-      setFeedback(
-        data?.status === 'ok'
-          ? flashRed
-            ? 'Flashed red stall test on Pixel 8 phone overlay ✔'
-            : 'Synced Pixel 8 phone overlay ✔'
-          : `Overlay push skipped: ${data?.reason || 'Pixel 8 unavailable'}`
-      );
+      setFeedback({
+        kind: data?.status === 'ok' ? 'ok' : 'err',
+        text:
+          data?.status === 'ok'
+            ? flashRed
+              ? 'Flashed red stall test on Pixel 8 phone overlay ✔'
+              : 'Synced Pixel 8 phone overlay ✔'
+            : `Overlay push skipped: ${data?.reason || 'Pixel 8 unavailable'}`,
+      });
     } catch {
-      setFeedback('Failed to push overlay to Pixel 8');
+      setFeedback({ kind: 'err', text: 'Failed to push overlay to Pixel 8' });
     } finally {
       setBusyAction(null);
     }
   };
 
   const sec = snap?.secondary_device;
+  const pri = snap?.primary_device;
   const ev = snap?.evaluation;
   const cfg = snap?.config;
+  const availableDevices = snap?.available_devices || [];
   const isHalted = Boolean(ev?.pipeline_halted || ev?.is_halted || ev?.status === 'HALTED');
   const isStalled = Boolean(ev?.stall_detected || isHalted);
   const alertsArmed = Boolean(cfg?.secondary_alerts_enabled && sec?.connected);
+
+  const renderDeviceConnectionEditor = (role: DeviceRole) => {
+    const d = drafts[role];
+    const prefix = role === 'secondary' ? 'SECONDARY_DEVICE' : 'PRIMARY_DEVICE';
+    const isConnecting = busyAction === `${role}_connect`;
+    const isSaving = busyAction === `${role}_save`;
+
+    return (
+      <div
+        data-testid={`${role}-device-config-panel`}
+        style={{
+          padding: '8px',
+          borderRadius: '7px',
+          background: 'rgba(15, 23, 42, 0.88)',
+          border: '1px solid rgba(56, 189, 248, 0.3)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '6px',
+          marginTop: '2px',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+          <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#7dd3fc', letterSpacing: '0.2px' }}>
+            Designate {role === 'secondary' ? 'Secondary' : 'Primary'} Device (.env)
+          </span>
+          {availableDevices.length > 0 && (
+            <select
+              data-testid={`${role}-discovered-device-select`}
+              value=""
+              onChange={(e) => handlePickDiscoveredDevice(role, e.target.value)}
+              style={{
+                maxWidth: '150px',
+                background: '#090d16',
+                color: '#cbd5e1',
+                border: '1px solid #30363d',
+                borderRadius: '4px',
+                padding: '1px 4px',
+                fontSize: '9.5px',
+                fontFamily: 'var(--font-mono)',
+              }}
+              title="Auto-fill from discovered ADB devices"
+            >
+              <option value="">Pick ADB device...</option>
+              {availableDevices.map((dev) => (
+                <option key={dev.serial} value={dev.serial}>
+                  {dev.serial} ({dev.displayName})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {/* Row 1: Name + Model */}
+        <div style={{ display: 'flex', gap: '5px' }}>
+          <label style={{ flex: 1.35, display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '9px', color: '#94a3b8' }}>
+            <span>Device Name</span>
+            <input
+              type="text"
+              data-testid={`${role}-device-name-input`}
+              value={d.name}
+              onChange={(e) => patchDraft(role, { name: e.target.value })}
+              placeholder={role === 'secondary' ? 'Pixel 10 Pro XL' : 'Pixel 8 Pro'}
+              style={{
+                width: '100%',
+                background: '#060a12',
+                border: '1px solid #30363d',
+                borderRadius: '4px',
+                padding: '4px 6px',
+                color: '#f1f5f9',
+                fontSize: '10.5px',
+                fontFamily: 'var(--font-mono)',
+              }}
+            />
+          </label>
+          <label style={{ flex: 0.9, display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '9px', color: '#94a3b8' }}>
+            <span>Profile</span>
+            <select
+              data-testid={`${role}-device-model-select`}
+              value={d.model}
+              onChange={(e) => patchDraft(role, { model: e.target.value })}
+              style={{
+                width: '100%',
+                background: '#060a12',
+                border: '1px solid #30363d',
+                borderRadius: '4px',
+                padding: '4px 5px',
+                color: '#f1f5f9',
+                fontSize: '10.5px',
+                fontFamily: 'var(--font-mono)',
+              }}
+            >
+              <option value="pixel_10">pixel_10</option>
+              <option value="pixel_8">pixel_8</option>
+              <option value="custom">custom</option>
+            </select>
+          </label>
+        </div>
+
+        {/* Row 2: Host / IP + Port (auto-splits ip:port on paste!) */}
+        <div style={{ display: 'flex', gap: '5px' }}>
+          <label style={{ flex: 1.5, display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '9px', color: '#94a3b8' }}>
+            <span>IP / Host (or IP:Port)</span>
+            <input
+              type="text"
+              data-testid={`${role}-device-host-input`}
+              value={d.host}
+              onChange={(e) => handleHostChange(role, e.target.value)}
+              placeholder={role === 'secondary' ? '192.168.86.99' : '192.168.86.98'}
+              style={{
+                width: '100%',
+                background: '#060a12',
+                border: '1px solid rgba(56, 189, 248, 0.45)',
+                borderRadius: '4px',
+                padding: '4px 6px',
+                color: '#f8fafc',
+                fontSize: '10.5px',
+                fontFamily: 'var(--font-mono)',
+              }}
+            />
+          </label>
+          <label style={{ flex: 0.75, display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '9px', color: '#94a3b8' }}>
+            <span>Port</span>
+            <input
+              type="text"
+              data-testid={`${role}-device-port-input`}
+              value={d.port}
+              onChange={(e) => handlePortChange(role, e.target.value)}
+              placeholder={role === 'secondary' ? '41863' : '33037'}
+              style={{
+                width: '100%',
+                background: '#060a12',
+                border: '1px solid rgba(56, 189, 248, 0.45)',
+                borderRadius: '4px',
+                padding: '4px 6px',
+                color: '#f8fafc',
+                fontSize: '10.5px',
+                fontFamily: 'var(--font-mono)',
+              }}
+            />
+          </label>
+        </div>
+
+        {/* Row 3: Explicit Serial / ADB Target */}
+        <label style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '9px', color: '#94a3b8' }}>
+          <span>ADB Serial / Address (auto from host:port)</span>
+          <input
+            type="text"
+            data-testid={`${role}-device-serial-input`}
+            value={d.serial}
+            onChange={(e) => patchDraft(role, { serial: e.target.value })}
+            placeholder="192.168.86.99:41863"
+            style={{
+              width: '100%',
+              background: '#060a12',
+              border: '1px solid #30363d',
+              borderRadius: '4px',
+              padding: '4px 6px',
+              color: '#cbd5e1',
+              fontSize: '10px',
+              fontFamily: 'var(--font-mono)',
+            }}
+          />
+        </label>
+
+        {/* Optional Wireless ADB Pairing disclosure */}
+        <div>
+          <button
+            type="button"
+            onClick={() => patchDraft(role, { showPairing: !d.showPairing })}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#94a3b8',
+              fontSize: '9.5px',
+              fontFamily: 'var(--font-mono)',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '3px',
+              padding: 0,
+            }}
+          >
+            {d.showPairing ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+            <span>Wireless Pair Code (optional first-time pairing)</span>
+          </button>
+          {d.showPairing && (
+            <div style={{ display: 'flex', gap: '5px', marginTop: '4px' }}>
+              <input
+                type="text"
+                data-testid={`${role}-pair-port-input`}
+                value={d.pairingPort}
+                onChange={(e) => patchDraft(role, { pairingPort: e.target.value.replace(/[^\d]/g, '') })}
+                placeholder="Pair Port"
+                style={{
+                  flex: 1,
+                  background: '#060a12',
+                  border: '1px solid #30363d',
+                  borderRadius: '4px',
+                  padding: '3px 6px',
+                  color: '#f1f5f9',
+                  fontSize: '10px',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              />
+              <input
+                type="text"
+                data-testid={`${role}-pair-code-input`}
+                value={d.pairingCode}
+                onChange={(e) => patchDraft(role, { pairingCode: e.target.value.replace(/[^\d]/g, '') })}
+                placeholder="6-digit Code"
+                style={{
+                  flex: 1,
+                  background: '#060a12',
+                  border: '1px solid #30363d',
+                  borderRadius: '4px',
+                  padding: '3px 6px',
+                  color: '#f1f5f9',
+                  fontSize: '10px',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Store in .env checkbox + Actions */}
+        <label
+          style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '9.5px', color: '#cbd5e1' }}
+          title={`Persists ${prefix}_NAME, ${prefix}_MODEL, ${prefix}_HOST, ${prefix}_PORT, ${prefix}_SERIAL into root .env`}
+        >
+          <input
+            type="checkbox"
+            data-testid={`${role}-save-env-checkbox`}
+            checked={d.saveToEnv}
+            onChange={(e) => patchDraft(role, { saveToEnv: e.target.checked })}
+          />
+          <span>
+            Store in <code style={{ color: '#6ee7b7' }}>.env</code> ({prefix}_*)
+          </span>
+        </label>
+
+        <div style={{ display: 'flex', gap: '6px' }}>
+          <button
+            type="button"
+            data-testid={`${role}-connect-btn`}
+            disabled={busyAction !== null || (!d.host.trim() && !d.serial.trim())}
+            onClick={() => void handleSubmitDeviceConfig(role, true)}
+            style={{
+              flex: 1.4,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '4px',
+              padding: '5px 8px',
+              borderRadius: '5px',
+              border: '1px solid rgba(52, 211, 153, 0.55)',
+              background: 'rgba(16, 185, 129, 0.2)',
+              color: '#6ee7b7',
+              fontSize: '10px',
+              fontWeight: 700,
+              cursor: busyAction !== null ? 'wait' : 'pointer',
+            }}
+          >
+            <Plug size={10} />
+            <span>{isConnecting ? 'Connecting...' : d.saveToEnv ? 'Connect & Save .env' : 'Connect'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid={`${role}-save-env-btn`}
+            disabled={busyAction !== null}
+            onClick={() => void handleSubmitDeviceConfig(role, false)}
+            style={{
+              flex: 0.9,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '4px',
+              padding: '5px 7px',
+              borderRadius: '5px',
+              border: '1px solid rgba(56, 189, 248, 0.4)',
+              background: 'rgba(14, 165, 233, 0.14)',
+              color: '#7dd3fc',
+              fontSize: '10px',
+              fontWeight: 600,
+              cursor: busyAction !== null ? 'wait' : 'pointer',
+            }}
+          >
+            <Save size={10} />
+            <span>{isSaving ? 'Saving...' : 'Save .env'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const secondaryAddrText = sec?.serial || sec?.configured_address || snap?.env_devices?.secondary?.address || '';
+  const primaryAddrText = pri?.serial || pri?.configured_address || snap?.env_devices?.primary?.address || '';
 
   return (
     <div ref={containerRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
@@ -245,7 +820,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
         title={
           isStalled
             ? `Pipeline stalled: ${ev?.stall_reason}`
-            : `Pixel 10 Alert: ${alertsArmed ? 'Armed' : sec?.connected ? 'Muted' : 'Disconnected'} · Pixel 8 Phone HUD: ${cfg?.primary_overlay_enabled ? 'ON' : 'OFF'}`
+            : `Pixel 10 Alert: ${alertsArmed ? 'Armed' : sec?.connected ? 'Muted' : 'Disconnected'} (${secondaryAddrText || 'unset'}) · Pixel 8 Phone HUD: ${cfg?.primary_overlay_enabled ? 'ON' : 'OFF'}`
         }
         style={{
           display: 'inline-flex',
@@ -290,7 +865,9 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
             position: 'absolute',
             top: '34px',
             right: 0,
-            width: '340px',
+            width: '382px',
+            maxHeight: '82vh',
+            overflowY: 'auto',
             zIndex: 9999,
             background: '#0d1117',
             border: `1px solid ${isStalled ? 'rgba(248, 81, 73, 0.6)' : '#30363d'}`,
@@ -374,22 +951,78 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
             </div>
           )}
 
-          {/* Secondary Pixel 10 Alert & Resolution Controls */}
+          {/* Secondary Pixel 10 Alert & Connection Details */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', borderTop: '1px solid #21262d', paddingTop: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700 }}>
-                <Bell size={11} color={sec?.connected ? '#34d399' : '#f87171'} />
-                <span>Secondary Notifications (Pixel 10)</span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, minWidth: 0 }}>
+                <Bell size={11} color={sec?.connected ? '#34d399' : '#f87171'} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  Secondary ({sec?.name || 'Pixel 10'})
+                </span>
               </span>
-              <span style={{ fontSize: '9.5px', color: sec?.connected ? '#6ee7b7' : '#fca5a5' }}>
-                {sec?.connected ? 'Connected' : 'Offline'}
-              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                <span
+                  data-testid="secondary-connection-status"
+                  style={{ fontSize: '9.5px', fontWeight: 700, color: sec?.connected ? '#6ee7b7' : '#fca5a5' }}
+                >
+                  {sec?.connected ? 'Connected' : 'Offline'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="secondary-device-config-toggle"
+                  onClick={() => toggleRoleEditor('secondary')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    border: `1px solid ${editingRole === 'secondary' ? 'rgba(56, 189, 248, 0.7)' : '#30363d'}`,
+                    background: editingRole === 'secondary' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(30, 41, 59, 0.6)',
+                    color: editingRole === 'secondary' ? '#7dd3fc' : '#cbd5e1',
+                    fontSize: '9.5px',
+                    cursor: 'pointer',
+                  }}
+                  title="Designate secondary device IP, Port, Name & store in .env"
+                >
+                  <Settings2 size={10} />
+                  <span>{editingRole === 'secondary' ? 'Close' : 'Device'}</span>
+                </button>
+              </div>
             </div>
-            {sec?.serial && (
-              <div style={{ fontSize: '9.5px', color: '#8b949e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {sec.model || 'Pixel 10'} · {sec.serial}
+
+            {secondaryAddrText && (
+              <div
+                data-testid="secondary-device-address-summary"
+                style={{ fontSize: '9.5px', color: '#8b949e', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {sec?.model || 'pixel_10'} · <code style={{ color: '#7dd3fc' }}>{secondaryAddrText}</code>
+                </span>
+                {!sec?.connected && editingRole !== 'secondary' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSubmitDeviceConfig('secondary', true)}
+                    disabled={busyAction !== null}
+                    style={{
+                      background: 'rgba(16, 185, 129, 0.16)',
+                      border: '1px solid rgba(52, 211, 153, 0.45)',
+                      borderRadius: '4px',
+                      color: '#6ee7b7',
+                      fontSize: '9px',
+                      padding: '1px 5px',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    Reconnect
+                  </button>
+                )}
               </div>
             )}
+
+            {editingRole === 'secondary' && renderDeviceConnectionEditor('secondary')}
+
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '10.5px' }}>
               <input
                 type="checkbox"
@@ -506,17 +1139,78 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
             </div>
           )}
 
-          {/* Primary Pixel 8 Phone Overlay Controls */}
+          {/* Primary Pixel 8 Phone Overlay & Connection Details */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', borderTop: '1px solid #21262d', paddingTop: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700 }}>
-                <Smartphone size={11} color="#22d3ee" />
-                <span>Pixel 8 Phone Overlay</span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, minWidth: 0 }}>
+                <Smartphone size={11} color="#22d3ee" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  Primary HUD ({pri?.name || 'Pixel 8'})
+                </span>
               </span>
-              <span style={{ fontSize: '9.5px', color: snap?.primary_device?.serial ? '#6ee7b7' : '#94a3b8' }}>
-                {snap?.primary_device?.serial ? 'Ready' : 'No Device'}
-              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                <span
+                  data-testid="primary-connection-status"
+                  style={{ fontSize: '9.5px', fontWeight: 700, color: pri?.serial ? '#6ee7b7' : '#94a3b8' }}
+                >
+                  {pri?.serial ? 'Ready' : 'No Device'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="primary-device-config-toggle"
+                  onClick={() => toggleRoleEditor('primary')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    border: `1px solid ${editingRole === 'primary' ? 'rgba(56, 189, 248, 0.7)' : '#30363d'}`,
+                    background: editingRole === 'primary' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(30, 41, 59, 0.6)',
+                    color: editingRole === 'primary' ? '#7dd3fc' : '#cbd5e1',
+                    fontSize: '9.5px',
+                    cursor: 'pointer',
+                  }}
+                  title="Designate primary capture phone IP, Port, Name & store in .env"
+                >
+                  <Settings2 size={10} />
+                  <span>{editingRole === 'primary' ? 'Close' : 'Device'}</span>
+                </button>
+              </div>
             </div>
+
+            {primaryAddrText && (
+              <div
+                data-testid="primary-device-address-summary"
+                style={{ fontSize: '9.5px', color: '#8b949e', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {pri?.model || 'pixel_8'} · <code style={{ color: '#22d3ee' }}>{primaryAddrText}</code>
+                </span>
+                {!pri?.serial && editingRole !== 'primary' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSubmitDeviceConfig('primary', true)}
+                    disabled={busyAction !== null}
+                    style={{
+                      background: 'rgba(16, 185, 129, 0.16)',
+                      border: '1px solid rgba(52, 211, 153, 0.45)',
+                      borderRadius: '4px',
+                      color: '#6ee7b7',
+                      fontSize: '9px',
+                      padding: '1px 5px',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    Reconnect
+                  </button>
+                )}
+              </div>
+            )}
+
+            {editingRole === 'primary' && renderDeviceConnectionEditor('primary')}
+
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '10.5px' }}>
               <input
                 type="checkbox"
@@ -529,7 +1223,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
             <div style={{ display: 'flex', gap: '6px' }}>
               <button
                 type="button"
-                disabled={!snap?.primary_device?.serial || busyAction !== null}
+                disabled={!pri?.serial || busyAction !== null}
                 onClick={() => void handlePushPrimaryOverlay()}
                 style={{
                   flex: 1,
@@ -544,7 +1238,8 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
                   color: '#6ee7b7',
                   fontSize: '10px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: pri?.serial ? 'pointer' : 'not-allowed',
+                  opacity: pri?.serial ? 1 : 0.5,
                 }}
               >
                 <Zap size={10} />
@@ -552,7 +1247,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
               </button>
               <button
                 type="button"
-                disabled={!snap?.primary_device?.serial || busyAction !== null}
+                disabled={!pri?.serial || busyAction !== null}
                 onClick={() => void handlePushPrimaryOverlay(true)}
                 style={{
                   flex: 1,
@@ -567,7 +1262,8 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
                   color: '#fca5a5',
                   fontSize: '10px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: pri?.serial ? 'pointer' : 'not-allowed',
+                  opacity: pri?.serial ? 1 : 0.5,
                 }}
               >
                 <AlertTriangle size={10} />
@@ -577,8 +1273,19 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
           </div>
 
           {feedback && (
-            <div style={{ fontSize: '10px', color: '#93c5fd', borderTop: '1px solid #21262d', paddingTop: '6px' }}>
-              {feedback}
+            <div
+              data-testid="device-monitor-feedback"
+              style={{
+                fontSize: '10px',
+                lineHeight: 1.4,
+                whiteSpace: 'normal',
+                wordBreak: 'break-word',
+                color: feedback.kind === 'ok' ? '#6ee7b7' : feedback.kind === 'err' ? '#fca5a5' : '#93c5fd',
+                borderTop: '1px solid #21262d',
+                paddingTop: '6px',
+              }}
+            >
+              {feedback.text}
             </div>
           )}
         </div>

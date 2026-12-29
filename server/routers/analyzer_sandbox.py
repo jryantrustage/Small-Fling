@@ -155,6 +155,14 @@ def _format_workspace_response(project_id: str, ws: Dict[str, Any]) -> Dict[str,
     capped_syn = [_slim_diagnostic(d) for d in raw_syn[:MAX_HTTP_DIAGS]]
     capped_sem = [_slim_diagnostic(d) for d in raw_sem[:MAX_HTTP_DIAGS]]
 
+    # Exact per-file AST error counts across ALL diagnostics (never affected by MAX_HTTP_DIAGS cap)
+    file_diagnostics_counts: Dict[str, int] = {}
+    for d in raw_diags:
+        if isinstance(d, dict):
+            fp_k = _sanitize_rel_path(d.get("normalized_path") or d.get("file") or "")
+            if fp_k:
+                file_diagnostics_counts[fp_k] = file_diagnostics_counts.get(fp_k, 0) + 1
+
     # Build slim compilation_summary without duplicated 13K diagnostic lists or bloated file_statuses
     comp_summary = {
         k: v
@@ -246,6 +254,7 @@ def _format_workspace_response(project_id: str, ws: Dict[str, Any]) -> Dict[str,
         "compiler_diagnostics": capped_diags,
         "syntactic_diagnostics": capped_syn,
         "semantic_diagnostics": capped_sem,
+        "file_diagnostics_counts": file_diagnostics_counts,
         "compilation_summary": comp_summary,
         "hierarchical_line_map": compact_hier_map,
         "pre_compile_report": pre_compile_public,
@@ -971,4 +980,501 @@ async def get_frame_or_file_correlations_endpoint(
         "file_lines": file_lines,
         "ocr_and_correction_scores": slim_scores,
     }
+
+
+def _compute_file_accuracy_and_variance(
+    *,
+    expected_size: int,
+    actual_size: int,
+    expected_lines: int,
+    actual_lines: int,
+    expected_chars: int,
+    actual_chars: int,
+    markers_paired: bool,
+    size_matches: bool,
+    lines_matches: bool,
+    chars_matches: bool,
+    ast_error_count: int,
+    has_images: bool,
+    ocr_parsed: bool,
+) -> Dict[str, Any]:
+    """Computes deterministic reproduction accuracy %, variance %, variance tags, 100%-parsed flag, and canonical status."""
+    variance_kinds: List[str] = []
+    if ocr_parsed:
+        if not markers_paired:
+            variance_kinds.append("markers")
+        if expected_lines > 0 and not lines_matches:
+            variance_kinds.append("lines")
+        if expected_size > 0 and not size_matches:
+            variance_kinds.append("size")
+        if expected_chars > 0 and not chars_matches:
+            variance_kinds.append("chars")
+    if ast_error_count > 0:
+        variance_kinds.append("ast")
+
+    parsed_100pct = bool(
+        ocr_parsed
+        and markers_paired
+        and (expected_lines <= 0 or lines_matches)
+        and (expected_size <= 0 or size_matches)
+        and (expected_chars <= 0 or chars_matches)
+    )
+
+    if not ocr_parsed:
+        accuracy_pct = 0.0
+    else:
+        ratios: List[float] = []
+        if expected_lines > 0:
+            ratios.append(max(0.0, 1.0 - abs(actual_lines - expected_lines) / float(expected_lines)))
+        if expected_size > 0:
+            ratios.append(max(0.0, 1.0 - abs(actual_size - expected_size) / float(expected_size)))
+        if expected_chars > 0:
+            ratios.append(max(0.0, 1.0 - abs(actual_chars - expected_chars) / float(expected_chars)))
+        if not ratios:
+            accuracy_pct = 100.0 if markers_paired else 50.0
+        else:
+            raw_acc = (sum(ratios) / len(ratios)) * 100.0
+            if not markers_paired:
+                raw_acc *= 0.85
+            accuracy_pct = round(max(0.0, min(100.0, raw_acc)), 2)
+
+    variance_pct = round(max(0.0, 100.0 - accuracy_pct), 2)
+
+    if parsed_100pct and ast_error_count == 0:
+        status = "success"
+    elif ocr_parsed and (variance_kinds or not parsed_100pct):
+        status = "failure"
+    elif ocr_parsed:
+        status = "ocr_parsed"
+    elif has_images:
+        status = "images"
+    else:
+        status = "pending"
+
+    return {
+        "parsed_100pct": parsed_100pct,
+        "accuracy_pct": accuracy_pct,
+        "variance_pct": variance_pct,
+        "variance_kinds": variance_kinds,
+        "status": status,
+    }
+
+
+@router.get("/api/analyzer/workspace/{project_id}/file-ast")
+async def get_selected_file_ast_endpoint(
+    project_id: str,
+    file_path: str = Query(..., description="Normalized relative VFS path"),
+):
+    """
+    Returns isolated AST parsing diagnostics, raw OCR pre-fix text (for Monaco DiffView),
+    and 100%-parsed verification attributes strictly scoped to the selected `file_path`.
+    """
+    pid = resolve_project_id(project_id)
+    workspaces = getattr(state, "analyzer_workspaces", {}) or {}
+    ws = workspaces.get(pid) or workspaces.get(project_id) or workspaces.get("default") or {}
+    if not ws.get("vfs_files"):
+        await execute_dag_group_post_capture_analyzer(project_id=pid)
+        ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or workspaces.get("default") or {}
+
+    norm_target = _sanitize_rel_path(file_path)
+    vfs_entry = next(
+        (
+            f
+            for f in (ws.get("vfs_files") or [])
+            if _sanitize_rel_path(f.get("normalized_path") or f.get("path") or "") == norm_target
+        ),
+        None,
+    )
+    if not vfs_entry:
+        raise HTTPException(status_code=404, detail=f"VFS file '{file_path}' not found in workspace.")
+
+    comp_raw = ws.get("compilation_summary") or {}
+    all_diags = comp_raw.get("diagnostics") or []
+    all_syn = comp_raw.get("syntactic_diagnostics") or all_diags
+    all_sem = comp_raw.get("semantic_diagnostics") or []
+
+    file_diags = [
+        _slim_diagnostic(d)
+        for d in all_diags
+        if isinstance(d, dict) and _sanitize_rel_path(d.get("normalized_path") or d.get("file") or "") == norm_target
+    ]
+    file_syn = [
+        _slim_diagnostic(d)
+        for d in all_syn
+        if isinstance(d, dict) and _sanitize_rel_path(d.get("normalized_path") or d.get("file") or "") == norm_target
+    ]
+    file_sem = [
+        _slim_diagnostic(d)
+        for d in all_sem
+        if isinstance(d, dict) and _sanitize_rel_path(d.get("normalized_path") or d.get("file") or "") == norm_target
+    ]
+
+    content = str(vfs_entry.get("content") or "")
+    raw_content = str(vfs_entry.get("raw_content") if vfs_entry.get("raw_content") is not None else content)
+    exp_size = int(vfs_entry.get("expected_size") or vfs_entry.get("size") or 0)
+    act_size = int(vfs_entry.get("actual_size") or len(content.encode("utf-8")))
+    exp_lines = int(vfs_entry.get("expected_lines") or 0)
+    act_lines = int(vfs_entry.get("actual_lines") or (len(content.split("\n")) if content else 0))
+    exp_chars = int(vfs_entry.get("expected_chars") or 0)
+    act_chars = int(vfs_entry.get("actual_chars") or len(content))
+    markers_paired = bool(vfs_entry.get("markers_paired", True))
+    size_matches = bool(vfs_entry.get("size_matches", exp_size <= 0 or act_size == exp_size))
+    lines_matches = bool(vfs_entry.get("lines_matches", exp_lines <= 0 or act_lines == exp_lines))
+    chars_matches = bool(vfs_entry.get("chars_matches", exp_chars <= 0 or act_chars == exp_chars))
+
+    metrics = _compute_file_accuracy_and_variance(
+        expected_size=exp_size,
+        actual_size=act_size,
+        expected_lines=exp_lines,
+        actual_lines=act_lines,
+        expected_chars=exp_chars,
+        actual_chars=act_chars,
+        markers_paired=markers_paired,
+        size_matches=size_matches,
+        lines_matches=lines_matches,
+        chars_matches=chars_matches,
+        ast_error_count=len(file_diags),
+        has_images=bool(vfs_entry.get("source_frame_ids")),
+        ocr_parsed=True,
+    )
+
+    return {
+        "status": "ok",
+        "project_id": pid,
+        "file_path": norm_target,
+        "content": content,
+        "raw_content": raw_content,
+        "has_diff": raw_content != content,
+        "diagnostics": file_diags,
+        "syntactic_diagnostics": file_syn,
+        "semantic_diagnostics": file_sem,
+        "ast_error_count": len(file_diags),
+        **metrics,
+    }
+
+
+def _build_bundle_markdown_dataset_sync(pid: str, ws: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Constructs a unified Bundle Markdown dataset merging:
+      - Active project + all sibling bundle parts (from SQLite `db.get_projects()`)
+      - Authoritative `_map.md` metadata & parts index (`bundle_map_parser`)
+      - Hydrated VFS files & per-file AST diagnostics (`ws["vfs_files"]`, `ws["compilation_summary"]`)
+    Powers VFS Tree, Monaco Editor, and Bundle Table View with exact Project -> Part -> File rollups.
+    """
+    all_projects = db.get_projects() or []
+    cur_proj = next((p for p in all_projects if p.get("id") == pid), None) or (all_projects[0] if all_projects else None)
+    bundle_id = str((cur_proj or {}).get("bundle_id") or "").strip()
+    bundle_name = str((cur_proj or {}).get("bundle_name") or (cur_proj or {}).get("name") or pid).strip()
+
+    if bundle_id:
+        bundle_parts_projs = [p for p in all_projects if str(p.get("bundle_id") or "").strip() == bundle_id]
+    elif cur_proj:
+        bundle_parts_projs = [cur_proj]
+    else:
+        bundle_parts_projs = []
+    bundle_parts_projs.sort(key=lambda p: (int(p.get("part_number") or 1), str(p.get("id") or "")))
+
+    # Build lookup of hydrated VFS files & exact AST diagnostics by normalized path
+    vfs_files = [f for f in (ws.get("vfs_files") or []) if isinstance(f, dict) and f.get("tag_status") != "generated"]
+    vfs_by_path: Dict[str, Dict[str, Any]] = {}
+    for vf in vfs_files:
+        np = _sanitize_rel_path(vf.get("normalized_path") or vf.get("path") or "")
+        if np:
+            vfs_by_path[np.lower()] = vf
+
+    comp_raw = ws.get("compilation_summary") or {}
+    all_diags = comp_raw.get("diagnostics") or []
+    diag_count_by_path: Dict[str, int] = {}
+    for d in all_diags:
+        if isinstance(d, dict):
+            dp = _sanitize_rel_path(d.get("normalized_path") or d.get("file") or "").lower()
+            if dp:
+                diag_count_by_path[dp] = diag_count_by_path.get(dp, 0) + 1
+
+    # Optionally hydrate queued/unscanned parts from `_map.md` artifact if available
+    map_parts_by_num: Dict[int, Dict[str, Any]] = {}
+    if bundle_id:
+        try:
+            from services.bundle_map_parser import resolve_bundle_map_artifact
+            art = resolve_bundle_map_artifact(bundle_id, bundle_name, "")
+            for mp in (art.get("parts") or []):
+                pno = int(mp.get("part_number") or mp.get("partIndex") or 0)
+                if pno > 0:
+                    map_parts_by_num[pno] = mp
+        except Exception:
+            pass
+
+    rows: List[Dict[str, Any]] = []
+    seen_row_keys: set[str] = set()
+    parts_meta: Dict[int, Dict[str, Any]] = {}
+
+    # 1. Hydrate from every bundle part's codescan_index merged with VFS & AST diagnostics
+    total_parts_hint = max(
+        len(bundle_parts_projs),
+        max(map_parts_by_num.keys(), default=0),
+        max((int(p.get("total_parts") or 1) for p in bundle_parts_projs), default=1),
+    )
+
+    part_proj_by_num: Dict[int, Dict[str, Any]] = {}
+    for bp in bundle_parts_projs:
+        pno = int(bp.get("part_number") or 1)
+        part_proj_by_num[pno] = bp
+
+    all_part_nums = sorted(set(part_proj_by_num.keys()) | set(map_parts_by_num.keys()) | {1})
+    for pno in all_part_nums:
+        bp = part_proj_by_num.get(pno)
+        mp = map_parts_by_num.get(pno)
+        part_pid = str((bp or {}).get("id") or "")
+        part_file_name = str(
+            (bp or {}).get("part_file_name")
+            or (mp or {}).get("file_name")
+            or (mp or {}).get("fileName")
+            or (bp or {}).get("name")
+            or f"{bundle_name}_part{pno}.md"
+        )
+        part_frames_count = int((bp or {}).get("frame_count") or 0)
+        parts_meta[pno] = {
+            "part_number": pno,
+            "total_parts": total_parts_hint,
+            "part_project_id": part_pid,
+            "part_file_name": part_file_name,
+            "part_frames_count": part_frames_count,
+        }
+
+        cs_entries: List[Dict[str, Any]] = []
+        if bp and isinstance(bp.get("codescan_index"), list) and bp["codescan_index"]:
+            cs_entries = bp["codescan_index"]
+        elif mp and isinstance(mp.get("codescan_index"), list) and mp["codescan_index"]:
+            cs_entries = mp["codescan_index"]
+
+        for idx_e, entry in enumerate(cs_entries):
+            if not isinstance(entry, dict):
+                continue
+            raw_p = str(entry.get("normalized_path") or entry.get("path") or entry.get("short_name") or "").strip()
+            norm_p = _sanitize_rel_path(raw_p)
+            if not norm_p:
+                continue
+            low_p = norm_p.lower()
+            seen_row_keys.add(low_p)
+
+            vf = vfs_by_path.get(low_p)
+            short_name = str(entry.get("short_name") or norm_p.split("/")[-1] or norm_p)
+            dir_path = "/".join(norm_p.split("/")[:-1]) if "/" in norm_p else "(root)"
+            ext = str(entry.get("type") or (vf.get("ext") if vf else "") or Path(short_name).suffix or "(none)").lower()
+            if ext and not ext.startswith(".") and ext != "(none)":
+                ext = f".{ext}"
+
+            exp_lines = int(entry.get("lines") or (vf.get("expected_lines") if vf else 0) or 0)
+            exp_size = int(entry.get("size") or (vf.get("expected_size") if vf else 0) or 0)
+            exp_chars = int(entry.get("chars") or (vf.get("expected_chars") if vf else 0) or exp_size)
+
+            src_frames = list(
+                (vf.get("source_frame_ids") if vf and vf.get("source_frame_ids") else None)
+                or entry.get("source_frame_ids")
+                or []
+            )
+            has_images = len(src_frames) > 0
+            ocr_parsed = bool(
+                vf is not None
+                or entry.get("scanned")
+                or str(entry.get("verification_status") or "").lower() in ("matched", "partial", "mismatch", "error")
+            )
+
+            if vf is not None:
+                act_lines = int(vf.get("actual_lines") or 0)
+                act_size = int(vf.get("actual_size") or len(str(vf.get("content") or "").encode("utf-8")))
+                act_chars = int(vf.get("actual_chars") or len(str(vf.get("content") or "")))
+                markers_paired = bool(vf.get("markers_paired", True))
+                size_matches = bool(vf.get("size_matches", exp_size <= 0 or act_size == exp_size))
+                lines_matches = bool(vf.get("lines_matches", exp_lines <= 0 or act_lines == exp_lines))
+                chars_matches = bool(vf.get("chars_matches", exp_chars <= 0 or act_chars == exp_chars))
+                pre_fixes = int(vf.get("pre_compile_fixes_count") or 0)
+                mismatch_reasons = list(vf.get("mismatch_reasons") or entry.get("mismatch_reasons") or [])
+                start_md_line = int(vf.get("tag_start_md_line") or vf.get("start_md_line") or entry.get("start_line") or 0)
+                end_md_line = int(vf.get("end_md_line") or entry.get("end_line") or 0)
+            else:
+                act_lines = int(entry.get("actual_lines") or 0)
+                act_size = int(entry.get("actual_size") or 0)
+                act_chars = int(entry.get("actual_chars") or 0)
+                markers_paired = bool(entry.get("markers_paired", False))
+                vs_low = str(entry.get("verification_status") or "").lower()
+                size_matches = bool(vs_low == "matched" or (ocr_parsed and exp_size > 0 and act_size == exp_size))
+                lines_matches = bool(vs_low == "matched" or (ocr_parsed and exp_lines > 0 and act_lines == exp_lines))
+                chars_matches = bool(vs_low == "matched" or (ocr_parsed and (exp_chars <= 0 or act_chars == exp_chars)))
+                pre_fixes = 0
+                mismatch_reasons = list(entry.get("mismatch_reasons") or [])
+                start_md_line = int(entry.get("start_line") or 0)
+                end_md_line = int(entry.get("end_line") or 0)
+
+            ast_errs = int(diag_count_by_path.get(low_p, 0))
+            computed = _compute_file_accuracy_and_variance(
+                expected_size=exp_size,
+                actual_size=act_size,
+                expected_lines=exp_lines,
+                actual_lines=act_lines,
+                expected_chars=exp_chars,
+                actual_chars=act_chars,
+                markers_paired=markers_paired,
+                size_matches=size_matches,
+                lines_matches=lines_matches,
+                chars_matches=chars_matches,
+                ast_error_count=ast_errs,
+                has_images=has_images,
+                ocr_parsed=ocr_parsed,
+            )
+
+            rows.append({
+                "id": f"p{pno}:{norm_p}",
+                "file_number": int(entry.get("file_number") or (idx_e + 1)),
+                "bundle_id": bundle_id or pid,
+                "bundle_name": bundle_name,
+                "part_number": pno,
+                "total_parts": total_parts_hint,
+                "part_project_id": part_pid,
+                "part_file_name": part_file_name,
+                "path": norm_p,
+                "normalized_path": norm_p,
+                "short_name": short_name,
+                "dir_path": dir_path,
+                "ext": ext,
+                "expected_lines": exp_lines,
+                "actual_lines": act_lines,
+                "lines_delta": (act_lines - exp_lines) if ocr_parsed else 0,
+                "lines_matches": lines_matches,
+                "expected_size": exp_size,
+                "actual_size": act_size,
+                "size_delta": (act_size - exp_size) if ocr_parsed else 0,
+                "size_matches": size_matches,
+                "expected_chars": exp_chars,
+                "actual_chars": act_chars,
+                "chars_delta": (act_chars - exp_chars) if ocr_parsed else 0,
+                "chars_matches": chars_matches,
+                "markers_paired": markers_paired,
+                "images_count": len(src_frames),
+                "has_images": has_images,
+                "ocr_parsed": ocr_parsed,
+                "has_vfs_content": vf is not None,
+                "ast_error_count": ast_errs,
+                "pre_compile_fixes_count": pre_fixes,
+                "start_md_line": start_md_line,
+                "end_md_line": end_md_line,
+                "source_frame_ids": src_frames[:8],
+                "mismatch_reasons": mismatch_reasons[:4],
+                **computed,
+            })
+
+    # 2. Include any hydrated VFS files not listed in codescan_index (e.g. single-file markdown or ad-hoc VFS)
+    for idx_v, vf in enumerate(vfs_files):
+        norm_p = _sanitize_rel_path(vf.get("normalized_path") or vf.get("path") or "")
+        if not norm_p or norm_p.lower() in seen_row_keys:
+            continue
+        low_p = norm_p.lower()
+        seen_row_keys.add(low_p)
+        pno = int(vf.get("part_number") or 1)
+        short_name = norm_p.split("/")[-1] or norm_p
+        dir_path = "/".join(norm_p.split("/")[:-1]) if "/" in norm_p else "(root)"
+        ext = str(vf.get("ext") or Path(short_name).suffix or "(none)").lower()
+        if ext and not ext.startswith(".") and ext != "(none)":
+            ext = f".{ext}"
+
+        content = str(vf.get("content") or "")
+        exp_lines = int(vf.get("expected_lines") or 0)
+        act_lines = int(vf.get("actual_lines") or (len(content.split("\n")) if content else 0))
+        exp_size = int(vf.get("expected_size") or vf.get("size") or 0)
+        act_size = int(vf.get("actual_size") or len(content.encode("utf-8")))
+        exp_chars = int(vf.get("expected_chars") or 0)
+        act_chars = int(vf.get("actual_chars") or len(content))
+        markers_paired = bool(vf.get("markers_paired", True))
+        size_matches = bool(vf.get("size_matches", exp_size <= 0 or act_size == exp_size))
+        lines_matches = bool(vf.get("lines_matches", exp_lines <= 0 or act_lines == exp_lines))
+        chars_matches = bool(vf.get("chars_matches", exp_chars <= 0 or act_chars == exp_chars))
+        src_frames = list(vf.get("source_frame_ids") or [])
+        ast_errs = int(diag_count_by_path.get(low_p, 0))
+        computed = _compute_file_accuracy_and_variance(
+            expected_size=exp_size,
+            actual_size=act_size,
+            expected_lines=exp_lines,
+            actual_lines=act_lines,
+            expected_chars=exp_chars,
+            actual_chars=act_chars,
+            markers_paired=markers_paired,
+            size_matches=size_matches,
+            lines_matches=lines_matches,
+            chars_matches=chars_matches,
+            ast_error_count=ast_errs,
+            has_images=len(src_frames) > 0,
+            ocr_parsed=True,
+        )
+        pm = parts_meta.get(pno) or {
+            "part_number": pno,
+            "total_parts": total_parts_hint,
+            "part_project_id": pid,
+            "part_file_name": f"{bundle_name}_part{pno}.md",
+        }
+        rows.append({
+            "id": f"p{pno}:{norm_p}",
+            "file_number": int(vf.get("index") or (idx_v + 1)),
+            "bundle_id": bundle_id or pid,
+            "bundle_name": bundle_name,
+            "part_number": pno,
+            "total_parts": total_parts_hint,
+            "part_project_id": pm.get("part_project_id") or pid,
+            "part_file_name": pm.get("part_file_name") or f"{bundle_name}_part{pno}.md",
+            "path": norm_p,
+            "normalized_path": norm_p,
+            "short_name": short_name,
+            "dir_path": dir_path,
+            "ext": ext,
+            "expected_lines": exp_lines,
+            "actual_lines": act_lines,
+            "lines_delta": act_lines - exp_lines if exp_lines > 0 else 0,
+            "lines_matches": lines_matches,
+            "expected_size": exp_size,
+            "actual_size": act_size,
+            "size_delta": act_size - exp_size if exp_size > 0 else 0,
+            "size_matches": size_matches,
+            "expected_chars": exp_chars,
+            "actual_chars": act_chars,
+            "chars_delta": act_chars - exp_chars if exp_chars > 0 else 0,
+            "chars_matches": chars_matches,
+            "markers_paired": markers_paired,
+            "images_count": len(src_frames),
+            "has_images": len(src_frames) > 0,
+            "ocr_parsed": True,
+            "has_vfs_content": True,
+            "ast_error_count": ast_errs,
+            "pre_compile_fixes_count": int(vf.get("pre_compile_fixes_count") or 0),
+            "start_md_line": int(vf.get("tag_start_md_line") or vf.get("start_md_line") or 0),
+            "end_md_line": int(vf.get("end_md_line") or 0),
+            "source_frame_ids": src_frames[:8],
+            "mismatch_reasons": list(vf.get("mismatch_reasons") or [])[:4],
+            **computed,
+        })
+
+    return {
+        "status": "ok",
+        "project_id": pid,
+        "bundle_id": bundle_id or pid,
+        "bundle_name": bundle_name,
+        "total_parts": total_parts_hint,
+        "parts": [parts_meta[k] for k in sorted(parts_meta.keys())],
+        "rows": rows,
+        "total_rows": len(rows),
+    }
+
+
+@router.get("/api/analyzer/workspace/{project_id}/bundle-dataset")
+async def get_analyzer_bundle_dataset_endpoint(project_id: str):
+    """
+    Unified Bundle Markdown dataset (Project -> Parts -> Files) with hydration attributes,
+    accuracy variances, rollups, and per-file AST error counts powering VFS, Monaco & Table View.
+    """
+    pid = resolve_project_id(project_id)
+    workspaces = getattr(state, "analyzer_workspaces", {}) or {}
+    ws = workspaces.get(pid) or workspaces.get(project_id) or workspaces.get("default") or {}
+    if not ws.get("vfs_files"):
+        await execute_dag_group_post_capture_analyzer(project_id=pid)
+        ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or workspaces.get("default") or {}
+    data = await asyncio.to_thread(_build_bundle_markdown_dataset_sync, pid, ws)
+    return data
 

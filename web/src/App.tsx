@@ -427,6 +427,10 @@ function AppContent() {
     fetchData: polling.fetchData, fetchLazyLines: frameActions.fetchLazyLines,
     fetchBundleMapSummaries: lifecycle.fetchBundleMapSummaries,
     syncAutoExpandFromDag: lifecycle.syncAutoExpandFromDag,
+    handleDagStatusChange: (st: DagStatusData) => {
+      setLatestDagStatus(st);
+      lifecycle.handleDagStatusChange(st);
+    },
     autoExpandPartChevrons: lifecycle.autoExpandPartChevrons,
     resetTransientPipelineUiState: lifecycle.resetTransientPipelineUiState,
     clearActiveWorkspaceState: lifecycle.clearActiveWorkspaceState,
@@ -655,6 +659,40 @@ function AppContent() {
       }
     });
   }, [handleDagStatusChangeWithSnapshot]);
+
+  // Safety reconciliation: whenever any pipeline/P0 running flag is active in React state,
+  // periodically reconcile with GET /api/dag/status even if the DAG Flow pane is closed so
+  // completed scans can never leave "+ New" or "Map" stuck disabled.
+  const shouldReconcileDagStatus = Boolean(
+    isCaptureLoopRunning ||
+      lifecycle.isAnyDagRunning ||
+      lifecycle.isDagP0Active ||
+      lifecycle.isScanningFolderBundle ||
+      lifecycle.isAutoCreatingProject
+  );
+  useEffect(() => {
+    if (!shouldReconcileDagStatus) return;
+    let cancelled = false;
+    let inFlight = false;
+    const poll = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const d = await apiJson<any>('/api/dag/status');
+        if (!cancelled && d) {
+          if (typeof d.capture_loop_running === 'boolean') setIsCaptureLoopRunning(d.capture_loop_running);
+          handleDagStatusChangeWithSnapshot(d);
+        }
+      } catch {} finally {
+        inFlight = false;
+      }
+    };
+    const id = window.setInterval(() => { void poll(); }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [shouldReconcileDagStatus, handleDagStatusChangeWithSnapshot]);
 
   useEffect(() => {
     if (Array.isArray(multipartState.predetermined_parts) && multipartState.predetermined_parts.length > 0) {

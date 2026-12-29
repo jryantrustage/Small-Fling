@@ -47,6 +47,7 @@ export interface UseStudioWebSocketParams {
   fetchLazyLines: (from?: number, to?: number, follow?: boolean) => Promise<void>;
   fetchBundleMapSummaries: () => Promise<void>;
   syncAutoExpandFromDag: (dagObj: any) => void;
+  handleDagStatusChange?: (status: any) => void;
   autoExpandPartChevrons: (target: { bundleId?: string | null; partNumber?: number | null; projectId?: string | null }) => void;
   resetTransientPipelineUiState: (dagSnapshot?: any) => void;
   clearActiveWorkspaceState: (opts?: ClearActiveWorkspaceOptions) => void;
@@ -479,7 +480,19 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               },
             ]);
           } else if (msg.type === 'dag_updated') {
-            if (msg.dag) p.syncAutoExpandFromDag(msg.dag);
+            if (msg.dag) {
+              p.syncAutoExpandFromDag(msg.dag);
+              p.handleDagStatusChange?.({
+                dag: msg.dag,
+                capture_loop_running: typeof msg.capture_loop_running === 'boolean' ? msg.capture_loop_running : undefined,
+                p0_running: typeof msg.p0_running === 'boolean' ? msg.p0_running : undefined,
+                auto_pipeline_running: typeof msg.auto_pipeline_running === 'boolean' ? msg.auto_pipeline_running : undefined,
+                is_any_dag_running: typeof msg.is_any_dag_running === 'boolean' ? msg.is_any_dag_running : undefined,
+                running_groups: Array.isArray(msg.running_groups) ? msg.running_groups : undefined,
+                running_group_codes: Array.isArray(msg.running_group_codes) ? msg.running_group_codes : undefined,
+                loop_diagnosis: msg.loop_diagnosis,
+              });
+            }
             if (msg.dag && typeof msg.dag.headless_mode === 'boolean') p.setHeadlessMode(msg.dag.headless_mode);
             if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
             if (msg.alignment) p.setAlignmentData(msg.alignment);
@@ -567,8 +580,10 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
                 projectName: msg.bundle_name || msg.project?.bundle_name || msg.project?.name,
               });
             } else if (msg.status === 'completed') {
+              p.isCreatingProjectRef.current = false;
               p.setIsAutoCreatingProject(false);
               p.setProjectInitProgress(null);
+              if (msg.dag) p.handleDagStatusChange?.({ dag: msg.dag, p0_running: false, auto_pipeline_running: false });
               p.fetchData();
             } else if (msg.status === 'error' || msg.status === 'cancelled') {
               p.isCreatingProjectRef.current = false;
@@ -609,6 +624,9 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               p.autoExpandBundleOnce(msg.multipart_state.bundle_id);
             }
             if (msg.type === 'multipart_transition_completed' || msg.type === 'multipart_bundle_completed') {
+              if (msg.type === 'multipart_bundle_completed') {
+                p.resetTransientPipelineUiState(msg.dag);
+              }
               p.setStreamKey(Date.now());
               p.fetchData();
             }

@@ -1,21 +1,35 @@
 # Logs
 logs
 *.log
+*.log.*
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
 *.local
+
+# Playwright E2E Generated Reports, Videos & Traces
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Runtime Captures & Media (keep static web/public assets)
 *.png
 *.jpg
 *.jpeg
 *.webp
-
+*.webm
+*.mp4
+!public/**
 
 # Editor directories and files
 .vscode/*

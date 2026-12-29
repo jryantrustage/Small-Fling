@@ -1390,6 +1390,72 @@ async def update_pipeline_monitor_config(req: Request):
     return snap
 
 
+@router.post("/api/monitor/device/connect")
+async def connect_pipeline_monitor_device(req: Request):
+    """
+    Designate primary or secondary device details (name, model, host, port, serial),
+    optionally persist them to root `.env`, pair if pairing_port/code supplied, and
+    execute `adb connect <host>:<port>`.
+    """
+    from services import device_monitor_service as dms
+    data: Dict[str, Any] = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    res = await dms.connect_monitor_device(
+        role=str(data.get("role") or "secondary"),
+        name=data.get("name"),
+        model=data.get("model"),
+        host=data.get("host") if data.get("host") is not None else data.get("address"),
+        port=data.get("port"),
+        serial=data.get("serial"),
+        pairing_port=data.get("pairing_port"),
+        pairing_code=data.get("pairing_code"),
+        save_to_env=bool(data.get("save_to_env", True)),
+        connect_now=bool(data.get("connect_now", True)),
+    )
+    snap = res.get("monitor") or dms.get_monitor_status_snapshot()
+    await ws_manager.broadcast(
+        {
+            "type": "monitor_config_updated",
+            "config": snap.get("config"),
+            "monitor": snap,
+            "device_connect": {
+                "role": res.get("role"),
+                "connected": res.get("connected"),
+                "address": res.get("address"),
+                "saved_to_env": res.get("saved_to_env"),
+            },
+        }
+    )
+    return res
+
+
+@router.post("/api/monitor/device/config")
+async def save_pipeline_monitor_device_config(req: Request):
+    """Saves designated device details (name, model, host, port, serial) to root `.env` without forcing reconnect."""
+    from services import device_monitor_service as dms
+    data: Dict[str, Any] = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    res = await dms.connect_monitor_device(
+        role=str(data.get("role") or "secondary"),
+        name=data.get("name"),
+        model=data.get("model"),
+        host=data.get("host") if data.get("host") is not None else data.get("address"),
+        port=data.get("port"),
+        serial=data.get("serial"),
+        save_to_env=bool(data.get("save_to_env", True)),
+        connect_now=False,
+    )
+    snap = res.get("monitor") or dms.get_monitor_status_snapshot()
+    await ws_manager.broadcast({"type": "monitor_config_updated", "config": snap.get("config"), "monitor": snap})
+    return res
+
+
 @router.post("/api/monitor/test-alert")
 async def trigger_secondary_test_alert(req: Request):
     from services import device_monitor_service as dms

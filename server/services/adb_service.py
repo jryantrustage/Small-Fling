@@ -221,8 +221,9 @@ async def list_adb_devices() -> Dict[str, Any]:
         if cf.exists():
             try: cdata = json.loads(cf.read_text())
             except Exception: pass
-        p8_addr = cdata.get("pixel_8_address", "")
-        p10_addr = cdata.get("pixel_10_address", "")
+        env_devs = config.get_device_env_config()
+        p8_addr = env_devs["primary"]["address"] or cdata.get("pixel_8_address", "")
+        p10_addr = env_devs["secondary"]["address"] or cdata.get("pixel_10_address", "")
         p8_ip = p8_addr.split(":")[0] if ":" in p8_addr else p8_addr
         p10_ip = p10_addr.split(":")[0] if ":" in p10_addr else p10_addr
 
@@ -346,8 +347,13 @@ async def get_active_adb_serial(requested_serial: Optional[str] = None, force_re
             return None
 
         pref = "pixel_8" if "8" in current_device_model.lower() else "pixel_10"
-        p8_keys = ["pixel_8", "husky", "shiba", "39101", "192.168.86.85"]
-        p10_keys = ["pixel_10", "mustang", "frankel", "63100", "192.168.86.81"]
+        env_devs = config.get_device_env_config()
+        p8_keys = ["pixel_8", "husky", "shiba", "39101", "192.168.86.85", "192.168.86.98"]
+        p10_keys = ["pixel_10", "mustang", "frankel", "63100", "192.168.86.81", "192.168.86.99"]
+        if env_devs["primary"]["host"] and env_devs["primary"]["host"].lower() not in p8_keys:
+            p8_keys.append(env_devs["primary"]["host"].lower())
+        if env_devs["secondary"]["host"] and env_devs["secondary"]["host"].lower() not in p10_keys:
+            p10_keys.append(env_devs["secondary"]["host"].lower())
         keys = p8_keys if pref == "pixel_8" else p10_keys
         other_keys = p10_keys if pref == "pixel_8" else p8_keys
 

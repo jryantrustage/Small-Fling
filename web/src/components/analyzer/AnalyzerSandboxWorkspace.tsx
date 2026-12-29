@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  FolderTree, FileCode, Search, CheckCircle2, AlertTriangle, XCircle,
-  Save, RotateCw, Eye, Play, Sparkles, Terminal, Layers,
-  GitCompare, Network, Code2, Link2, ScanLine
+  FolderTree, CheckCircle2, Save, RotateCw, Eye, Sparkles, Terminal, Layers,
+  GitCompare, Network, Code2, Link2, ScanLine, Table2,
 } from 'lucide-react';
 import type {
   BundleAttributeAudit,
@@ -21,6 +20,17 @@ import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
 import { DualScoreDashboardBar, OcrDiffViewPanel, HierarchicalLineageMapPanel } from './OcrDiffAndLineagePanels';
 import { ReproducedMdVfsBridgePanel } from './ReproducedMdVfsBridgePanel';
 import { InlineMdAndScanSplitPanel } from '../common/InlineMdAndScanSplitPanel';
+import { VfsBranchHierarchyTree, type VfsScopeFilter } from './VfsBranchHierarchyTree';
+import { MonacoSandboxEditor, type SelectedFileAstPayload } from './MonacoSandboxEditor';
+import { AnalyzerBundleTableView } from './AnalyzerBundleTableView';
+import {
+  computeVfsFileMetrics,
+  isVfsFileParsed100Pct,
+  synthesizeDatasetRowsFromVfs,
+  tokenizeSearchQuery,
+  type BundleDatasetFileRow,
+  type BundleDatasetResponse,
+} from './bundleDatasetUtils';
 import { loadAnalyzerSandboxState, saveAnalyzerSandboxState } from '../../utils/workspaceStateStore';
 import { SERVER_RESYNCED_EVENT } from '../../hooks/useBackendPolling';
 import { normalizeRelPath } from '../../utils/formatters';
@@ -34,6 +44,13 @@ import {
   type LineLoupeData,
   type VfsFileEntry,
 } from './analyzerHelpers';
+
+type CenterMode = 'sandbox' | 'table' | 'bridge' | 'diff' | 'lineage';
+
+function normalizeCenterMode(mode?: string | null): CenterMode {
+  if (mode === 'table' || mode === 'bridge' || mode === 'diff' || mode === 'lineage') return mode;
+  return 'sandbox';
+}
 
 export interface AnalyzerSandboxWorkspaceProps {
   apiBase: string;
@@ -160,7 +177,7 @@ const CaptureLoupeBar: React.FC<CaptureLoupeBarProps> = ({
       </div>
     ) : (
       <div style={{ fontSize: '10.5px', color: '#8b949e', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
-        Click any line in the editor or diff to inspect its original screenshot strip from{' '}
+        Click any line in Monaco or diff to inspect its original screenshot strip from{' '}
         <code>{resolvedActiveFrameId || 'captured frame'}</code>.
       </div>
     )}
@@ -171,7 +188,9 @@ interface SandboxRightPaneProps {
   tab: 'diagnostics' | 'preview';
   compactMode?: boolean;
   onTabChange: (tab: 'diagnostics' | 'preview') => void;
-  diagnostics: CompilerDiagnostic[];
+  selectedFileDiagnostics: CompilerDiagnostic[];
+  allDiagnostics: CompilerDiagnostic[];
+  activeFileName: string;
   compilationSummary: any;
   vfsFilesCount: number;
   previewKey: number;
@@ -182,113 +201,143 @@ interface SandboxRightPaneProps {
 }
 
 const SandboxRightPane: React.FC<SandboxRightPaneProps> = ({
-  tab, compactMode = false, onTabChange, diagnostics, compilationSummary, vfsFilesCount,
-  previewKey, sandboxSrcDoc, onReloadPreview, onSelectDiagnostic, onInspectSourceGutter,
-}) => (
-  <aside className="analyzer-right-pane" style={{ width: compactMode ? '260px' : '340px', flexShrink: 0 }}>
-    <div className="panel-header" style={{ padding: '6px 10px' }}>
-      <div className="ui-segmented">
-        <button
-          type="button"
-          className={`ui-segmented-btn ${tab === 'diagnostics' ? 'active' : ''}`}
-          onClick={() => onTabChange('diagnostics')}
-          style={{ fontSize: '10.5px', padding: '2px 8px' }}
-        >
-          <Terminal size={11} color={diagnostics.length === 0 ? 'var(--color-primary)' : 'var(--color-danger)'} />
-          <span>Diagnostics ({diagnostics.length})</span>
-        </button>
-        <button
-          type="button"
-          className={`ui-segmented-btn ${tab === 'preview' ? 'active' : ''}`}
-          onClick={() => onTabChange('preview')}
-          style={{ fontSize: '10.5px', padding: '2px 8px' }}
-        >
-          <Layers size={11} color="var(--color-primary)" />
-          <span>Preview</span>
-        </button>
+  tab, compactMode = false, onTabChange, selectedFileDiagnostics, allDiagnostics, activeFileName,
+  compilationSummary, vfsFilesCount, previewKey, sandboxSrcDoc, onReloadPreview, onSelectDiagnostic, onInspectSourceGutter,
+}) => {
+  const [diagScope, setDiagScope] = useState<'file' | 'all'>('file');
+  const visibleDiags = diagScope === 'file' ? selectedFileDiagnostics : allDiagnostics;
+
+  return (
+    <aside className="analyzer-right-pane" style={{ width: compactMode ? '260px' : '320px', flexShrink: 0 }}>
+      <div className="panel-header" style={{ padding: '6px 10px' }}>
+        <div className="ui-segmented">
+          <button
+            type="button"
+            className={`ui-segmented-btn ${tab === 'diagnostics' ? 'active' : ''}`}
+            onClick={() => onTabChange('diagnostics')}
+            style={{ fontSize: '10.5px', padding: '2px 8px' }}
+          >
+            <Terminal size={11} color={visibleDiags.length === 0 ? 'var(--color-primary)' : 'var(--color-danger)'} />
+            <span>AST ({visibleDiags.length})</span>
+          </button>
+          <button
+            type="button"
+            className={`ui-segmented-btn ${tab === 'preview' ? 'active' : ''}`}
+            onClick={() => onTabChange('preview')}
+            style={{ fontSize: '10.5px', padding: '2px 8px' }}
+          >
+            <Layers size={11} color="var(--color-primary)" />
+            <span>Preview</span>
+          </button>
+        </div>
+
+        {tab === 'diagnostics' ? (
+          <div className="ui-segmented" style={{ fontSize: '9.5px' }}>
+            <button
+              type="button"
+              className={`ui-segmented-btn ${diagScope === 'file' ? 'active' : ''}`}
+              onClick={() => setDiagScope('file')}
+              style={{ fontSize: '9.5px', padding: '1px 6px' }}
+              title={`Show AST errors strictly for ${activeFileName || 'selected file'}`}
+            >
+              File ({selectedFileDiagnostics.length})
+            </button>
+            <button
+              type="button"
+              className={`ui-segmented-btn ${diagScope === 'all' ? 'active' : ''}`}
+              onClick={() => setDiagScope('all')}
+              style={{ fontSize: '9.5px', padding: '1px 6px' }}
+              title="Show all project AST diagnostics"
+            >
+              All ({allDiagnostics.length})
+            </button>
+          </div>
+        ) : (
+          <button type="button" className="ui-icon-btn" onClick={onReloadPreview} title="Refresh Sandbox Iframe">
+            <RotateCw size={10} />
+            <span>Reload</span>
+          </button>
+        )}
       </div>
 
       {tab === 'diagnostics' ? (
-        compilationSummary && (
-          <span style={{ fontSize: '10px', color: 'var(--color-primary)', fontFamily: 'var(--font-mono)' }}>
-            {compilationSummary.compilable_files ?? 0}/{compilationSummary.total_files ?? vfsFilesCount} OK
-          </span>
-        )
-      ) : (
-        <button type="button" className="ui-icon-btn" onClick={onReloadPreview} title="Refresh Sandbox Iframe">
-          <RotateCw size={10} />
-          <span>Reload</span>
-        </button>
-      )}
-    </div>
-
-    {tab === 'diagnostics' ? (
-      <div className="diagnostics-list pane-scrollable-with-buffer">
-        {diagnostics.length === 0 ? (
-          <div style={{ padding: '24px 14px', textAlign: 'center', color: 'var(--color-primary)', fontSize: '11.5px', fontFamily: 'var(--font-mono)' }}>
-            Zero TypeScript syntactic or semantic diagnostics
-          </div>
-        ) : (
-          diagnostics.map((diag, idx) => {
-            const diagCode = formatDiagCode(diag.code);
-            const gutterLn = (diag as any).image_gutter_line || diag.global_md_line;
-            return (
-              <div
-                key={`${diag.file}-${diag.line}-${diag.code}-${idx}`}
-                className="diagnostic-card-item"
-                onClick={() => onSelectDiagnostic(diag)}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '6px' }}>
-                  <span
-                    style={{ color: '#fca5a5', fontWeight: 700, fontSize: '10.5px', fontFamily: 'var(--font-mono)', minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    title={`${diagCode} • ${diag.file}:${diag.line}:${diag.column}`}
-                  >
-                    {diagCode} &middot; {diag.file.split('/').pop()}:{diag.line}:{diag.column}
-                  </span>
-                  {onInspectSourceGutter && diag.global_md_line ? (
-                    <span style={{ flexShrink: 0 }}>
-                      <SurfaceFlowConnector
-                        variant="surface-jump"
-                        fromLabel="TS"
-                        toLabel={`G${gutterLn}`}
-                        accentColor="#f87171"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInspectSourceGutter(diag.frame_id || '', gutterLn, `${diagCode} ${diag.file}:${diag.line}`);
-                        }}
-                      />
+        <div className="diagnostics-list pane-scrollable-with-buffer">
+          {compilationSummary && (
+            <div style={{ padding: '4px 10px', fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between' }}>
+              <span>Scope: <strong style={{ color: '#e2e8f0' }}>{diagScope === 'file' ? (activeFileName || 'Selected File') : 'Entire Project'}</strong></span>
+              <span style={{ color: 'var(--color-primary)' }}>
+                {compilationSummary.compilable_files ?? 0}/{compilationSummary.total_files ?? vfsFilesCount} OK
+              </span>
+            </div>
+          )}
+          {visibleDiags.length === 0 ? (
+            <div style={{ padding: '24px 14px', textAlign: 'center', color: 'var(--color-primary)', fontSize: '11.5px', fontFamily: 'var(--font-mono)' }}>
+              {diagScope === 'file'
+                ? `Zero AST parsing errors in ${activeFileName || 'selected file'}`
+                : 'Zero TypeScript syntactic or semantic diagnostics'}
+            </div>
+          ) : (
+            visibleDiags.map((diag, idx) => {
+              const diagCode = formatDiagCode(diag.code);
+              const gutterLn = (diag as any).image_gutter_line || diag.global_md_line;
+              return (
+                <div
+                  key={`${diag.file}-${diag.line}-${diag.code}-${idx}`}
+                  className="diagnostic-card-item"
+                  onClick={() => onSelectDiagnostic(diag)}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '6px' }}>
+                    <span
+                      style={{ color: '#fca5a5', fontWeight: 700, fontSize: '10.5px', fontFamily: 'var(--font-mono)', minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      title={`${diagCode} • ${diag.file}:${diag.line}:${diag.column}`}
+                    >
+                      {diagCode} &middot; {diag.file.split('/').pop()}:{diag.line}:{diag.column}
                     </span>
-                  ) : (
-                    <span style={{ fontSize: '10px', color: 'var(--color-cyan)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
-                      G{gutterLn}
-                    </span>
+                    {onInspectSourceGutter && diag.global_md_line ? (
+                      <span style={{ flexShrink: 0 }}>
+                        <SurfaceFlowConnector
+                          variant="surface-jump"
+                          fromLabel="AST"
+                          toLabel={`G${gutterLn}`}
+                          accentColor="#f87171"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectSourceGutter(diag.frame_id || '', gutterLn, `${diagCode} ${diag.file}:${diag.line}`);
+                          }}
+                        />
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: '10px', color: 'var(--color-cyan)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+                        G{gutterLn}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>{diag.message}</div>
+                  {diag.snippet && (
+                    <code style={{ display: 'block', marginTop: '4px', padding: '2px 6px', background: 'var(--bg-main)', borderRadius: '3px', fontSize: '10px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {diag.snippet}
+                    </code>
                   )}
                 </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>{diag.message}</div>
-                {diag.snippet && (
-                  <code style={{ display: 'block', marginTop: '4px', padding: '2px 6px', background: 'var(--bg-main)', borderRadius: '3px', fontSize: '10px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {diag.snippet}
-                  </code>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
-    ) : (
-      <div style={{ flex: 1, position: 'relative', background: 'var(--bg-main)', overflow: 'hidden' }}>
-        <iframe
-          key={previewKey}
-          title="Sandbox Live Preview"
-          srcDoc={sandboxSrcDoc}
-          sandbox="allow-scripts"
-          style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
-          data-testid="sandbox-preview-iframe"
-        />
-      </div>
-    )}
-  </aside>
-);
+              );
+            })
+          )}
+        </div>
+      ) : (
+        <div style={{ flex: 1, position: 'relative', background: 'var(--bg-main)', overflow: 'hidden' }}>
+          <iframe
+            key={previewKey}
+            title="Sandbox Live Preview"
+            srcDoc={sandboxSrcDoc}
+            sandbox="allow-scripts"
+            style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
+            data-testid="sandbox-preview-iframe"
+          />
+        </div>
+      )}
+    </aside>
+  );
+};
 
 export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> = ({
   apiBase, projectId, isActive = true, compactMode = false, onDocumentUpdated, initialTarget, onClearInitialTarget,
@@ -296,12 +345,13 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
 }) => {
   const effectivePid = projectId || 'default';
   const savedInit = useMemo(() => loadAnalyzerSandboxState(effectivePid), [effectivePid]);
-  const [showVfsTree, setShowVfsTree] = useState<boolean>(() => !compactMode);
-  const [showDiagnosticsPane, setShowDiagnosticsPane] = useState<boolean>(() => !compactMode);
+
+  const [showVfsTree, setShowVfsTree] = useState<boolean>(true);
+  const [showDiagnosticsPane, setShowDiagnosticsPane] = useState<boolean>(false);
   const [vfsFiles, setVfsFiles] = useState<VfsFileEntry[]>([]);
   const [diagnostics, setDiagnostics] = useState<CompilerDiagnostic[]>([]);
+  const [fileDiagCounts, setFileDiagCounts] = useState<Record<string, number>>({});
   const [compilationSummary, setCompilationSummary] = useState<any>(null);
-  const [tagParseReport, setTagParseReport] = useState<any>(null);
   const [lineToFrameMap, setLineToFrameMap] = useState<Record<string, any>>({});
   const [hierarchicalLineMap, setHierarchicalLineMap] = useState<HierarchicalLineMap | null>(null);
   const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([]);
@@ -311,10 +361,26 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [bundleAttributeAudit, setBundleAttributeAudit] = useState<BundleAttributeAudit | null>(null);
   const [rootCauseAnalyses, setRootCauseAnalyses] = useState<RootCauseAnalysisItem[]>([]);
 
-  const [centerViewMode, setCenterViewMode] = useState<'bridge' | 'editor' | 'diff' | 'lineage'>(() => savedInit.centerViewMode ?? 'bridge');
+  // Unified Bundle Markdown Dataset powering VFS Tree, Monaco, and Table View
+  const [bundleDataset, setBundleDataset] = useState<BundleDatasetResponse | null>(null);
+  const [isLoadingDataset, setIsLoadingDataset] = useState<boolean>(false);
+
+  // Selected-file isolated AST & raw content cache
+  const [selectedFileAst, setSelectedFileAst] = useState<SelectedFileAstPayload | null>(null);
+  const fileAstCacheRef = useRef<Map<string, SelectedFileAstPayload>>(new Map());
+
+  const [centerViewMode, setCenterViewMode] = useState<CenterMode>(() =>
+    normalizeCenterMode(savedInit.centerViewMode)
+  );
+  const [vfsScopeFilter, setVfsScopeFilter] = useState<VfsScopeFilter>(() =>
+    savedInit.vfsScopeFilter ?? 'parsed_100'
+  );
+  const [monacoDiffMode, setMonacoDiffMode] = useState<boolean>(() =>
+    savedInit.monacoDiffMode ?? false
+  );
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<string | null>(() => savedInit.activeCategoryFilter ?? null);
   const [selectedFilePath, setSelectedFilePath] = useState<string>(() => savedInit.selectedFilePath ?? '');
-  const [editorLines, setEditorLines] = useState<string[]>([]);
+  const [editorContent, setEditorContent] = useState<string>('');
   const [isDirty, setIsDirty] = useState(false);
   const [focusedFileLine, setFocusedFileLine] = useState<number>(() => savedInit.focusedFileLine ?? 1);
   const [selectedBundleLine, setSelectedBundleLine] = useState<number | null>(() => savedInit.selectedBundleLine ?? null);
@@ -336,15 +402,8 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
 
   const [previewKey, setPreviewKey] = useState(0);
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
-  const editorContainerRef = useRef<HTMLDivElement>(null);
-  const vfsTreeRef = useRef<HTMLDivElement>(null);
-  const [editorScrollTop, setEditorScrollTop] = useState<number>(() => savedInit.editorScrollTop ?? 0);
-  const savedVfsTreeScrollTopRef = useRef<number>(savedInit.vfsTreeScrollTop ?? 0);
-  const savedEditorScrollTopRef = useRef<number>(savedInit.editorScrollTop ?? 0);
   const prevEffectivePidRef = useRef<string>(effectivePid);
-  const wasActiveRef = useRef<boolean>(isActive);
   const lastAppliedSyncSeqRef = useRef<number>(0);
-  const pendingEditorSyncLineRef = useRef<number | null>(null);
 
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -356,6 +415,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     () => findVfsFile(vfsFiles, selectedFilePath) || vfsFiles[0] || null,
     [vfsFiles, selectedFilePath]
   );
+  const editorLines = useMemo(() => editorContent.split('\n'), [editorContent]);
 
   const onScoresUpdatedRef = useLatestRef(onScoresUpdated);
   const onDocumentUpdatedRef = useLatestRef(onDocumentUpdated);
@@ -365,9 +425,11 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const isDirtyRef = useLatestRef(isDirty);
 
   const workspaceAbortRef = useRef<AbortController | null>(null);
+  const datasetAbortRef = useRef<AbortController | null>(null);
   const loupeAbortRef = useRef<AbortController | null>(null);
   const loadedWorkspaceKeyRef = useRef<string>('');
   const inFlightWorkspaceKeyRef = useRef<string>('');
+  const loadedDatasetKeyRef = useRef<string>('');
   const loadedLoupeKeyRef = useRef<string>('');
   const inFlightLoupeKeyRef = useRef<string>('');
 
@@ -381,30 +443,30 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     const isRealProjectSwitch = prevPid !== 'default' && effectivePid !== 'default' && prevPid !== effectivePid;
     if (!isRealProjectSwitch && Object.keys(restored).length === 0) return;
 
-    if (isRealProjectSwitch || restored.centerViewMode !== undefined) setCenterViewMode(restored.centerViewMode ?? 'bridge');
+    if (isRealProjectSwitch || restored.centerViewMode !== undefined) setCenterViewMode(normalizeCenterMode(restored.centerViewMode));
+    if (isRealProjectSwitch || restored.vfsScopeFilter !== undefined) setVfsScopeFilter(restored.vfsScopeFilter ?? 'parsed_100');
+    if (isRealProjectSwitch || restored.monacoDiffMode !== undefined) setMonacoDiffMode(restored.monacoDiffMode ?? false);
     if (isRealProjectSwitch || restored.activeCategoryFilter !== undefined) setActiveCategoryFilter(restored.activeCategoryFilter ?? null);
     if (isRealProjectSwitch || restored.selectedFilePath !== undefined) setSelectedFilePath(restored.selectedFilePath ?? '');
     if (isRealProjectSwitch || restored.focusedFileLine !== undefined) setFocusedFileLine(restored.focusedFileLine ?? 1);
     if (isRealProjectSwitch || restored.selectedBundleLine !== undefined) setSelectedBundleLine(restored.selectedBundleLine ?? null);
     if (isRealProjectSwitch || restored.fileSearchQuery !== undefined) setFileSearchQuery(restored.fileSearchQuery ?? '');
-    if (isRealProjectSwitch || restored.showLoupe !== undefined) setShowLoupe(restored.showLoupe ?? true);
+    if (isRealProjectSwitch || restored.showLoupe !== undefined) setShowLoupe(restored.showLoupe ?? false);
     if (isRealProjectSwitch || restored.showInlineMdScanPanel !== undefined) setShowInlineMdScanPanel(restored.showInlineMdScanPanel ?? false);
     if (isRealProjectSwitch || restored.inlineMdScanPanelHeight !== undefined) setInlineMdScanPanelHeight(restored.inlineMdScanPanelHeight ?? 250);
     if (isRealProjectSwitch || restored.inlineScanViewMode !== undefined) setInlineScanViewMode(restored.inlineScanViewMode ?? 'context');
-    if (isRealProjectSwitch || restored.vfsTreeScrollTop !== undefined) savedVfsTreeScrollTopRef.current = restored.vfsTreeScrollTop ?? 0;
-    if (isRealProjectSwitch || restored.editorScrollTop !== undefined) savedEditorScrollTopRef.current = restored.editorScrollTop ?? 0;
   }, [effectivePid]);
 
   useEffect(() => {
     if (!projectId) return;
     saveAnalyzerSandboxState(effectivePid, {
-      centerViewMode, activeCategoryFilter, selectedFilePath, focusedFileLine,
+      centerViewMode, vfsScopeFilter, monacoDiffMode, activeCategoryFilter, selectedFilePath, focusedFileLine,
       selectedBundleLine, fileSearchQuery, showLoupe, showInlineMdScanPanel,
       inlineMdScanPanelHeight, inlineScanViewMode,
     });
   }, [
-    effectivePid, projectId, centerViewMode, activeCategoryFilter, selectedFilePath,
-    focusedFileLine, selectedBundleLine, fileSearchQuery, showLoupe,
+    effectivePid, projectId, centerViewMode, vfsScopeFilter, monacoDiffMode, activeCategoryFilter,
+    selectedFilePath, focusedFileLine, selectedBundleLine, fileSearchQuery, showLoupe,
     showInlineMdScanPanel, inlineMdScanPanelHeight, inlineScanViewMode,
   ]);
 
@@ -414,8 +476,12 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     const diags: CompilerDiagnostic[] =
       data.compiler_diagnostics || data.diagnostics || data.compilation_summary?.diagnostics || [];
     setDiagnostics(Array.isArray(diags) ? diags : []);
+    setFileDiagCounts(
+      data.file_diagnostics_counts && typeof data.file_diagnostics_counts === 'object'
+        ? data.file_diagnostics_counts
+        : {}
+    );
     setCompilationSummary(data.compilation_summary || null);
-    setTagParseReport(data.tag_parse_report || null);
     setLineToFrameMap(
       data.global_md_line_to_frame ||
         data.global_md_line_to_frame_id ||
@@ -433,20 +499,57 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       data.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined ? data.ocr_and_correction_scores : null;
     setOcrScores(scoresObj);
     onScoresUpdatedRef.current?.(scoresObj);
+    fileAstCacheRef.current.clear();
     setWorkspaceVersion((v) => v + 1);
 
     if (files.length > 0) {
+      // Auto-select a 100%-parsed file if no selection exists yet, falling back to first file
+      const parsed100Files = files.filter((f) => isVfsFileParsed100Pct(f));
+      if (parsed100Files.length === 0) {
+        setVfsScopeFilter((curr) => (curr === 'parsed_100' ? 'all' : curr));
+      }
       setSelectedFilePath((curr) => {
         const match = findVfsFile(files, curr);
-        const chosen = match || files[0];
+        const chosen = match || parsed100Files[0] || files[0];
         if (!isDirtyRef.current || !match) {
-          setEditorLines((chosen.content || '').split('\n'));
+          setEditorContent(chosen.content || '');
           setIsDirty(false);
         }
         return chosen.normalized_path || chosen.path;
       });
     }
   }, [onScoresUpdatedRef, isDirtyRef]);
+
+  const fetchBundleDataset = useCallback(
+    async (force = false) => {
+      const dsKey = `${apiBase}::${effectivePid}`;
+      if (!force && loadedDatasetKeyRef.current === dsKey) return;
+      datasetAbortRef.current?.abort();
+      const controller = new AbortController();
+      datasetAbortRef.current = controller;
+      setIsLoadingDataset(true);
+      try {
+        const res = await fetch(
+          `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/bundle-dataset`,
+          { signal: controller.signal }
+        );
+        if (res.ok && !controller.signal.aborted && isMountedRef.current) {
+          const data: BundleDatasetResponse = await res.json();
+          if (!controller.signal.aborted && isMountedRef.current && Array.isArray(data?.rows)) {
+            loadedDatasetKeyRef.current = dsKey;
+            setBundleDataset(data);
+          }
+        }
+      } catch {
+        // Fallback synthesis from vfsFiles handles offline/mocked tests cleanly
+      } finally {
+        if (datasetAbortRef.current === controller && isMountedRef.current) {
+          setIsLoadingDataset(false);
+        }
+      }
+    },
+    [apiBase, effectivePid]
+  );
 
   const fetchWorkspace = useCallback(
     async (force = false) => {
@@ -468,6 +571,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           if (!controller.signal.aborted && isMountedRef.current) {
             loadedWorkspaceKeyRef.current = wsKey;
             applyWorkspacePayload(data);
+            void fetchBundleDataset(force);
           }
         }
       } catch {
@@ -477,7 +581,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         if (workspaceAbortRef.current === controller && isMountedRef.current) setIsLoadingWorkspace(false);
       }
     },
-    [apiBase, effectivePid, applyWorkspacePayload]
+    [apiBase, effectivePid, applyWorkspacePayload, fetchBundleDataset]
   );
 
   useEffect(() => {
@@ -485,27 +589,189 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     if (loadedWorkspaceKeyRef.current !== wsKey && inFlightWorkspaceKeyRef.current !== wsKey) {
       loadedLoupeKeyRef.current = '';
       inFlightLoupeKeyRef.current = '';
+      loadedDatasetKeyRef.current = '';
+      setBundleDataset(null);
     }
-    fetchWorkspace(false);
+    void fetchWorkspace(false);
   }, [apiBase, effectivePid, fetchWorkspace]);
 
-  // Re-hydrate Analyzer VFS & diagnostics immediately after server reconnect/state-sync
+  // Re-hydrate Analyzer VFS, diagnostics & dataset immediately after server reconnect/state-sync
   useEffect(() => {
     const onServerResynced = () => {
       loadedWorkspaceKeyRef.current = '';
       loadedLoupeKeyRef.current = '';
+      loadedDatasetKeyRef.current = '';
+      fileAstCacheRef.current.clear();
       void fetchWorkspace(true);
     };
     window.addEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
     return () => window.removeEventListener(SERVER_RESYNCED_EVENT, onServerResynced);
   }, [fetchWorkspace]);
 
+  const diagnosticsByFile = useMemo(() => {
+    const map = new Map<string, CompilerDiagnostic[]>();
+    for (const d of diagnostics) {
+      const key = normalizeRelPath(d.file);
+      const list = map.get(key) || [];
+      list.push(d);
+      map.set(key, list);
+    }
+    return map;
+  }, [diagnostics]);
+
+  const diffCountsByPath = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const df of diffFiles) {
+      const key = normalizeRelPath(df.file_path);
+      if (key && df.changed_lines_count > 0) {
+        map.set(key, df.changed_lines_count);
+      }
+    }
+    return map;
+  }, [diffFiles]);
+
+  // Unified Bundle Markdown Dataset Rows (backend authoritative merged with live VFS fallback)
+  const datasetRows: BundleDatasetFileRow[] = useMemo(() => {
+    if (bundleDataset && bundleDataset.rows.length > 0) return bundleDataset.rows;
+    return synthesizeDatasetRowsFromVfs(vfsFiles, diagnosticsByFile, fileDiagCounts, effectivePid);
+  }, [bundleDataset, vfsFiles, diagnosticsByFile, fileDiagCounts, effectivePid]);
+
+  const datasetParts = useMemo(() => {
+    if (bundleDataset && bundleDataset.parts.length > 0) return bundleDataset.parts;
+    const partNums = Array.from(new Set(datasetRows.map((r) => r.part_number || 1))).sort((a, b) => a - b);
+    return partNums.map((pno) => ({
+      part_number: pno,
+      total_parts: Math.max(1, partNums.length),
+      part_project_id: effectivePid,
+      part_file_name: `Part ${pno}`,
+    }));
+  }, [bundleDataset, datasetRows, effectivePid]);
+
+  const bundleDisplayName = useMemo(
+    () => bundleDataset?.bundle_name || datasetRows[0]?.bundle_name || effectivePid,
+    [bundleDataset, datasetRows, effectivePid]
+  );
+
+  // Active file normalized key & on-demand isolated AST fetch (/file-ast)
+  const activeFileKey = normalizeRelPath(activeFile?.normalized_path || activeFile?.path);
+
+  useEffect(() => {
+    if (!activeFileKey) {
+      setSelectedFileAst(null);
+      return;
+    }
+    const cacheKey = `${effectivePid}::${activeFileKey}::${workspaceVersion}`;
+    const cached = fileAstCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSelectedFileAst(cached);
+      return;
+    }
+    let cancelled = false;
+    setSelectedFileAst((prev) =>
+      prev && prev.filePath === activeFileKey
+        ? { ...prev, loading: true }
+        : {
+            filePath: activeFileKey,
+            diagnostics: diagnosticsByFile.get(activeFileKey) || [],
+            loading: true,
+          }
+    );
+    fetch(
+      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/file-ast?file_path=${encodeURIComponent(activeFileKey)}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !isMountedRef.current || !d) {
+          if (!cancelled && isMountedRef.current) {
+            setSelectedFileAst({
+              filePath: activeFileKey,
+              diagnostics: diagnosticsByFile.get(activeFileKey) || [],
+              loading: false,
+            });
+          }
+          return;
+        }
+        const payload: SelectedFileAstPayload = {
+          filePath: activeFileKey,
+          diagnostics: Array.isArray(d.diagnostics) ? d.diagnostics : diagnosticsByFile.get(activeFileKey) || [],
+          syntacticDiagnostics: Array.isArray(d.syntactic_diagnostics) ? d.syntactic_diagnostics : undefined,
+          semanticDiagnostics: Array.isArray(d.semantic_diagnostics) ? d.semantic_diagnostics : undefined,
+          rawContent: typeof d.raw_content === 'string' ? d.raw_content : undefined,
+          hasDiff: Boolean(d.has_diff),
+          parsed100Pct: typeof d.parsed_100pct === 'boolean' ? d.parsed_100pct : undefined,
+          accuracyPct: typeof d.accuracy_pct === 'number' ? d.accuracy_pct : undefined,
+          varianceKinds: Array.isArray(d.variance_kinds) ? d.variance_kinds : undefined,
+          loading: false,
+        };
+        fileAstCacheRef.current.set(cacheKey, payload);
+        setSelectedFileAst(payload);
+      })
+      .catch(() => {
+        if (!cancelled && isMountedRef.current) {
+          setSelectedFileAst({
+            filePath: activeFileKey,
+            diagnostics: diagnosticsByFile.get(activeFileKey) || [],
+            loading: false,
+          });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [apiBase, effectivePid, activeFileKey, workspaceVersion, diagnosticsByFile]);
+
+  // Isolated AST diagnostics strictly for the currently selected file ONLY
+  const selectedFileDiagnostics = useMemo<CompilerDiagnostic[]>(() => {
+    if (!activeFileKey) return [];
+    if (selectedFileAst && selectedFileAst.filePath === activeFileKey && !selectedFileAst.loading) {
+      return selectedFileAst.diagnostics;
+    }
+    return diagnosticsByFile.get(activeFileKey) || [];
+  }, [activeFileKey, selectedFileAst, diagnosticsByFile]);
+
+  // Raw OCR content for Monaco DiffView (prefers backend /file-ast raw_content, falls back to diffFiles reconstruction)
+  const activeFileRawContent = useMemo(() => {
+    if (!activeFile) return '';
+    if (selectedFileAst && selectedFileAst.filePath === activeFileKey && selectedFileAst.rawContent !== undefined) {
+      return selectedFileAst.rawContent;
+    }
+    const df = diffFiles.find((d) => normalizeRelPath(d.file_path) === activeFileKey);
+    if (df && Array.isArray(df.changed_lines) && df.changed_lines.length > 0) {
+      const rebuilt = (activeFile.content || '').split('\n');
+      for (const ch of df.changed_lines) {
+        const idx = (ch.file_line || 1) - 1;
+        if (idx >= 0 && idx < rebuilt.length && typeof ch.before === 'string') {
+          rebuilt[idx] = ch.before;
+        }
+      }
+      return rebuilt.join('\n');
+    }
+    return activeFile.content || '';
+  }, [activeFile, activeFileKey, selectedFileAst, diffFiles]);
+
+  const activeFileMetrics = useMemo(() => {
+    if (!activeFile) {
+      return { parsed100Pct: true, accuracyPct: 100, varianceKinds: [] as string[] };
+    }
+    if (
+      selectedFileAst &&
+      selectedFileAst.filePath === activeFileKey &&
+      selectedFileAst.parsed100Pct !== undefined
+    ) {
+      return {
+        parsed100Pct: selectedFileAst.parsed100Pct,
+        accuracyPct: selectedFileAst.accuracyPct ?? 100,
+        varianceKinds: selectedFileAst.varianceKinds ?? [],
+      };
+    }
+    const m = computeVfsFileMetrics(activeFile, selectedFileDiagnostics.length);
+    return { parsed100Pct: m.parsed100Pct, accuracyPct: m.accuracyPct, varianceKinds: m.varianceKinds };
+  }, [activeFile, activeFileKey, selectedFileAst, selectedFileDiagnostics.length]);
+
   const emitFileLineSync = useCallback(
     (
       file: VfsFileEntry,
       targetLine: number,
       bundleLineOverride: number | null,
-      source: 'analyzer_reproduced_md' | 'analyzer_editor' = 'analyzer_reproduced_md'
+      source: 'analyzer_reproduced_md' | 'analyzer_editor' = 'analyzer_editor'
     ) => {
       const cleanPath = normalizeRelPath(file.normalized_path || file.path);
       const lineRec = hierarchicalLineMap?.by_file?.[cleanPath]?.[String(targetLine)];
@@ -538,55 +804,61 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     const isSameFile = activeFileRef.current && (activeFileRef.current.normalized_path || activeFileRef.current.path) === nextPath;
     setSelectedFilePath(nextPath);
     if (!isSameFile || !isDirtyRef.current) {
-      setEditorLines((file.content || '').split('\n'));
+      setEditorContent(file.content || '');
       setIsDirty(false);
     }
     return nextPath;
   }, [activeFileRef, isDirtyRef]);
 
-  const handleSelectFile = useCallback(
-    (
-      file: VfsFileEntry,
-      targetLine = 1,
-      nextViewMode?: 'bridge' | 'editor' | 'diff' | 'lineage',
-      bundleLineOverride: number | null = null,
-      emitSync = true
-    ) => {
-      loadTargetFileIntoEditor(file);
-      setFocusedFileLine(targetLine);
-      setSelectedBundleLine(bundleLineOverride);
-      if (nextViewMode) setCenterViewMode(nextViewMode);
-      if (emitSync) {
-        setUserFileSelectToken((t) => t + 1);
-        emitFileLineSync(file, targetLine, bundleLineOverride, nextViewMode === 'editor' ? 'analyzer_editor' : 'analyzer_reproduced_md');
-      }
-      const targetScrollTop = Math.max(0, (targetLine - 8) * 24);
-      savedEditorScrollTopRef.current = targetScrollTop;
-      setEditorScrollTop(targetScrollTop);
-      setTimeout(() => {
-        if (editorContainerRef.current) editorContainerRef.current.scrollTop = targetScrollTop;
-        window.requestAnimationFrame(() => {
-          document.getElementById(`monaco-line-${targetLine}`)?.scrollIntoView({ behavior: 'auto', block: 'center' });
-        });
-      }, 45);
-    },
-    [loadTargetFileIntoEditor, emitFileLineSync]
-  );
-
   const scrollTreePathIntoView = (path: string) => {
     window.requestAnimationFrame(() => {
-      const treeItem = vfsTreeRef.current?.querySelector(
+      const treeItem = document.querySelector(
         `[data-vfs-tree-path="${CSS.escape(normalizeRelPath(path))}"]`
       ) as HTMLElement | null;
       treeItem?.scrollIntoView({ block: 'nearest' });
     });
   };
 
-  // Cross-surface navigation targets
+  const ensureFileVisibleInVfsScope = useCallback((file: VfsFileEntry) => {
+    if (!isVfsFileParsed100Pct(file)) {
+      setVfsScopeFilter((curr) => (curr === 'parsed_100' ? 'all' : curr));
+    }
+  }, []);
+
+  const handleSelectFile = useCallback(
+    (
+      file: VfsFileEntry,
+      targetLine = 1,
+      nextViewMode?: CenterMode | 'editor',
+      bundleLineOverride: number | null = null,
+      emitSync = true,
+      openDiff?: boolean
+    ) => {
+      ensureFileVisibleInVfsScope(file);
+      loadTargetFileIntoEditor(file);
+      setFocusedFileLine(targetLine);
+      setSelectedBundleLine(bundleLineOverride);
+      if (openDiff !== undefined) setMonacoDiffMode(openDiff);
+      if (nextViewMode) setCenterViewMode(normalizeCenterMode(nextViewMode));
+      setSyncScrollToken((t) => t + 1);
+      if (emitSync) {
+        setUserFileSelectToken((t) => t + 1);
+        emitFileLineSync(
+          file,
+          targetLine,
+          bundleLineOverride,
+          nextViewMode === 'bridge' ? 'analyzer_reproduced_md' : 'analyzer_editor'
+        );
+      }
+    },
+    [ensureFileVisibleInVfsScope, loadTargetFileIntoEditor, emitFileLineSync]
+  );
+
+  // Cross-surface navigation targets (from Explorer, OCR Inspector, DAG)
   useEffect(() => {
     if (!initialTarget) return;
     if (initialTarget.projectId && initialTarget.projectId !== effectivePid) return;
-    if (initialTarget.viewMode) setCenterViewMode(initialTarget.viewMode);
+    if (initialTarget.viewMode) setCenterViewMode(normalizeCenterMode(initialTarget.viewMode));
 
     const wsKey = `${apiBase}::${effectivePid}`;
     if (initialTarget.filePath && vfsFiles.length === 0) {
@@ -601,14 +873,13 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           setFileSearchQuery('');
         }
         handleSelectFile(found, initialTarget.fileLine || 1, initialTarget.viewMode, initialTarget.bundleLine ?? null, false);
-        setSyncScrollToken((t) => t + 1);
         scrollTreePathIntoView(matchedPath);
       }
     }
     onClearInitialTargetRef.current?.();
   }, [apiBase, effectivePid, isLoadingWorkspace, initialTarget, vfsFiles, fileSearchQuery, handleSelectFile, onClearInitialTargetRef]);
 
-  // Bidirectional line selection sync from OCR Line Inspector
+  // Bidirectional line selection sync from OCR Line Inspector -> selects file in VFS tree & emphasizes line in Monaco Minimap!
   useEffect(() => {
     if (!syncedLineSelection || syncedLineSelection.source !== 'ocr_inspector') return;
     if (syncedLineSelection.seq <= lastAppliedSyncSeqRef.current || vfsFiles.length === 0) return;
@@ -616,12 +887,12 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     lastAppliedSyncSeqRef.current = syncedLineSelection.seq;
 
     const applySyncedFileTarget = (targetFile: VfsFileEntry, resolvedFileLine: number, resolvedBundleLine: number | null) => {
+      ensureFileVisibleInVfsScope(targetFile);
       const nextPath = loadTargetFileIntoEditor(targetFile);
       const clampedLine = Math.max(1, resolvedFileLine);
       setFocusedFileLine(clampedLine);
       setSelectedBundleLine(resolvedBundleLine);
       setSyncScrollToken((t) => t + 1);
-      pendingEditorSyncLineRef.current = clampedLine;
       scrollTreePathIntoView(nextPath);
     };
 
@@ -676,30 +947,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         })
         .catch(() => {});
     }
-  }, [syncedLineSelection, vfsFiles, hierarchicalLineMap, effectivePid, apiBase, loadTargetFileIntoEditor]);
-
-  // Restore scroll positions or scroll synced editor line into view when keep-alive tab becomes active
-  useEffect(() => {
-    const becameActive = isActive && !wasActiveRef.current;
-    wasActiveRef.current = isActive;
-    if (!becameActive) return;
-
-    const raf = window.requestAnimationFrame(() => {
-      if (vfsTreeRef.current && savedVfsTreeScrollTopRef.current > 0) {
-        vfsTreeRef.current.scrollTop = savedVfsTreeScrollTopRef.current;
-      }
-      if (centerViewMode === 'editor') {
-        if (pendingEditorSyncLineRef.current) {
-          const ln = pendingEditorSyncLineRef.current;
-          pendingEditorSyncLineRef.current = null;
-          document.getElementById(`monaco-line-${ln}`)?.scrollIntoView({ behavior: 'auto', block: 'center' });
-        } else if (editorContainerRef.current && savedEditorScrollTopRef.current > 0) {
-          editorContainerRef.current.scrollTop = savedEditorScrollTopRef.current;
-        }
-      }
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [isActive, centerViewMode]);
+  }, [syncedLineSelection, vfsFiles, hierarchicalLineMap, effectivePid, apiBase, ensureFileVisibleInVfsScope, loadTargetFileIntoEditor]);
 
   const fetchLoupeForLine = useCallback(
     async (globalMdLine: number, runVlm = false, applyPatch = false, forceRefresh = false) => {
@@ -731,11 +979,11 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           if (applyPatch && data.re_transcribed_text !== undefined && curFile) {
             const relIdx = globalMdLine - curFile.start_md_line;
             if (relIdx >= 0) {
-              setEditorLines((prevLines) => {
-                if (relIdx >= prevLines.length) return prevLines;
-                const nextLines = [...prevLines];
+              setEditorContent((prev) => {
+                const nextLines = prev.split('\n');
+                if (relIdx >= nextLines.length) return prev;
                 nextLines[relIdx] = data.re_transcribed_text;
-                return nextLines;
+                return nextLines.join('\n');
               });
               setIsDirty(true);
             }
@@ -754,7 +1002,6 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
 
   // On-demand per-file hierarchical lineage lookup
   const [fetchedFileLineMap, setFetchedFileLineMap] = useState<Record<string, HierarchicalLineRecord>>({});
-  const activeFileKey = normalizeRelPath(activeFile?.normalized_path || activeFile?.path);
   const hasInlineFileMap = Boolean(activeFileKey && hierarchicalLineMap?.by_file?.[activeFileKey]);
 
   useEffect(() => {
@@ -826,9 +1073,6 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       }
       if (resolvedFl !== null) {
         setFocusedFileLine(resolvedFl);
-        window.setTimeout(() => {
-          document.getElementById(`monaco-line-${resolvedFl}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 30);
       }
       setSyncScrollToken((t) => t + 1);
       onLineSelectionChangeRef.current?.({
@@ -872,29 +1116,49 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     [effectivePid, onLineSelectionChangeRef]
   );
 
-  const handleUserSelectEditorLine = useCallback(
-    (fileLn: number, rec: HierarchicalLineRecord | undefined, globalLn: number) => {
+  const handleMonacoCursorLineChange = useCallback(
+    (fileLn: number) => {
+      const curFile = activeFileRef.current;
+      if (!curFile) return;
+      const rec = activeFileLineMap[String(fileLn)];
+      const globalLn = rec?.bundle_line || ((curFile.start_md_line || curFile.tag_start_md_line || 1) + fileLn);
       setFocusedFileLine(fileLn);
       setSelectedBundleLine(globalLn > 0 ? globalLn : null);
       onLineSelectionChangeRef.current?.({
         source: 'analyzer_editor',
         projectId: effectivePid,
         frameId: rec?.frame_id || undefined,
-        partNumber: rec?.part_number ?? activeFileRef.current?.part_number,
+        partNumber: rec?.part_number ?? curFile.part_number,
         partProjectId: (rec as any)?.part_project_id || undefined,
-        gutterLine: rec?.image_gutter_line || rec?.part_line || globalLn,
+        gutterLine: rec?.image_gutter_line || rec?.part_line || Math.max(1, globalLn - activePartOffset),
         bundleLine: rec?.bundle_line || globalLn,
         filePath: activeFileKey || undefined,
         fileLine: fileLn,
       });
     },
-    [effectivePid, activeFileKey, activeFileRef, onLineSelectionChangeRef]
+    [activeFileLineMap, activeFileKey, activeFileRef, activePartOffset, effectivePid, onLineSelectionChangeRef]
   );
 
   const handleOpenPathInView = useCallback(
-    (fp: string, fln = 1, mode: 'bridge' | 'editor' | 'diff' | 'lineage') => {
-      const target = findVfsFile(vfsFiles, fp);
+    (fp: string, fln = 1, mode: CenterMode | 'editor') => {
+      const target = findVfsFile(vfsFiles, fp, undefined, { fuzzy: true });
       if (target) handleSelectFile(target, fln, mode);
+    },
+    [vfsFiles, handleSelectFile]
+  );
+
+  const handleOpenDatasetRowInSandbox = useCallback(
+    (row: BundleDatasetFileRow) => {
+      const target = findVfsFile(vfsFiles, row.normalized_path || row.path, row.start_md_line || undefined, { fuzzy: true });
+      if (target) {
+        handleSelectFile(target, 1, 'sandbox', row.start_md_line || null, true, false);
+        setShowVfsTree(true);
+        scrollTreePathIntoView(target.normalized_path || target.path);
+      } else {
+        setSelectedFilePath(row.normalized_path || row.path);
+        setCenterViewMode('sandbox');
+        setShowVfsTree(true);
+      }
     },
     [vfsFiles, handleSelectFile]
   );
@@ -924,7 +1188,9 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         const data = await res.json();
         loadedLoupeKeyRef.current = '';
         inFlightLoupeKeyRef.current = '';
+        loadedDatasetKeyRef.current = '';
         applyWorkspacePayload(data);
+        void fetchBundleDataset(true);
         setPreviewKey((k) => k + 1);
       }
     } finally {
@@ -932,20 +1198,28 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     }
   };
 
-  const handleSaveFile = async (overrideLines?: string[]) => {
+  const handleSaveFile = async (overrideContent?: string) => {
     if (!activeFile) return;
     setIsSavingFile(true);
+    const nextText = overrideContent !== undefined ? overrideContent : editorContent;
     try {
       const res = await fetch(`${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/file`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: activeFile.normalized_path || activeFile.path, content: (overrideLines || editorLines).join('\n') }),
+        body: JSON.stringify({ path: activeFile.normalized_path || activeFile.path, content: nextText }),
       });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.vfs_files)) setVfsFiles(data.vfs_files);
         if (Array.isArray(data.diagnostics)) setDiagnostics(data.diagnostics);
+        if (data.file_diagnostics_counts && typeof data.file_diagnostics_counts === 'object') {
+          setFileDiagCounts(data.file_diagnostics_counts);
+        }
         if (data.compilation_summary) setCompilationSummary(data.compilation_summary);
+        fileAstCacheRef.current.clear();
+        loadedDatasetKeyRef.current = '';
+        setWorkspaceVersion((v) => v + 1);
+        void fetchBundleDataset(true);
         setIsDirty(false);
         setPreviewKey((k) => k + 1);
         onDocumentUpdated?.();
@@ -955,168 +1229,56 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     }
   };
 
-  const diagnosticsByFile = useMemo(() => {
-    const map = new Map<string, CompilerDiagnostic[]>();
-    for (const d of diagnostics) {
-      const key = normalizeRelPath(d.file);
-      const list = map.get(key) || [];
-      list.push(d);
-      map.set(key, list);
-    }
-    return map;
-  }, [diagnostics]);
-
-  const activeFileDiagnosticsByLine = useMemo(() => {
-    const map = new Map<number, CompilerDiagnostic[]>();
-    if (!activeFileKey) return map;
-    for (const d of diagnosticsByFile.get(activeFileKey) || []) {
-      const ln = d.line || 1;
-      const arr = map.get(ln) || [];
-      arr.push(d);
-      map.set(ln, arr);
-    }
-    return map;
-  }, [activeFileKey, diagnosticsByFile]);
-
-  const filteredVfsFiles = useMemo(() => {
-    const q = fileSearchQuery.trim().toLowerCase();
-    return q ? vfsFiles.filter((f) => (f.normalized_path || f.path).toLowerCase().includes(q)) : vfsFiles;
-  }, [vfsFiles, fileSearchQuery]);
+  // Free-text token extracted from VFS search bar -> highlights matches inside Monaco & Minimap!
+  const vfsFreeSearchTerm = useMemo(() => {
+    const tokens = tokenizeSearchQuery(fileSearchQuery);
+    return tokens.find((t) => !t.includes(':') && !/[><=]/.test(t)) || '';
+  }, [fileSearchQuery]);
 
   const sandboxSrcDoc = useMemo(
-    () => buildSandboxPreviewHtml({ vfsFiles, editorLines, activeFile, errorCount: diagnostics.length }),
-    [vfsFiles, editorLines, activeFile, diagnostics.length]
+    () => buildSandboxPreviewHtml({ vfsFiles, editorLines, activeFile, errorCount: selectedFileDiagnostics.length }),
+    [vfsFiles, editorLines, activeFile, selectedFileDiagnostics.length]
   );
 
   const diffChangedCount = ocrScores?.counts?.changed_lines ?? diffFiles.reduce((a, b) => a + b.changed_lines_count, 0);
+  const showLeftTreePane = showVfsTree && centerViewMode !== 'table';
 
   return (
     <div className="analyzer-sandbox-workspace" data-testid="analyzer-sandbox-workspace">
-      {/* Left Pane: VFS File Tree (collapsible in simultaneous mode since Left Explorer already lists every file) */}
-      {showVfsTree && (
-      <aside className="analyzer-left-pane" style={{ width: compactMode ? '210px' : '260px', flexShrink: 0 }}>
-        <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <FolderTree size={13} color="#38bdf8" />
-            <span>VFS File Tree ({vfsFiles.length})</span>
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={handleRunAnalyzerPipeline}
-            disabled={isRunningAnalyzerDag}
-            data-testid="run-precompile-check-btn"
-            style={{ padding: '2px 8px', fontSize: '10px' }}
-            title="Run Phase III: Pre-Compile OCR Auto-Fix, Part→File→Gutter Lineage, TS AST Compile Check & Dual Scoring"
-          >
-            {isRunningAnalyzerDag ? <RotateCw size={10} className="spin" /> : <Play size={10} />}
-            <span>{isRunningAnalyzerDag ? 'Running...' : 'Pre-Fix & Check'}</span>
-          </button>
-        </div>
-
-        <div className="filter-bar" style={{ padding: '6px 10px' }}>
-          <Search size={12} color="#8b949e" />
-          <input
-            type="text"
-            className="search-input"
-            placeholder="Filter VFS files..."
-            value={fileSearchQuery}
-            onChange={(e) => setFileSearchQuery(e.target.value)}
-            style={{ padding: '4px 8px', fontSize: '11px' }}
+      {/* Left Pane: Nested VFS Branch Hierarchy Tree (hidden in full-width Table View) */}
+      {showLeftTreePane && (
+        <div className="analyzer-vfs-tree-column" style={{ width: compactMode ? '238px' : '296px', flexShrink: 0 }}>
+          <VfsBranchHierarchyTree
+            vfsFiles={vfsFiles}
+            datasetRows={datasetRows}
+            diagnosticsByFile={diagnosticsByFile}
+            fileDiagCounts={fileDiagCounts}
+            diffCountsByPath={diffCountsByPath}
+            selectedFilePath={selectedFilePath}
+            searchQuery={fileSearchQuery}
+            onChangeSearchQuery={setFileSearchQuery}
+            scopeFilter={vfsScopeFilter}
+            onChangeScopeFilter={setVfsScopeFilter}
+            isLoading={isLoadingWorkspace}
+            isRunningPreFix={isRunningAnalyzerDag}
+            onSelectFile={(file, opts) => {
+              handleSelectFile(
+                file,
+                1,
+                opts?.openDiff ? 'sandbox' : undefined,
+                null,
+                true,
+                opts?.openDiff !== undefined ? opts.openDiff : undefined
+              );
+            }}
+            onRunPreFix={handleRunAnalyzerPipeline}
+            onCollapseTree={() => setShowVfsTree(false)}
+            projectId={effectivePid}
           />
         </div>
-
-        {tagParseReport && (
-          <details className="ui-disclosure" style={{ margin: '6px 6px 2px', borderRadius: '6px' }}>
-            <summary className="ui-disclosure-summary" style={{ padding: '4px 8px', fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
-              <span>
-                Markers {tagParseReport.markers_summary?.paired_markers_count ?? tagParseReport.total_files ?? 0}/{tagParseReport.markers_summary?.total_start_markers ?? tagParseReport.total_files ?? 0}
-              </span>
-              <span style={{ color: 'var(--color-primary)' }}>{tagParseReport.repaired_tags_count ?? 0} healed</span>
-            </summary>
-            {tagParseReport.distinct_metrics_summary && (
-              <div className="ui-disclosure-body" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9.5px', fontFamily: 'var(--font-mono)', padding: '5px 8px', color: 'var(--text-muted)' }}>
-                <span>Size <strong>{tagParseReport.distinct_metrics_summary.size_matched_count}/{tagParseReport.distinct_metrics_summary.total_files}</strong></span>
-                <span>Lines <strong>{tagParseReport.distinct_metrics_summary.lines_matched_count}/{tagParseReport.distinct_metrics_summary.total_files}</strong></span>
-                <span>Chars <strong>{tagParseReport.distinct_metrics_summary.chars_matched_count}/{tagParseReport.distinct_metrics_summary.total_files}</strong></span>
-              </div>
-            )}
-          </details>
-        )}
-
-        <div
-          ref={vfsTreeRef}
-          className="vfs-file-list pane-scrollable-with-buffer"
-          onScroll={(e) => {
-            savedVfsTreeScrollTopRef.current = e.currentTarget.scrollTop;
-            saveAnalyzerSandboxState(effectivePid, { vfsTreeScrollTop: e.currentTarget.scrollTop });
-          }}
-        >
-          {isLoadingWorkspace && vfsFiles.length === 0 ? (
-            <div style={{ padding: '24px 12px', textAlign: 'center', color: '#8b949e', fontSize: '11px' }}>Loading VFS workspace...</div>
-          ) : filteredVfsFiles.length === 0 ? (
-            <div style={{ padding: '24px 14px', textAlign: 'center', color: '#8b949e', fontSize: '11.5px' }}>
-              <p style={{ marginBottom: '8px' }}>No VFS files parsed yet.</p>
-              <button type="button" className="btn btn-sm btn-primary" onClick={handleRunAnalyzerPipeline} disabled={isRunningAnalyzerDag} style={{ margin: '0 auto' }}>
-                <Sparkles size={11} />
-                <span>Extract VFS from Markdown</span>
-              </button>
-            </div>
-          ) : (
-            filteredVfsFiles.map((file) => {
-              const normPath = normalizeRelPath(file.normalized_path || file.path);
-              const isSelected = normPath === normalizeRelPath(selectedFilePath);
-              const fileDiags = diagnosticsByFile.get(normPath) || [];
-              const hasErrors = fileDiags.length > 0;
-              const isTagHealed = file.tag_status && file.tag_status !== 'valid' && file.tag_status !== 'ok';
-
-              return (
-                <div key={normPath} data-vfs-tree-path={normPath} className={`vfs-file-item ${isSelected ? 'active' : ''}`} onClick={() => handleSelectFile(file, 1)}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', width: '100%' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
-                      <FileCode size={12} color={hasErrors ? 'var(--color-danger)' : isSelected ? 'var(--color-primary)' : 'var(--color-cyan)'} style={{ flexShrink: 0 }} />
-                      <span
-                        style={{ fontSize: '11.5px', fontFamily: 'var(--font-mono)', color: isSelected ? 'var(--text-main)' : 'var(--text-secondary)', fontWeight: isSelected ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                        title={
-                          `${normPath}\n` +
-                          `• Size: ${file.actual_size ?? 0}/${file.expected_size ?? file.size ?? 0}B · Lines: ${file.actual_lines}/${file.expected_lines} · Chars: ${file.actual_chars ?? 0}/${file.expected_chars ?? 0}\n` +
-                          ((file.pre_compile_fixes_count ?? 0) > 0 ? `• Pre-compile fixes: ${file.pre_compile_fixes_count}` : '• Clean extraction')
-                        }
-                      >
-                        {normPath}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                      {(file.pre_compile_fixes_count ?? 0) > 0 && (
-                        <span
-                          style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', cursor: 'pointer' }}
-                          title={`${file.pre_compile_fixes_count} pre-compile OCR fix(es) — click for diff`}
-                          onClick={(e) => { e.stopPropagation(); handleSelectFile(file, 1, 'diff'); }}
-                        >
-                          Δ{file.pre_compile_fixes_count}
-                        </span>
-                      )}
-                      {hasErrors ? (
-                        <span className="vfs-status-badge error" title={`${fileDiags.length} TS Compiler Error(s)`}>
-                          <XCircle size={10} /><span>{fileDiags.length}</span>
-                        </span>
-                      ) : isTagHealed ? (
-                        <span className="vfs-status-badge healed" title={`Tag status: ${file.tag_status}`}><AlertTriangle size={10} /></span>
-                      ) : (
-                        <CheckCircle2 size={11} color="var(--color-primary)" style={{ opacity: 0.7 }} />
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </aside>
       )}
 
-      {/* Center Pane: Dual Score Dashboard + 4-Tab Switcher + Loupe + Surface + Inline MD/Scan Dock */}
+      {/* Center Pane: Dual Score Dashboard + Sandbox / Table Switcher + Monaco / Table / Bridge / Diff / Lineage */}
       <main className="analyzer-center-pane">
         <DualScoreDashboardBar
           scores={ocrScores}
@@ -1127,23 +1289,55 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
 
         <div className="panel-header analyzer-center-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
-            <button
-              type="button"
-              className="ui-icon-btn"
-              onClick={() => setShowVfsTree((v) => !v)}
-              data-testid="analyzer-toggle-vfs-tree-btn"
-              style={showVfsTree ? { color: 'var(--color-cyan)', borderColor: 'rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.1)' } : undefined}
-              title={showVfsTree ? 'Hide internal VFS tree' : `Show VFS file tree (${vfsFiles.length} files)`}
-            >
-              <FolderTree size={11} />
-              <span>VFS ({vfsFiles.length})</span>
-            </button>
-            <div className="analyzer-mode-tabs" role="tablist" aria-label="Analyzer Views">
+            {centerViewMode !== 'table' && (
+              <button
+                type="button"
+                className="ui-icon-btn"
+                onClick={() => setShowVfsTree((v) => !v)}
+                data-testid="analyzer-toggle-vfs-tree-btn"
+                style={showVfsTree ? { color: 'var(--color-cyan)', borderColor: 'rgba(56, 189, 248, 0.4)', background: 'rgba(56, 189, 248, 0.1)' } : undefined}
+                title={showVfsTree ? 'Hide VFS Branch Hierarchy tree' : `Show VFS Branch Hierarchy (${vfsFiles.length} files)`}
+              >
+                <FolderTree size={11} />
+                <span>VFS ({vfsFiles.length})</span>
+              </button>
+            )}
+
+            {/* Primary View Switch: Sandbox (VFS + Monaco) <-> Bundle Table View */}
+            <div className="analyzer-primary-view-switch" role="tablist" aria-label="Sandbox or Table View">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerViewMode === 'sandbox'}
+                className={`analyzer-mode-tab primary-mode ${centerViewMode === 'sandbox' ? 'active' : ''}`}
+                onClick={() => setCenterViewMode('sandbox')}
+                data-testid="analyzer-view-sandbox"
+                title="VFS Branch Hierarchy Tree + Monaco Editor with Minimap line emphasis & selected-file AST errors"
+              >
+                <Code2 size={11} />
+                <span>{compactMode ? 'Sandbox' : 'Sandbox (VFS + Monaco)'}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerViewMode === 'table'}
+                className={`analyzer-mode-tab primary-mode ${centerViewMode === 'table' ? 'active' : ''}`}
+                onClick={() => setCenterViewMode('table')}
+                data-testid="analyzer-view-table"
+                title="Bundle Markdown Table View: search hydration attributes, filter, sort, group & roll up variances"
+              >
+                <Table2 size={11} />
+                <span>Table View</span>
+                <span className="analyzer-tab-count cyan">{datasetRows.length}</span>
+              </button>
+            </div>
+
+            {/* Secondary Correlation / Diff / Lineage Tools */}
+            <div className="analyzer-mode-tabs" role="tablist" aria-label="Analyzer Secondary Views">
               {([
-                { id: 'bridge', label: compactMode ? 'Bridge' : 'MD ↔ VFS Bridge', icon: Link2, count: rootCauseAnalyses.length || null, countCls: 'amber' },
-                { id: 'editor', label: compactMode ? 'Editor' : 'VFS Editor', icon: Code2, count: null, countCls: '' },
-                { id: 'diff', label: compactMode ? 'Diff' : 'OCR Diff', icon: GitCompare, count: diffFiles.length > 0 ? diffChangedCount : null, countCls: 'emerald' },
-                { id: 'lineage', label: compactMode ? 'Lineage' : 'Lineage Map', icon: Network, count: (hierarchicalLineMap?.bundle?.total_parts ?? 0) > 0 ? `${hierarchicalLineMap?.bundle?.total_parts}P` : null, countCls: 'purple' },
+                { id: 'bridge', label: 'Bridge', icon: Link2, count: rootCauseAnalyses.length || null, countCls: 'amber' },
+                { id: 'diff', label: 'Diff', icon: GitCompare, count: diffFiles.length > 0 ? diffChangedCount : null, countCls: 'emerald' },
+                { id: 'lineage', label: 'Lineage', icon: Network, count: (hierarchicalLineMap?.bundle?.total_parts ?? 0) > 0 ? `${hierarchicalLineMap?.bundle?.total_parts}P` : null, countCls: 'purple' },
               ] as const).map((t) => {
                 const Icon = t.icon;
                 return (
@@ -1166,7 +1360,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-            {!compactMode && (
+            {centerViewMode !== 'table' && !compactMode && (
               <button
                 type="button"
                 className="ui-icon-btn"
@@ -1179,19 +1373,21 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                 <span>MD + Scanned</span>
               </button>
             )}
-            <button
-              type="button"
-              className="ui-icon-btn"
-              onClick={() => {
-                if (showInlineMdScanPanel) { setShowInlineMdScanPanel(false); setShowLoupe(true); }
-                else setShowLoupe((v) => !v);
-              }}
-              style={showLoupe && !showInlineMdScanPanel ? { color: 'var(--color-cyan)', borderColor: 'rgba(96, 165, 250, 0.4)', background: 'var(--color-cyan-soft)' } : undefined}
-              title="Toggle compact Original Screen Capture Loupe for currently focused line"
-            >
-              <Eye size={11} />
-              <span>Loupe</span>
-            </button>
+            {centerViewMode !== 'table' && (
+              <button
+                type="button"
+                className="ui-icon-btn"
+                onClick={() => {
+                  if (showInlineMdScanPanel) { setShowInlineMdScanPanel(false); setShowLoupe(true); }
+                  else setShowLoupe((v) => !v);
+                }}
+                style={showLoupe && !showInlineMdScanPanel ? { color: 'var(--color-cyan)', borderColor: 'rgba(96, 165, 250, 0.4)', background: 'var(--color-cyan-soft)' } : undefined}
+                title="Toggle compact Original Screen Capture Loupe for currently focused line"
+              >
+                <Eye size={11} />
+                <span>Loupe</span>
+              </button>
+            )}
             {!compactMode && onOpenFileAudit && activeFile && (
               <button
                 type="button"
@@ -1212,64 +1408,33 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               data-testid="analyzer-toggle-diagnostics-btn"
               style={
                 showDiagnosticsPane
-                  ? { color: diagnostics.length > 0 ? '#fca5a5' : 'var(--color-primary)', borderColor: diagnostics.length > 0 ? 'rgba(248, 113, 113, 0.45)' : 'var(--color-primary-border)', background: diagnostics.length > 0 ? 'rgba(248, 113, 113, 0.12)' : 'var(--color-primary-soft)' }
-                  : diagnostics.length > 0
+                  ? { color: selectedFileDiagnostics.length > 0 ? '#fca5a5' : 'var(--color-primary)', borderColor: selectedFileDiagnostics.length > 0 ? 'rgba(248, 113, 113, 0.45)' : 'var(--color-primary-border)', background: selectedFileDiagnostics.length > 0 ? 'rgba(248, 113, 113, 0.12)' : 'var(--color-primary-soft)' }
+                  : selectedFileDiagnostics.length > 0
                     ? { color: '#fca5a5', borderColor: 'rgba(248, 113, 113, 0.35)' }
                     : undefined
               }
-              title={showDiagnosticsPane ? 'Hide AST Diagnostics & Preview pane' : `Show AST Diagnostics (${diagnostics.length}) & Live Sandbox Preview`}
+              title={`Selected file AST errors: ${selectedFileDiagnostics.length} (Project total: ${diagnostics.length}). Click to toggle AST & Live Preview side panel.`}
             >
               <Terminal size={11} />
-              <span>AST ({diagnostics.length})</span>
+              <span>File AST ({selectedFileDiagnostics.length})</span>
             </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => handleSaveFile()}
-              disabled={!activeFile || isSavingFile}
-              style={{ padding: '2px 8px', fontSize: '10.5px', height: '22px' }}
-              title="Save edits to Sandbox VFS + state.document_lines and run incremental TypeScript AST check"
-            >
-              <Save size={11} />
-              <span>{isSavingFile ? 'Validating...' : (compactMode ? 'Save' : 'Save & Check AST')}</span>
-            </button>
+            {centerViewMode !== 'table' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => handleSaveFile()}
+                disabled={!activeFile || isSavingFile}
+                style={{ padding: '2px 8px', fontSize: '10.5px', height: '22px' }}
+                title="Save edits to Sandbox VFS + state.document_lines and run incremental TypeScript AST check"
+              >
+                <Save size={11} />
+                <span>{isSavingFile ? 'Validating...' : 'Save'}</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {centerViewMode === 'editor' && activeFile && (
-          <div className="ui-compact-bar" style={{ padding: '3px 10px', fontFamily: 'var(--font-mono)', fontSize: '10.5px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-              <span style={{ color: 'var(--text-main)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeFile.normalized_path || activeFile.path}
-              </span>
-              {(activeFile.ext || activeFile.path) && (
-                <span className="ui-pill" style={{ fontSize: '9px', padding: '0 5px', textTransform: 'uppercase', opacity: 0.85 }} title={`File type: ${activeFile.ext || activeFile.path.split('/').pop()}`}>
-                  {(activeFile.ext || '').replace(/^\./, '') || activeFile.path.split('/').pop()}
-                </span>
-              )}
-              {activeFile.renamed_from && (
-                <span className="ocr-renamed-pill" title={`Auto-repaired from OCR filename ${activeFile.renamed_from}`}>from {activeFile.renamed_from}</span>
-              )}
-              {isDirty && <span style={{ color: 'var(--color-warning)', fontWeight: 700 }}>&bull; Modified</span>}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, color: 'var(--text-muted)', fontSize: '10px' }}>
-              <span title={`Tracked CODESCAN boundaries: START L${activeFile.tag_start_md_line ?? activeFile.start_md_line} -> END L${activeFile.end_md_line}`}>
-                P{activeFile.part_number ?? 1} &middot; MD L{activeFile.tag_start_md_line ?? activeFile.start_md_line}&ndash;{activeFile.end_md_line}
-              </span>
-              {activeFile.tag_status !== 'generated' && (
-                <span
-                  className={`ui-pill ${activeFile.lines_matches ? 'ui-pill-primary' : 'ui-pill-warning'}`}
-                  style={{ fontSize: '9.5px', padding: '0 5px' }}
-                  title={`Size: ${activeFile.actual_size ?? 0}/${activeFile.expected_size ?? activeFile.size ?? 0}B · Lines: ${activeFile.actual_lines}/${activeFile.expected_lines} · Chars: ${activeFile.actual_chars ?? 0}/${activeFile.expected_chars ?? 0}`}
-                >
-                  {activeFile.actual_lines}/{activeFile.expected_lines}L
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-
-        {showLoupe && !showInlineMdScanPanel && activeFile && (
+        {showLoupe && !showInlineMdScanPanel && activeFile && centerViewMode !== 'table' && (
           <CaptureLoupeBar
             activeFile={activeFile}
             activePartNumber={activePartNumber}
@@ -1288,7 +1453,17 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           />
         )}
 
-        {centerViewMode === 'bridge' ? (
+        {centerViewMode === 'table' ? (
+          <AnalyzerBundleTableView
+            bundleName={bundleDisplayName}
+            parts={datasetParts}
+            rows={datasetRows}
+            selectedFilePath={selectedFilePath}
+            isLoading={isLoadingDataset && datasetRows.length === 0}
+            onOpenFileInSandbox={handleOpenDatasetRowInSandbox}
+            onInspectSourceGutter={onInspectSourceGutter}
+          />
+        ) : centerViewMode === 'bridge' ? (
           <ReproducedMdVfsBridgePanel
             apiBase={apiBase}
             projectId={effectivePid}
@@ -1318,7 +1493,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             activeFilePath={activeFile ? activeFile.normalized_path || activeFile.path : ''}
             activeCategoryFilter={activeCategoryFilter}
             onClearCategoryFilter={() => setActiveCategoryFilter(null)}
-            onOpenFileInEditor={(fp, fln) => handleOpenPathInView(fp, fln, 'editor')}
+            onOpenFileInEditor={(fp, fln) => handleOpenPathInView(fp, fln, 'sandbox')}
             onInspectLoupe={handleInspectLoupeFromChild}
             onInspectSourceGutter={onInspectSourceGutter}
           />
@@ -1330,93 +1505,37 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             onInspectSourceGutter={onInspectSourceGutter}
           />
         ) : (
-          <div
-            ref={editorContainerRef}
-            className="monaco-vfs-editor pane-scrollable-with-buffer"
-            data-testid="monaco-vfs-editor"
-            onScroll={(e) => {
-              const nextTop = e.currentTarget.scrollTop;
-              savedEditorScrollTopRef.current = nextTop;
-              setEditorScrollTop(nextTop);
-              saveAnalyzerSandboxState(effectivePid, { editorScrollTop: nextTop });
+          <MonacoSandboxEditor
+            activeFile={activeFile}
+            content={editorContent}
+            rawContent={activeFileRawContent}
+            isDirty={isDirty}
+            isSaving={isSavingFile}
+            focusedFileLine={focusedFileLine}
+            syncScrollToken={syncScrollToken}
+            activePartNumber={activePartNumber}
+            resolvedGutterLine={resolvedActiveGutterLine}
+            resolvedBundleLine={currentGlobalMdLine}
+            resolvedFrameId={resolvedActiveFrameId}
+            activeFileLineMap={activeFileLineMap}
+            selectedFileDiagnostics={selectedFileDiagnostics}
+            isLoadingFileAst={Boolean(selectedFileAst?.loading)}
+            parsed100Pct={activeFileMetrics.parsed100Pct}
+            varianceKinds={activeFileMetrics.varianceKinds}
+            externalSearchTerm={vfsFreeSearchTerm}
+            diffMode={monacoDiffMode}
+            onToggleDiffMode={setMonacoDiffMode}
+            onChangeContent={(nextText) => {
+              setEditorContent(nextText);
+              setIsDirty(true);
             }}
-          >
-            {!activeFile ? (
-              <div style={{ padding: '40px', textAlign: 'center', color: '#8b949e' }}>Select a file from the VFS tree to inspect and edit in Monaco.</div>
-            ) : (() => {
-              const isVirtualized = editorLines.length > 350;
-              const edRowH = 24;
-              const edStart = isVirtualized ? Math.max(0, Math.floor(editorScrollTop / edRowH) - 35) : 0;
-              const edEnd = isVirtualized ? Math.min(editorLines.length - 1, Math.ceil((editorScrollTop + 780) / edRowH) + 35) : editorLines.length - 1;
-              const topPadPx = isVirtualized ? edStart * edRowH : 0;
-              const botPadPx = isVirtualized ? Math.max(0, (editorLines.length - 1 - edEnd) * edRowH) : 0;
-              const sliceLines = isVirtualized ? editorLines.slice(edStart, edEnd + 1) : editorLines;
-
-              return (
-                <>
-                  {topPadPx > 0 && <div aria-hidden="true" style={{ height: `${topPadPx}px` }} />}
-                  {sliceLines.map((lineText, localIdx) => {
-                    const idx = edStart + localIdx;
-                    const fileLn = idx + 1;
-                    const rec = activeFileLineMap[String(fileLn)];
-                    const globalLn = rec?.bundle_line || (activeFile.start_md_line + fileLn);
-                    const lineDiags = activeFileDiagnosticsByLine.get(fileLn) || [];
-                    const hasErr = lineDiags.length > 0;
-                    const recFixCount = rec
-                      ? (rec.fix_count ?? (Array.isArray(rec.fixes_applied) ? rec.fixes_applied.length : Number(rec.fixes_applied || 0)))
-                      : 0;
-                    const recFixRules = rec?.fix_rules || (Array.isArray(rec?.fixes_applied) ? rec.fixes_applied : []);
-
-                    return (
-                      <div key={fileLn} id={`monaco-line-${fileLn}`} className="monaco-line-block">
-                        <div
-                          className={`monaco-line-row ${focusedFileLine === fileLn ? 'focused' : ''} ${hasErr ? 'has-error' : ''} ${recFixCount > 0 ? 'has-ocr-fix' : ''}`}
-                          onClick={() => handleUserSelectEditorLine(fileLn, rec, globalLn)}
-                        >
-                          <span className="monaco-gutter-file-ln" title={`File Line ${fileLn}`}>{fileLn}</span>
-                          <span className="monaco-gutter-md-ln" title={`Part ${rec?.part_number ?? activeFile.part_number ?? 1}:Ln ${rec?.part_line ?? fileLn} • Bundle L${globalLn} • Gutter L${rec?.image_gutter_line ?? globalLn}`}>
-                            L{globalLn}
-                          </span>
-                          <span className="monaco-gutter-badges">
-                            {recFixCount > 0 && (
-                              <span className="monaco-fix-dot" title={`Auto-fixed (${recFixCount}): ${recFixRules.join(', ')}`} onClick={(e) => { e.stopPropagation(); setCenterViewMode('diff'); }}>
-                                ⚡
-                              </span>
-                            )}
-                            {rec?.col0_risk && <span className="monaco-col0-dot" title="Column-0 Lost-Indentation Risk Line">C0</span>}
-                          </span>
-                          <input
-                            type="text"
-                            className="monaco-line-input"
-                            value={lineText}
-                            onFocus={() => setFocusedFileLine(fileLn)}
-                            onChange={(e) => {
-                              const next = [...editorLines];
-                              next[idx] = e.target.value;
-                              setEditorLines(next);
-                              setIsDirty(true);
-                            }}
-                            onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveFile(); } }}
-                            spellCheck={false}
-                          />
-                        </div>
-                        {hasErr && lineDiags.map((d, dIdx) => (
-                          <div key={dIdx} className="monaco-inline-diagnostic">
-                            <AlertTriangle size={11} color="#f85149" />
-                            <span>[{formatDiagCode(d.code)}] Ln {d.line}:{d.column} — {d.message}</span>
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })}
-                  {botPadPx > 0 && <div aria-hidden="true" style={{ height: `${botPadPx}px` }} />}
-                </>
-              );
-            })()}
-          </div>
+            onCursorLineChange={handleMonacoCursorLineChange}
+            onSave={(override) => handleSaveFile(override)}
+            onInspectSourceGutter={onInspectSourceGutter}
+          />
         )}
 
-        {showInlineMdScanPanel && activeFile && (
+        {showInlineMdScanPanel && activeFile && centerViewMode !== 'table' && (
           <InlineMdAndScanSplitPanel
             apiBase={apiBase}
             projectId={effectivePid}
@@ -1449,26 +1568,28 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         )}
       </main>
 
-      {/* Right Pane: Tabbed Compiler Diagnostics & Live Sandbox Preview */}
+      {/* Right Pane: Isolated File / All Compiler Diagnostics & Live Sandbox Preview */}
       {showDiagnosticsPane && (
-      <SandboxRightPane
-        tab={rightPaneTab}
-        compactMode={compactMode}
-        onTabChange={setRightPaneTab}
-        diagnostics={diagnostics}
-        compilationSummary={compilationSummary}
-        vfsFilesCount={vfsFiles.length}
-        previewKey={previewKey}
-        sandboxSrcDoc={sandboxSrcDoc}
-        onReloadPreview={() => setPreviewKey((k) => k + 1)}
-        onSelectDiagnostic={(diag) => {
-          const targetFile = findVfsFile(vfsFiles, diag.file);
-          if (targetFile) handleSelectFile(targetFile, diag.line || 1, 'editor');
-          setShowLoupe(true);
-          if (diag.global_md_line) fetchLoupeForLine(diag.global_md_line, false, false);
-        }}
-        onInspectSourceGutter={onInspectSourceGutter}
-      />
+        <SandboxRightPane
+          tab={rightPaneTab}
+          compactMode={compactMode}
+          onTabChange={setRightPaneTab}
+          selectedFileDiagnostics={selectedFileDiagnostics}
+          allDiagnostics={diagnostics}
+          activeFileName={activeFileKey ? activeFileKey.split('/').pop() || activeFileKey : ''}
+          compilationSummary={compilationSummary}
+          vfsFilesCount={vfsFiles.length}
+          previewKey={previewKey}
+          sandboxSrcDoc={sandboxSrcDoc}
+          onReloadPreview={() => setPreviewKey((k) => k + 1)}
+          onSelectDiagnostic={(diag) => {
+            const targetFile = findVfsFile(vfsFiles, diag.file, undefined, { fuzzy: true });
+            if (targetFile) handleSelectFile(targetFile, diag.line || 1, 'sandbox', null, true, false);
+            setShowLoupe(true);
+            if (diag.global_md_line) fetchLoupeForLine(diag.global_md_line, false, false);
+          }}
+          onInspectSourceGutter={onInspectSourceGutter}
+        />
       )}
     </div>
   );

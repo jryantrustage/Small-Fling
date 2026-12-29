@@ -44,9 +44,12 @@ export const DualScoreDashboardBar: React.FC<DualScoreDashboardBarProps> = ({
     return null;
   }
 
-  const rawCol = scoreColor(scores.raw_ocr_score_pct);
-  const corrCol = scoreColor(scores.correction_score_pct);
-  const combCol = scoreColor(scores.combined_quality_score_pct);
+  const rawScorePct = Number(scores.raw_ocr_score_pct ?? 0);
+  const corrScorePct = Number(scores.correction_score_pct ?? 0);
+  const combScorePct = Number(scores.combined_quality_score_pct ?? 0);
+  const rawCol = scoreColor(rawScorePct);
+  const corrCol = scoreColor(corrScorePct);
+  const combCol = scoreColor(combScorePct);
   const sub = scores.sub_scores || ({} as OcrAndCorrectionScores['sub_scores']);
   const cnt = scores.counts || ({} as OcrAndCorrectionScores['counts']);
   const categoriesCount = Array.isArray(scores.category_breakdown) ? scores.category_breakdown.length : 0;
@@ -58,25 +61,25 @@ export const DualScoreDashboardBar: React.FC<DualScoreDashboardBarProps> = ({
         <div className="dual-score-compact-metrics">
           <span className="dual-score-inline-stat" title="Pre-fix raw OCR baseline">
             <span>Raw OCR</span>
-            <strong style={{ color: rawCol }}>{scores.raw_ocr_score_pct.toFixed(1)}%</strong>
+            <strong style={{ color: rawCol }}>{rawScorePct.toFixed(1)}%</strong>
             <span className="dual-score-grade-pill" style={{ color: rawCol, borderColor: `${rawCol}55`, background: `${rawCol}14` }}>
-              {scores.raw_ocr_grade}
+              {scores.raw_ocr_grade || 'A'}
             </span>
           </span>
           <ArrowRight size={11} color="var(--text-faint)" />
           <span className="dual-score-inline-stat" title={`${cnt.total_fixes_applied ?? 0} fixes (${cnt.pre_compile_fixes ?? 0} pre · ${cnt.ast_compile_heals ?? 0} AST)`}>
             <span>Fix</span>
-            <strong style={{ color: corrCol }}>{scores.correction_score_pct.toFixed(1)}%</strong>
+            <strong style={{ color: corrCol }}>{corrScorePct.toFixed(1)}%</strong>
             <span className="dual-score-grade-pill" style={{ color: corrCol, borderColor: `${corrCol}55`, background: `${corrCol}14` }}>
-              {scores.correction_grade}
+              {scores.correction_grade || 'A'}
             </span>
           </span>
           <span style={{ color: 'var(--text-faint)' }}>&middot;</span>
           <span className="dual-score-inline-stat" title={`${cnt.files_modified ?? 0}/${cnt.total_files ?? 0} files patched`}>
             <span>Combined</span>
-            <strong style={{ color: combCol }}>{scores.combined_quality_score_pct.toFixed(1)}%</strong>
+            <strong style={{ color: combCol }}>{combScorePct.toFixed(1)}%</strong>
             <span className="dual-score-grade-pill" style={{ color: combCol, borderColor: `${combCol}55`, background: `${combCol}14` }}>
-              {scores.combined_grade}
+              {scores.combined_grade || 'A'}
             </span>
           </span>
           <span style={{ color: 'var(--text-faint)' }}>&middot;</span>

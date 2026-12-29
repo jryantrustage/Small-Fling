@@ -14,15 +14,19 @@ on the primary capture phone (Pixel 8 Display #0).
 """
 
 import asyncio
+import json
 import math
 import os
 import re
 import shlex
 import socket
+import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import config
 import db
 from services import adb_service as adb
 from services import state
@@ -46,7 +50,7 @@ ACTION_PIPELINE_STATUS_UPDATE = "com.rehydrate.app.action.PIPELINE_STATUS_UPDATE
 # FLAG_RECEIVER_INCLUDE_BACKGROUND (0x01000000) | FLAG_INCLUDE_STOPPED_PACKAGES (0x00000020)
 BROADCAST_WAKE_FLAGS = "0x01000020"
 
-PIXEL_10_KEYS = ("pixel_10", "mustang", "frankel", "63100", "192.168.86.81")
+PIXEL_10_KEYS = ("pixel_10", "mustang", "frankel", "63100", "192.168.86.81", "192.168.86.99")
 PIXEL_8_KEYS = ("pixel_8", "husky", "shiba", "39101", "192.168.86.85", "192.168.86.98")
 
 CAPTURE_PHASE_NODES = frozenset({
@@ -95,12 +99,22 @@ NODE_FRIENDLY_LABELS: Dict[str, str] = {
 }
 
 
+_init_env_devices = config.get_device_env_config()
+
 monitor_config: Dict[str, Any] = {
     "enabled": True,
     "secondary_alerts_enabled": True,
     "secondary_status_updates_enabled": True,
-    "secondary_device_model": "pixel_10",
-    "secondary_device_serial": "",
+    "secondary_device_name": _init_env_devices["secondary"]["name"] or "Pixel 10 Pro XL",
+    "secondary_device_model": _init_env_devices["secondary"]["model"] or "pixel_10",
+    "secondary_device_host": _init_env_devices["secondary"]["host"],
+    "secondary_device_port": _init_env_devices["secondary"]["port"],
+    "secondary_device_serial": _init_env_devices["secondary"]["serial"],
+    "primary_device_name": _init_env_devices["primary"]["name"] or "Pixel 8 Pro",
+    "primary_device_model": _init_env_devices["primary"]["model"] or "pixel_8",
+    "primary_device_host": _init_env_devices["primary"]["host"],
+    "primary_device_port": _init_env_devices["primary"]["port"],
+    "primary_device_serial": _init_env_devices["primary"]["serial"],
     "primary_overlay_enabled": True,
     "auto_start_primary_overlay": True,
     "capture_delay_threshold_burst_s": 60.0,
@@ -136,9 +150,12 @@ monitor_runtime: Dict[str, Any] = {
     "last_overlay_payload_sig": None,
     "last_overlay_push_mono": 0.0,
     "primary_serial": None,
+    "primary_model": None,
+    "primary_connected": False,
     "secondary_serial": None,
     "secondary_model": None,
     "secondary_connected": False,
+    "available_devices": [],
     "last_evaluation": {},
     "alert_history": [],
 }
@@ -2336,37 +2353,77 @@ def _device_matches_model(dev: Dict[str, Any], model_pref: str) -> bool:
     blob = " ".join(
         str(dev.get(k) or "") for k in ("serial", "model", "displayName", "raw", "product", "device")
     ).lower()
-    keys = PIXEL_10_KEYS if "10" in str(model_pref).lower() else PIXEL_8_KEYS
-    return any(k in blob for k in keys)
+    env_devs = config.get_device_env_config()
+    if "10" in str(model_pref).lower():
+        keys = list(PIXEL_10_KEYS)
+        if env_devs["secondary"]["host"]:
+            keys.append(env_devs["secondary"]["host"].lower())
+        if env_devs["secondary"]["serial"]:
+            keys.append(env_devs["secondary"]["serial"].lower())
+    else:
+        keys = list(PIXEL_8_KEYS)
+        if env_devs["primary"]["host"]:
+            keys.append(env_devs["primary"]["host"].lower())
+        if env_devs["primary"]["serial"]:
+            keys.append(env_devs["primary"]["serial"].lower())
+    return any(k and k in blob for k in keys)
+
+
+def _match_device_by_target(devices: List[Dict[str, Any]], target_serial: str, target_host: str = "") -> Optional[Dict[str, Any]]:
+    t_ser = str(target_serial or "").strip()
+    t_host = str(target_host or "").strip()
+    if not t_host and t_ser and ":" in t_ser and not t_ser.startswith("adb-"):
+        t_host = t_ser.split(":", 1)[0].strip()
+
+    if t_ser:
+        exact = next((d for d in devices if str(d.get("serial") or "").strip() == t_ser and d.get("status", "device") == "device"), None)
+        if exact:
+            return exact
+    if t_host:
+        by_host = next(
+            (d for d in devices if str(d.get("serial") or "").startswith(f"{t_host}:") and d.get("status", "device") == "device"),
+            None,
+        )
+        if by_host:
+            return by_host
+    return None
 
 
 async def resolve_primary_and_secondary_devices() -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     """
     Resolves:
-      - primary_serial: active capture phone (typically Pixel 8)
-      - secondary_device: connected secondary alert device (typically Pixel 10),
+      - primary_serial: active capture phone (typically Pixel 8), honoring `.env` PRIMARY_DEVICE_*
+      - secondary_device: connected secondary alert device (typically Pixel 10), honoring `.env` SECONDARY_DEVICE_*,
         discovered independently of `adb.disabled_devices` (read-only alert broadcasts only).
     """
-    primary_serial = await adb.get_active_adb_serial()
+    env_devs = config.get_device_env_config()
     devs_res = await adb.list_adb_devices()
     devices = list((devs_res or {}).get("devices") or [])
+    online_devices = [d for d in devices if str(d.get("status") or "device").lower() == "device"]
+
+    explicit_pri_ser = str(monitor_config.get("primary_device_serial") or env_devs["primary"]["serial"] or "").strip()
+    explicit_pri_host = str(monitor_config.get("primary_device_host") or env_devs["primary"]["host"] or "").strip()
+    primary_dev = _match_device_by_target(online_devices, explicit_pri_ser, explicit_pri_host)
+    primary_serial = primary_dev.get("serial") if primary_dev else await adb.get_active_adb_serial()
+    if not primary_dev and primary_serial:
+        primary_dev = next((d for d in online_devices if d.get("serial") == primary_serial), None)
 
     primary_is_p8 = bool(
         primary_serial
         and (
             any(k in primary_serial.lower() for k in PIXEL_8_KEYS)
+            or (explicit_pri_host and explicit_pri_host in primary_serial)
             or "8" in str(getattr(adb, "current_device_model", "")).lower()
         )
     )
-    pref_model = str(monitor_config.get("secondary_device_model") or "pixel_10").strip().lower()
-    explicit_sec = str(monitor_config.get("secondary_device_serial") or "").strip()
+    pref_model = str(monitor_config.get("secondary_device_model") or env_devs["secondary"]["model"] or "pixel_10").strip().lower()
+    explicit_sec_ser = str(monitor_config.get("secondary_device_serial") or env_devs["secondary"]["serial"] or "").strip()
+    explicit_sec_host = str(monitor_config.get("secondary_device_host") or env_devs["secondary"]["host"] or "").strip()
 
-    secondary_dev: Optional[Dict[str, Any]] = None
-    if explicit_sec:
-        secondary_dev = next((d for d in devices if d.get("serial") == explicit_sec), None)
+    secondary_dev: Optional[Dict[str, Any]] = _match_device_by_target(online_devices, explicit_sec_ser, explicit_sec_host)
 
     if not secondary_dev:
-        for d in devices:
+        for d in online_devices:
             ser = str(d.get("serial") or "")
             if not ser or ser == primary_serial:
                 continue
@@ -2378,14 +2435,191 @@ async def resolve_primary_and_secondary_devices() -> Tuple[Optional[str], Option
                 break
 
     monitor_runtime["primary_serial"] = primary_serial
+    monitor_runtime["primary_model"] = (
+        (primary_dev.get("displayName") or primary_dev.get("model") or monitor_config.get("primary_device_name"))
+        if primary_dev
+        else None
+    )
+    monitor_runtime["primary_connected"] = bool(primary_serial)
     monitor_runtime["secondary_serial"] = secondary_dev.get("serial") if secondary_dev else None
     monitor_runtime["secondary_model"] = (
-        (secondary_dev.get("displayName") or secondary_dev.get("model") or pref_model)
+        (secondary_dev.get("displayName") or secondary_dev.get("model") or monitor_config.get("secondary_device_name") or pref_model)
         if secondary_dev
         else None
     )
     monitor_runtime["secondary_connected"] = bool(secondary_dev)
+    monitor_runtime["available_devices"] = [
+        {
+            "serial": str(d.get("serial") or ""),
+            "model": str(d.get("model") or ""),
+            "displayName": str(d.get("displayName") or d.get("model") or d.get("serial") or ""),
+            "status": str(d.get("status") or "device"),
+        }
+        for d in devices
+        if d.get("serial")
+    ]
     return primary_serial, secondary_dev
+
+
+async def connect_monitor_device(
+    role: str = "secondary",
+    *,
+    name: Optional[str] = None,
+    model: Optional[str] = None,
+    host: Optional[str] = None,
+    port: Optional[str] = None,
+    serial: Optional[str] = None,
+    pairing_port: Optional[str] = None,
+    pairing_code: Optional[str] = None,
+    save_to_env: bool = True,
+    connect_now: bool = True,
+) -> Dict[str, Any]:
+    """
+    Designates primary or secondary device details, persists them to root `.env`,
+    optionally pairs via wireless ADB, runs `adb connect <host>:<port>`, refreshes
+    connected device state, and configures `adb reverse` when secondary connects.
+    """
+    norm_role = "secondary" if str(role or "").strip().lower() in ("secondary", "pixel_10", "p10", "monitor") else "primary"
+    env_before = config.get_device_env_config()[norm_role]
+
+    raw_host = str(host).strip() if host is not None else env_before["host"]
+    raw_port = str(port).strip() if port is not None else env_before["port"]
+    clean_host, clean_port = config.split_host_port(raw_host, raw_port)
+
+    raw_serial = str(serial).strip() if serial is not None else ""
+    if raw_serial and ":" in raw_serial and not raw_serial.startswith("adb-") and not clean_host:
+        clean_host, clean_port = config.split_host_port(raw_serial, clean_port)
+
+    target_addr = f"{clean_host}:{clean_port}" if (clean_host and clean_port) else (raw_serial or clean_host)
+    clean_name = str(name).strip() if (name is not None and str(name).strip()) else env_before["name"]
+    clean_model = str(model).strip() if (model is not None and str(model).strip()) else env_before["model"]
+
+    adb_bin = getattr(adb, "ADB_BIN", None) or getattr(config, "ADB_PATH", "adb") or "adb"
+    pair_output = ""
+    connect_output = ""
+    detected_model = ""
+    connected = False
+
+    async def _run_adb_cmd(args: List[str], timeout_s: float = 6.0) -> Tuple[int, str]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                str(adb_bin),
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            txt = ((out_b or b"") + b"\n" + (err_b or b"")).decode("utf-8", errors="ignore").strip()
+            return int(proc.returncode or 0), txt
+        except Exception as exc:
+            return 1, str(exc)
+
+    if connect_now and clean_host and pairing_port and pairing_code:
+        p_port = "".join(ch for ch in str(pairing_port) if ch.isdigit())
+        p_code = str(pairing_code).strip()
+        if p_port and p_code:
+            _, pair_output = await _run_adb_cmd(["pair", f"{clean_host}:{p_port}", p_code], timeout_s=10.0)
+
+    if connect_now and target_addr:
+        if ":" in target_addr and not target_addr.startswith("adb-"):
+            rc, connect_output = await _run_adb_cmd(["connect", target_addr], timeout_s=8.0)
+            low_out = connect_output.lower()
+            connected = rc == 0 and ("connected" in low_out or "already" in low_out) and "cannot connect" not in low_out and "failed" not in low_out
+        else:
+            # Explicit USB/mDNS serial — check if it is currently online
+            devs_check = await adb.list_adb_devices()
+            online_match = next(
+                (d for d in (devs_check.get("devices") or []) if d.get("serial") == target_addr and d.get("status", "device") == "device"),
+                None,
+            )
+            connected = bool(online_match)
+            connect_output = f"Device {target_addr} is online" if connected else f"Device {target_addr} not found in adb devices"
+
+        if connected:
+            m_rc, m_out = await _run_adb_cmd(["-s", target_addr, "shell", "getprop", "ro.product.model"], timeout_s=3.5)
+            if m_rc == 0 and m_out:
+                detected_model = m_out.splitlines()[0].strip()
+                if not name or not str(name).strip():
+                    clean_name = detected_model
+                low_det = detected_model.lower()
+                if not model or not str(model).strip():
+                    if "10" in low_det or "mustang" in low_det:
+                        clean_model = "pixel_10"
+                    elif "8" in low_det or "husky" in low_det:
+                        clean_model = "pixel_8"
+
+    effective_serial = target_addr or raw_serial
+
+    env_res = config.update_device_env_config(
+        norm_role,
+        name=clean_name,
+        model=clean_model,
+        host=clean_host,
+        port=clean_port,
+        serial=effective_serial,
+        persist_env=bool(save_to_env),
+    )
+
+    if norm_role == "secondary":
+        monitor_config["secondary_device_name"] = env_res["device"]["name"]
+        monitor_config["secondary_device_model"] = env_res["device"]["model"]
+        monitor_config["secondary_device_host"] = env_res["device"]["host"]
+        monitor_config["secondary_device_port"] = env_res["device"]["port"]
+        monitor_config["secondary_device_serial"] = env_res["device"]["serial"]
+        if connected and effective_serial:
+            await ensure_secondary_adb_reverse(effective_serial, port=int(getattr(config, "SERVER_PORT", 8000) or 8000))
+    else:
+        monitor_config["primary_device_name"] = env_res["device"]["name"]
+        monitor_config["primary_device_model"] = env_res["device"]["model"]
+        monitor_config["primary_device_host"] = env_res["device"]["host"]
+        monitor_config["primary_device_port"] = env_res["device"]["port"]
+        monitor_config["primary_device_serial"] = env_res["device"]["serial"]
+        if effective_serial:
+            adb.target_adb_serial = effective_serial
+            adb._active_serial_cache = effective_serial if connected else None
+            adb._active_serial_cache_ts = time.time() if connected else 0.0
+            adb.invalidate_device_info_cache()
+
+    # Keep scripts/.devices_cache.json in sync as well
+    try:
+        cache_file = config.PROJECT_ROOT / "scripts" / ".devices_cache.json"
+        cdata: Dict[str, Any] = {}
+        if cache_file.exists():
+            try:
+                cdata = json.loads(cache_file.read_text(encoding="utf-8"))
+            except Exception:
+                cdata = {}
+        if norm_role == "secondary" and effective_serial:
+            cdata["pixel_10_address"] = effective_serial
+        elif norm_role == "primary" and effective_serial:
+            cdata["pixel_8_address"] = effective_serial
+            cdata["last_address"] = effective_serial
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps(cdata, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+    await resolve_primary_and_secondary_devices()
+    if norm_role == "secondary":
+        connected = connected or bool(monitor_runtime.get("secondary_connected"))
+    else:
+        connected = connected or bool(monitor_runtime.get("primary_connected"))
+
+    snap = get_monitor_status_snapshot()
+    return {
+        "status": "ok" if (not connect_now or connected) else "error",
+        "connected": bool(connected),
+        "role": norm_role,
+        "address": target_addr,
+        "serial": effective_serial,
+        "detected_model": detected_model,
+        "pair_output": pair_output,
+        "adb_output": connect_output,
+        "saved_to_env": bool(save_to_env),
+        "env_keys": env_res.get("env_keys") or [],
+        "device": env_res.get("device") or {},
+        "monitor": snap,
+    }
 
 
 def build_broadcast_command(action: str, extras: Dict[str, Any]) -> str:
@@ -3237,19 +3471,32 @@ async def run_monitor_tick() -> Dict[str, Any]:
 def get_monitor_status_snapshot() -> Dict[str, Any]:
     ev = evaluate_data_driven_progress()
     ev_public = {k: v for k, v in ev.items() if k != "_mapped_files"}
+    env_devs = config.get_device_env_config()
     return {
         "status": "success",
         "config": dict(monitor_config),
         "backend_url": detect_local_backend_url(),
+        "env_devices": env_devs,
+        "available_devices": list(monitor_runtime.get("available_devices") or []),
         "primary_device": {
+            "connected": bool(monitor_runtime.get("primary_serial")),
             "serial": monitor_runtime.get("primary_serial"),
+            "name": monitor_config.get("primary_device_name") or env_devs["primary"]["name"],
+            "model": monitor_runtime.get("primary_model") or monitor_config.get("primary_device_model") or env_devs["primary"]["model"],
+            "host": monitor_config.get("primary_device_host") or env_devs["primary"]["host"],
+            "port": monitor_config.get("primary_device_port") or env_devs["primary"]["port"],
+            "configured_address": env_devs["primary"]["address"],
             "overlay_enabled": bool(monitor_config.get("primary_overlay_enabled", True)),
             "auto_start": bool(monitor_config.get("auto_start_primary_overlay", True)),
         },
         "secondary_device": {
             "connected": bool(monitor_runtime.get("secondary_connected")),
             "serial": monitor_runtime.get("secondary_serial"),
-            "model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
+            "name": monitor_config.get("secondary_device_name") or env_devs["secondary"]["name"],
+            "model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model") or env_devs["secondary"]["model"],
+            "host": monitor_config.get("secondary_device_host") or env_devs["secondary"]["host"],
+            "port": monitor_config.get("secondary_device_port") or env_devs["secondary"]["port"],
+            "configured_address": env_devs["secondary"]["address"],
             "alerts_enabled": bool(monitor_config.get("secondary_alerts_enabled", True)),
             "status_updates_enabled": bool(monitor_config.get("secondary_status_updates_enabled", True)),
         },
@@ -4842,9 +5089,53 @@ def update_monitor_config(patch: Dict[str, Any]) -> Dict[str, Any]:
     ):
         if bool_key in patch and patch[bool_key] is not None:
             monitor_config[bool_key] = bool(patch[bool_key])
-    for str_key in ("secondary_device_model", "secondary_device_serial"):
+    for str_key in (
+        "secondary_device_name",
+        "secondary_device_model",
+        "secondary_device_host",
+        "secondary_device_port",
+        "secondary_device_serial",
+        "primary_device_name",
+        "primary_device_model",
+        "primary_device_host",
+        "primary_device_port",
+        "primary_device_serial",
+    ):
         if str_key in patch and patch[str_key] is not None:
             monitor_config[str_key] = str(patch[str_key]).strip()
+
+    persist_env = bool(patch.get("save_to_env", True))
+    if any(k.startswith("secondary_device_") for k in patch):
+        sec_res = config.update_device_env_config(
+            "secondary",
+            name=patch.get("secondary_device_name"),
+            model=patch.get("secondary_device_model"),
+            host=patch.get("secondary_device_host"),
+            port=patch.get("secondary_device_port"),
+            serial=patch.get("secondary_device_serial"),
+            persist_env=persist_env,
+        )
+        monitor_config["secondary_device_name"] = sec_res["device"]["name"]
+        monitor_config["secondary_device_model"] = sec_res["device"]["model"]
+        monitor_config["secondary_device_host"] = sec_res["device"]["host"]
+        monitor_config["secondary_device_port"] = sec_res["device"]["port"]
+        monitor_config["secondary_device_serial"] = sec_res["device"]["serial"]
+
+    if any(k.startswith("primary_device_") for k in patch):
+        pri_res = config.update_device_env_config(
+            "primary",
+            name=patch.get("primary_device_name"),
+            model=patch.get("primary_device_model"),
+            host=patch.get("primary_device_host"),
+            port=patch.get("primary_device_port"),
+            serial=patch.get("primary_device_serial"),
+            persist_env=persist_env,
+        )
+        monitor_config["primary_device_name"] = pri_res["device"]["name"]
+        monitor_config["primary_device_model"] = pri_res["device"]["model"]
+        monitor_config["primary_device_host"] = pri_res["device"]["host"]
+        monitor_config["primary_device_port"] = pri_res["device"]["port"]
+        monitor_config["primary_device_serial"] = pri_res["device"]["serial"]
     for float_key, lo, hi in (
         ("capture_delay_threshold_burst_s", 15.0, 900.0),
         ("capture_delay_threshold_coupled_s", 30.0, 1200.0),

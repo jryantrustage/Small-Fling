@@ -572,6 +572,10 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
                   <span className="ocr-source-pill" title="Source of stitched OCR lines">
                     {artifact.ocr_lines_source === 'captured_ocr'
                       ? 'LIVE OCR'
+                      : artifact.ocr_lines_source === 'pending_ocr'
+                      ? 'OCR PENDING'
+                      : artifact.ocr_lines_source === 'blocked_by_gaps'
+                      ? 'GAPS BLOCKED'
                       : artifact.ocr_lines_source === 'reconstructed_from_snapshot'
                       ? 'SNAPSHOT'
                       : artifact.ocr_lines_source.toUpperCase()}
@@ -605,7 +609,21 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
               )}
 
               <div className="bundle-map-ocr-lines" ref={ocrListRef} data-testid="map-drawer-ocr-lines">
-                {needsReocr && visibleOcrLines.length === 0 ? (
+                {visibleOcrLines.length === 0 && (artifact?.ocr_lines_source === 'pending_ocr' || (artifact as any)?.live_capturing) ? (
+                  <div className="bundle-map-reocr-banner">
+                    <RefreshCw size={20} color="#38bdf8" className="spin" />
+                    <strong>
+                      {(artifact as any)?.live_capturing
+                        ? `Capturing _map.md Screenshots (${mapFrames.length} frames so far)...`
+                        : `${mapFrames.length} Captured _map.md Frames — Parallel OCR Running...`}
+                    </strong>
+                    <p>
+                      Real <code>_map.md</code> OCR lines and full <code>map.json</code> (including{' '}
+                      <code>directoryStructure</code>, <code>totalLines</code>, and <code>totalChars</code>) will appear
+                      here as soon as Phase 2 Parallel OCR completes.
+                    </p>
+                  </div>
+                ) : needsReocr && visibleOcrLines.length === 0 ? (
                   <div className="bundle-map-reocr-banner">
                     <AlertTriangle size={20} color="#f59e0b" />
                     <strong>{mapFrames.length} Captured _map.md Screenshots Not Yet OCR-Stitched</strong>

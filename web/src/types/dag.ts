@@ -795,7 +795,7 @@ export interface CrossSurfaceAnalyzerTarget {
   filePath?: string;
   fileLine?: number;
   bundleLine?: number;
-  viewMode?: 'editor' | 'diff' | 'lineage' | 'bridge';
+  viewMode?: 'sandbox' | 'table' | 'editor' | 'diff' | 'lineage' | 'bridge';
   projectId?: string;
   partNumber?: number;
 }

@@ -1532,11 +1532,19 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
               ld.headless_status === 'STOPPED' ||
               ld.orchestration_status === 'PAUSED')))
     );
+    const anyRunningNow = Boolean(computedAnyActive || computedP0Active || derivedCodes.size > 0);
     setIsDagP0Active(computedP0Active);
-    setIsAnyDagRunning(computedAnyActive || computedP0Active || derivedCodes.size > 0);
+    setIsAnyDagRunning(anyRunningNow);
     setIsScanHaltedOrPaused(isHalted);
     setRunningDagGroupCodes(Array.from(derivedCodes));
-    if (typeof status?.auto_pipeline_running === 'boolean') {
+    if (!computedP0Active && status?.p0_running === false) {
+      setIsScanningFolderBundle(false);
+    }
+    if (!anyRunningNow && status?.capture_loop_running === false && status?.p0_running === false && status?.auto_pipeline_running === false) {
+      setIsScanningFolderBundle(false);
+      setIsAutoCreatingProject(false);
+      isCreatingProjectRef.current = false;
+    } else if (typeof status?.auto_pipeline_running === 'boolean') {
       setIsAutoCreatingProject(status.auto_pipeline_running && !status.capture_loop_running);
     }
   }, [syncAutoExpandFromDag]);

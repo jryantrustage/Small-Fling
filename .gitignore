@@ -1,4 +1,14 @@
 # ==========================================
+# Rehydrate .gitignore
+# ==========================================
+# Policy: Track everything required to build, seed, and run Rehydrate from a
+# fresh clone (source code, configs, `.env.example`, `docker-compose.yml`,
+# `sql-scripts/*.sql` DDL + seed scripts, `requirements.txt`, `package*.json`,
+# Gradle wrapper, startup scripts, and curated `tests/test_images/` fixtures).
+# Ignore all runtime application usage data, databases, logs, sandboxes,
+# screen captures, test outputs, fine-tuning datasets, and local secrets.
+
+# ==========================================
 # Android & Gradle
 # ==========================================
 .gradle/
@@ -20,8 +30,6 @@ mapping.txt
 # Keystores and Signing Secrets
 *.jks
 *.keystore
-
-# Google Services credentials (if used)
 google-services.json
 
 # ==========================================
@@ -35,6 +43,11 @@ __pycache__/
 .Python
 .pytest_cache/
 **/.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
 
 # Virtual Environments
 .venv/
@@ -44,48 +57,46 @@ ENV/
 env.bak/
 venv.bak/
 
-# Environment Variables & Secrets
+# Environment Variables & Local Secrets (keep .env.example)
 .env
 .env.*
 *.env
 !.env.example
 
-# Server Storage & Database State (server/storage)
-# Ignore uploaded frames, sandboxes, timelines, caches, and generated data,
-# so IDE file watchers and vscode.git never spin on high-churn runtime artifacts.
+# ==========================================
+# Application Usage Data & Runtime Storage
+# (Keep empty scaffold dirs via .gitkeep; DB schema & seed scripts live in sql-scripts/)
+# ==========================================
+server/storage/*
+!server/storage/frames/
 server/storage/frames/*
 !server/storage/frames/.gitkeep
+!server/storage/data/
 server/storage/data/*
 !server/storage/data/.gitkeep
+!server/storage/logs/
 server/storage/logs/*
 !server/storage/logs/.gitkeep
-server/storage/sandbox/
-server/storage/shared_node_modules/
-server/storage/storage/
-server/storage/bundle_scan_timelines/
-server/storage/.ov_cache/
-server/storage/*.db
-server/storage/*.sqlite
-server/storage/*.png
-server/data/thumbnails/
-server/data/dag2_accuracy_audit.json
+
+# Legacy runtime storage, caches, exports & scratch directories
+/server/data/
+/server/test_cache/
+/storage/
+/scratch/
 scripts/.devices_cache.json
-storage/
 project_diagnostics_trace.json
 **/project_diagnostics_trace.json
 
-# Media & Image Files (Avoid Mock Images & False Positives)
-# No PNG/JPG/JPEG stored in project code; all functionality from live view
-*.png
-*.jpg
-*.jpeg
-*.webp
-*.bmp
-*.gif
-!server/storage/frames/.gitkeep
-!tests/test_images/**
+# Ad-hoc device/UI debug dumps & OCR training datasets (not required to run app)
+/dump.md
+/dump_*.xml
+/p10_hid.json
+/server/current_ui.xml
+/server/uiautomator_dump.xml
+/dataset_minicpm_code_ocr/
+*.blob
 
-# General Databases & SQLite (including WAL/SHM/journal sidecar churn)
+# Runtime Databases & SQLite Sidecars (NEVER ignore sql-scripts/*.sql DDL/seed scripts)
 *.db
 *.db-wal
 *.db-shm
@@ -94,6 +105,33 @@ project_diagnostics_trace.json
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
+!sql-scripts/
+!sql-scripts/*.sql
+
+# ==========================================
+# Media, Screen Captures & Test Output Artifacts
+# (Keep curated test fixtures and static app icons)
+# ==========================================
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+*.gif
+*.webm
+*.mp4
+!tests/test_images/**
+!app/src/main/res/**
+!web/public/**
+
+# Playwright E2E Reports, Videos, Traces & Failure Outputs
+playwright-report/
+**/playwright-report/
+test-results/
+**/test-results/
+blob-report/
+**/blob-report/
+playwright/.cache/
 
 # ==========================================
 # Web Frontend (Vite / React / TypeScript)
@@ -105,6 +143,7 @@ dist/
 dist-ssr/
 **/dist-ssr/
 .vite/
+**/.vite/
 *.tsbuildinfo
 
 # Package Manager Logs
@@ -129,7 +168,7 @@ lerna-debug.log*
 out/
 
 # Visual Studio Code
-# Ignore personal workspace settings but keep shared launch/tasks if needed
+# Ignore personal workspace settings, keep shared launch/tasks/extensions
 .vscode/*
 !.vscode/launch.json
 !.vscode/tasks.json
@@ -137,7 +176,7 @@ out/
 *.code-workspace
 
 # ==========================================
-# OS & Miscellaneous
+# OS, Logs & Temporary Files
 # ==========================================
 .DS_Store
 .DS_Store?
@@ -148,5 +187,6 @@ ehthumbs.db
 Thumbs.db
 desktop.ini
 *.log
+*.log.*
 *.tmp
 *.bak

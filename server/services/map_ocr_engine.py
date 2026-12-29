@@ -637,11 +637,12 @@ def _erase_android_mouse_pointer_inplace(
     if body_bgr is None or body_bgr.size == 0:
         return 0
     # Only applies to dark-mode editors whose background is dark gray (`bg_lum >= 20`)
-    if float(np.mean(bg_bgr)) < 18.0 or float(np.mean(bg_bgr)) > 85.0:
+    bg_lum = float(np.mean(bg_bgr))
+    if bg_lum < 18.0 or bg_lum > 85.0:
         return 0
     lum = body_bgr.mean(axis=2)
     sat = body_bgr.max(axis=2).astype(np.int16) - body_bgr.min(axis=2).astype(np.int16)
-    black_core = ((lum <= 14.0) & (sat <= 12)).astype(np.uint8)
+    black_core = ((lum <= max(14.0, bg_lum - 14.0)) & (sat <= 12)).astype(np.uint8)
     if int(np.count_nonzero(black_core)) < 20:
         return 0
 
@@ -666,8 +667,15 @@ def _erase_android_mouse_pointer_inplace(
         white_rim = dil & (lum >= 115.0) & (sat <= 18)
         if int(np.count_nonzero(white_rim)) < 16:
             continue
-        # Erase black pointer fill + neutral white/gray outline & drop shadow; preserve colored text (`sat > 20`)
-        erase_mask = (comp_mask > 0) | (dil & (sat <= 20) & ((lum >= 70.0) | (lum <= 22.0)))
+        # Also expand 2px around the detected white rim so sharp pointed arrow tips and
+        # outer anti-aliased corner halos (lum 53..70) are 100% erased while preserving
+        # adjacent colored syntax text (`sat >= 17`).
+        rim_halo = cv2.dilate(white_rim.astype(np.uint8), np.ones((5, 5), dtype=np.uint8), iterations=1) > 0
+        erase_mask = (
+            (comp_mask > 0)
+            | ((dil | rim_halo) & (sat <= 16) & (np.abs(lum - bg_lum) >= 6.0))
+            | (dil & (sat <= 20) & ((lum >= 100.0) | (lum <= 22.0)))
+        )
         body_bgr[erase_mask] = bg_u8
         erased += 1
     return erased
@@ -1024,6 +1032,19 @@ def canonicalize_map_line(
                     raw_v = f"{fixed_digits}," if _row_has_trailing_comma_ink(row_diff) else fixed_digits
         else:
             # String value (projectName, generatedBy, totalSize, fileName, part, partSize, path, name, folderSlug)
+            # Strip trailing cursor/hover debris appended after a valid closed string value
+            # (e.g., `"kube-configmap.yml",c-`, `"AgentLicense.ts","`, `"3506870_TAWL2_CA_AA_Rx.sql","-"`,
+            # `"Notificationcontext.ts"...`, `"src/services",?`).
+            if raw_v.startswith('"') and raw_v.count('"') >= 2:
+                m_trail_junk = re.match(
+                    r'^("[^"]+")\s*(?:[,.:;]\s*["\',.:;\-?_~`|•·*cCsSoO0]{1,6}|["\',.:;\-?_~`|•·*]{2,6})\s*$',
+                    raw_v,
+                )
+                if m_trail_junk:
+                    raw_v = m_trail_junk.group(1) + (
+                        "," if (k_norm in NON_FINAL_OBJECT_KEYS or _row_has_trailing_comma_ink(row_diff)) else ""
+                    )
+
             # Repair mid-string stray `", ` or `". ` artifacts if any crept into a path
             if k_norm == "path" and raw_v.count('"') >= 3:
                 m_split_p = re.match(r'^"([^"]*?)"\s*[,.:;]\s+([^"]+)"([,.:;]?)$', raw_v)
@@ -2466,6 +2487,9 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
                 elif p1 == "}" and re_bytes_line.match(p2) and n1.startswith('"name":'):
                     out[r0] = "            },"
                     out[r1] = "            {"
+                elif p1 == "}" and re_bytes_line.match(p2) and n1 in ("},", "}"):
+                    out[r0] = "            }"
+                    out[r1] = "          ]"
                 elif p1 == "]" and n1.startswith('"path":'):
                     out[r0] = "        },"
                     out[r1] = "        {"
@@ -2556,6 +2580,22 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
         if s in ("}", "},"):
             if in_csi:
                 in_csi = False
+            else:
+                # Exiting a file/directory/part object: clear per-file state so a corrupted `"name"`
+                # in the NEXT file can NEVER inherit the PREVIOUS file's `cur_file_name` and poison
+                # `code_scan_index.path`!
+                cur_file_name = ""
+                cur_file_name_ln = 0
+                cur_start_line = 0
+                cur_end_line = 0
+                cur_end_line_ln = 0
+            continue
+        if s == "{" and not in_csi:
+            cur_file_name = ""
+            cur_file_name_ln = 0
+            cur_start_line = 0
+            cur_end_line = 0
+            cur_end_line_ln = 0
             continue
 
         if not in_csi:
@@ -2908,6 +2948,21 @@ def validate_bundle_map_integrity(
 
     lines_list = [r for r in (ocr_map_lines or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
     line_nums = [int(r["line_number"]) for r in lines_list]
+    used_frame_spans = False
+    if not line_nums and map_frames:
+        # When OCR hasn't completed yet (pending_ocr / blocked_by_gaps / live capture), derive line continuity
+        # from captured frame spans (`top_line..bottom_line`) instead of falsely reporting 0/EOF (100% missing)!
+        frame_covered: set[int] = set()
+        for mf in map_frames:
+            if not isinstance(mf, dict):
+                continue
+            ft = int(mf.get("top_line") or 0)
+            fb = int(mf.get("bottom_line") or mf.get("safe_bottom_line") or 0)
+            if ft > 0 and fb >= ft and (fb - ft) <= 200:
+                frame_covered.update(range(ft, fb + 1))
+        if frame_covered:
+            line_nums = sorted(frame_covered)
+            used_frame_spans = True
     eff_end = max(int(map_end_line or 0), max(line_nums, default=0))
     missing_ranges = compute_missing_line_ranges(line_nums, start_line=1, end_line=eff_end) if eff_end > 0 else []
     missing_count = sum((b - a + 1) for a, b in missing_ranges)
@@ -2917,11 +2972,15 @@ def validate_bundle_map_integrity(
     _add_check(
         "line_continuity",
         "Line Continuity (Zero Gaps)",
-        bool(eff_end > 0 and missing_count == 0),
+        bool(eff_end > 0 and missing_count == 0 and not used_frame_spans),
         (
             f"100% continuous ({len(set(line_nums)):,}/{eff_end:,} lines, 0 gaps)"
-            if eff_end > 0 and missing_count == 0
-            else f"{missing_count:,} missing line(s) across {len(missing_ranges)} gap(s) ({coverage_pct:.1f}% coverage)"
+            if eff_end > 0 and missing_count == 0 and not used_frame_spans
+            else (
+                f"Capture covers {len(set(line_nums)):,}/{eff_end:,} lines ({coverage_pct:.1f}%, {len(missing_ranges)} gap(s)) — awaiting OCR"
+                if used_frame_spans
+                else f"{missing_count:,} missing line(s) across {len(missing_ranges)} gap(s) ({coverage_pct:.1f}% coverage)"
+            )
         ),
     )
 

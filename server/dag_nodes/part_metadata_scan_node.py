@@ -1089,9 +1089,30 @@ class PartMetadataScanNode(BaseDagNode):
                             ocr_map_lines=all_ocr_map_lines,
                             map_frames=all_map_frames,
                             map_start_line=map_start_line,
-                            map_end_line=map_end_line,
+                            map_end_line=map_end_line or map_eof_total_lines,
                             stop_gate_triggered=stop_gate_triggered,
                         )
+                        # Preserve authoritative capture-phase gap metrics when OCR was blocked before running
+                        # (do NOT overwrite a real 2-line capture gap with 4,602 "missing" lines from empty OCR!).
+                        if ocr_blocked_by_gaps and not all_ocr_map_lines and capture_gap_ranges:
+                            eff_gap_cnt_snap = capture_gap_count or len(capture_gap_ranges)
+                            eff_miss_cnt_snap = capture_missing_lines or sum((hi - lo + 1) for lo, hi in capture_gap_ranges)
+                            eff_eof_snap = max(map_eof_total_lines, map_end_line, 1)
+                            eff_cov_snap = round(100.0 * max(0, eff_eof_snap - eff_miss_cnt_snap) / eff_eof_snap, 2)
+                            partial_audit["gap_count"] = eff_gap_cnt_snap
+                            partial_audit["missing_lines_count"] = eff_miss_cnt_snap
+                            partial_audit["missing_line_ranges"] = list(capture_gap_ranges[:40])
+                            partial_audit["coverage_pct"] = eff_cov_snap
+                            for chk in partial_audit.get("checks") or []:
+                                if isinstance(chk, dict) and chk.get("id") == "line_continuity":
+                                    chk["passed"] = False
+                                    chk["detail"] = (
+                                        f"{eff_miss_cnt_snap:,} missing line(s) across {eff_gap_cnt_snap} capture gap(s) "
+                                        f"({eff_cov_snap:.1f}% frame coverage; OCR blocked)"
+                                    )
+                        else:
+                            eff_gap_cnt_snap = max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0))
+                            eff_miss_cnt_snap = max(capture_missing_lines, int((partial_audit or {}).get("missing_lines_count") or 0))
                         db_path_cfg = getattr(db, "DB_PATH", None)
                         if db_path_cfg:
                             maps_dir = Path(db_path_cfg).parent / "bundle_maps"
@@ -1114,12 +1135,16 @@ class PartMetadataScanNode(BaseDagNode):
                                             "map_file_name": primary_map_file_name,
                                             "map_files": [primary_map_file_name],
                                             "captured_at": datetime.now().isoformat(),
-                                            "parse_mode": resolved_parse_mode or "partial_capture_error",
-                                            "ocr_lines_source": ocr_lines_source if ocr_lines_source != "none" else "captured_ocr",
+                                            "parse_mode": resolved_parse_mode or ("blocked_by_gaps" if ocr_blocked_by_gaps else "partial_capture_error"),
+                                            "ocr_lines_source": (
+                                                "blocked_by_gaps"
+                                                if (ocr_blocked_by_gaps and not all_ocr_map_lines)
+                                                else (ocr_lines_source if ocr_lines_source != "none" else "captured_ocr")
+                                            ),
                                             "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
-                                            "gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
-                                            "capture_gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
-                                            "missing_lines_count": max(capture_missing_lines, int((partial_audit or {}).get("missing_lines_count") or 0)),
+                                            "gap_count": eff_gap_cnt_snap,
+                                            "capture_gap_count": eff_gap_cnt_snap,
+                                            "missing_lines_count": eff_miss_cnt_snap,
                                             "gap_ranges": capture_gap_ranges[:40] or list((partial_audit or {}).get("missing_line_ranges") or []),
                                             "reposition_count": reposition_count,
                                             "surgical_fills_count": surgical_fills_count,
@@ -1128,6 +1153,7 @@ class PartMetadataScanNode(BaseDagNode):
                                             "map_size_bytes": len(partial_stitched.encode("utf-8")) if partial_stitched else 0,
                                             "map_start_line": map_start_line,
                                             "map_end_line": map_end_line,
+                                            "map_eof_total_lines": map_eof_total_lines or map_end_line,
                                             "stop_gate_triggered": stop_gate_triggered,
                                             "stop_gate_reason": stop_gate_reason or "parse_failed",
                                             "total_parts": int(partial_schema["totalParts"]),

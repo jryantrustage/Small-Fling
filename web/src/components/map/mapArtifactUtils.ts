@@ -73,15 +73,39 @@ export function partitionMapFramesForJson(
     return { mapJsonEntries: [], outerEntries: [] };
   }
 
+  // While live capture or pre-OCR is in progress (or when using a non-OCR placeholder),
+  // keep ALL captured frames nested inside `map.json` rather than dumping them into "preamble map frames"!
+  const ocrSrc = String(artifact?.ocr_lines_source || '').toLowerCase();
+  const parseMode = String(artifact?.parse_mode || '').toLowerCase();
+  const isPreOcrOrSynthetic =
+    Boolean((artifact as any)?.live_capturing) ||
+    ocrSrc === 'pending_ocr' ||
+    ocrSrc === 'unscanned_captures' ||
+    ocrSrc === 'blocked_by_gaps' ||
+    ocrSrc === 'reconstructed_from_snapshot' ||
+    parseMode === 'captured_pending_ocr' ||
+    parseMode === 'capturing_live' ||
+    parseMode === 'blocked_by_gaps' ||
+    parseMode === 'frames_only';
+
+  if (isPreOcrOrSynthetic) {
+    return {
+      mapJsonEntries: mapFrames.map((frame, globalIndex) => ({ frame, globalIndex })),
+      outerEntries: [],
+    };
+  }
+
   const startLine = Number(artifact?.map_start_line || 0);
-  const endLine = Number(artifact?.map_end_line || 0);
+  const endLine = artifact?.stop_gate_triggered ? Number(artifact?.map_end_line || 0) : 0;
   const explicitStartIdx = mapFrames.findIndex((f) => Boolean(f.has_codescan_map_start));
-  const explicitEndIdx = (() => {
-    for (let i = mapFrames.length - 1; i >= 0; i--) {
-      if (mapFrames[i].has_codescan_map_end) return i;
-    }
-    return -1;
-  })();
+  const explicitEndIdx = artifact?.stop_gate_triggered
+    ? (() => {
+        for (let i = mapFrames.length - 1; i >= 0; i--) {
+          if (mapFrames[i].has_codescan_map_end) return i;
+        }
+        return -1;
+      })()
+    : -1;
 
   const mapJsonEntries: Array<{ frame: BundleMapFrame; globalIndex: number }> = [];
   const outerEntries: Array<{ frame: BundleMapFrame; globalIndex: number }> = [];

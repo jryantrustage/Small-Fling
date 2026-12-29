@@ -243,7 +243,7 @@ _RE_MID_STRING_QUOTE_SPLIT = re.compile(
 )
 _RE_STRING_BAD_EOL_PUNCT = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*"(?:[^"\\]|\\.)*")[:.;]\s*$')
 _RE_STRING_TRAILING_OCR_JUNK = re.compile(
-    r'^(\s*"[^"\r\n]+"\s*:\s*"(?:[^"\\]|\\.)*")(\s*[,.:;\'"]+\s*)$'
+    r'^(\s*"[^"\r\n]+"\s*:\s*"(?:[^"\\]|\\.)*")(\s*(?:[,.:;\'"\-?_~`|•·*]+|[,.:;]\s*["\',.:;\-?_~`|•·*cCsSoO0]{1,6})\s*)$'
 )
 _RE_NUM_BAD_EOL_PERIOD = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*-?\d+)(?:\.|[,.:;\'"]{2,})\s*$')
 _RE_UNCLOSED_STRING_LINE = re.compile(r'^(\s*"(?:path|name|fileName|projectName|generatedBy|generatedAt|totalSize|part|partSize)"\s*:\s*"[^"\r\n]+)$')
@@ -1926,13 +1926,28 @@ def resolve_bundle_map_artifact(
         or (derive_bundle_map_filename(resolved_bname) if resolved_bname else "bundle_map.md")
     )
 
-    # 1. Resolve normalized parts (prefer snapshot -> live multipart_bundle_state -> SQLite DB parts)
+    # 1. Resolve normalized parts (prefer real parsed snapshot -> live multipart_bundle_state -> SQLite DB parts)
+    snap_parse_mode = str((snap_data or {}).get("parse_mode") or "").strip().lower()
+    snap_ocr_src = str((snap_data or {}).get("ocr_lines_source") or "").strip().lower()
+    snap_has_ocr_lines = bool(isinstance((snap_data or {}).get("ocr_map_lines"), list) and len((snap_data or {}).get("ocr_map_lines") or []) > 0)
+    snap_has_stitched_md = bool(isinstance((snap_data or {}).get("stitched_markdown"), str) and str((snap_data or {}).get("stitched_markdown") or "").strip())
+    snap_is_pre_ocr_or_blocked = bool(
+        snap_data is not None
+        and not snap_has_ocr_lines
+        and not snap_has_stitched_md
+        and (
+            snap_parse_mode in ("captured_pending_ocr", "capturing_live", "blocked_by_gaps", "partial_capture_error", "frames_only")
+            or snap_ocr_src in ("pending_ocr", "unscanned_captures", "none")
+            or bool((snap_data or {}).get("ocr_blocked_by_gaps"))
+        )
+    )
+
     parts: List[Dict[str, Any]] = []
     if isinstance((snap_data or {}).get("parts"), list) and snap_data["parts"]:
         parts = [dict(p) for p in snap_data["parts"] if isinstance(p, dict)]
-    elif mp_matches and isinstance(mp_state.get("predetermined_parts"), list) and mp_state["predetermined_parts"]:
+    elif not snap_is_pre_ocr_or_blocked and mp_matches and isinstance(mp_state.get("predetermined_parts"), list) and mp_state["predetermined_parts"]:
         parts = [dict(p) for p in mp_state["predetermined_parts"] if isinstance(p, dict)]
-    elif db_parts:
+    elif not snap_is_pre_ocr_or_blocked and db_parts:
         for idx, dp in enumerate(sorted(db_parts, key=lambda r: int(r.get("part_number") or 0)), start=1):
             p_hdr = dict(dp.get("part_header") or {})
             pno = int(dp.get("part_number") or p_hdr.get("part_number") or idx)
@@ -2015,14 +2030,42 @@ def resolve_bundle_map_artifact(
                 map_frames.append(df)
     map_frames.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
 
-    # 3. Build canonical recreated map.json
-    raw_schema = (snap_data or {}).get("raw_schema") or (snap_data or {}).get("recreated_map_json")
-    recreated_map_json = build_recreated_map_json(
-        project_name=str((snap_data or {}).get("bundle_name") or resolved_bname or "Bundle"),
-        parts=parts,
-        generated_at=str((snap_data or {}).get("captured_at") or ""),
-        raw_schema=raw_schema if isinstance(raw_schema, dict) else None,
+    # 3. Build canonical recreated map.json (ONLY from real parsed _map.md parts — NEVER from empty OneDrive folder stubs!)
+    has_real_map_part_content = any(
+        isinstance(p, dict)
+        and (
+            bool(p.get("codescan_index"))
+            or bool(p.get("directory_structure"))
+            or int(p.get("files_in_part") or 0) > 0
+            or int(p.get("declared_lines") or 0) > 0
+            or int(p.get("declared_chars") or 0) > 0
+        )
+        for p in parts
     )
+    raw_schema = (snap_data or {}).get("raw_schema") or (snap_data or {}).get("recreated_map_json")
+    raw_schema_has_real_parts = bool(
+        isinstance(raw_schema, dict)
+        and isinstance(raw_schema.get("parts"), list)
+        and len(raw_schema["parts"]) > 0
+        and any(
+            isinstance(rp, dict)
+            and (
+                bool(rp.get("directoryStructure"))
+                or int(rp.get("filesInPart") or 0) > 0
+                or int(rp.get("partTotalLines") or 0) > 0
+            )
+            for rp in raw_schema["parts"]
+        )
+    )
+    if (not live_capturing_now and not snap_is_pre_ocr_or_blocked) and (has_real_map_part_content or raw_schema_has_real_parts):
+        recreated_map_json = build_recreated_map_json(
+            project_name=str((snap_data or {}).get("bundle_name") or resolved_bname or "Bundle"),
+            parts=parts,
+            generated_at=str((snap_data or {}).get("captured_at") or ""),
+            raw_schema=raw_schema if isinstance(raw_schema, dict) else None,
+        )
+    else:
+        recreated_map_json = {}
 
     # 4. Resolve OCR stitched lines & stitched `_map.md`
     ocr_map_lines: List[Dict[str, Any]] = []
@@ -2039,14 +2082,25 @@ def resolve_bundle_map_artifact(
             for i, ln in enumerate(st_lines, start=1)
         ]
         ocr_lines_source = str((snap_data or {}).get("ocr_lines_source") or "source_markdown")
+    elif live_capturing_now or snap_parse_mode == "captured_pending_ocr" or snap_ocr_src == "pending_ocr":
+        # Live map capture or Phase 2 parallel OCR is currently running: NEVER fabricate fake 136-line SNAPSHOT stubs!
+        ocr_map_lines = []
+        ocr_lines_source = "pending_ocr"
+        needs_reocr = False
+    elif bool((snap_data or {}).get("ocr_blocked_by_gaps")) or snap_parse_mode == "blocked_by_gaps":
+        # Pre-OCR Gate blocked OCR due to capture gaps: keep OCR lines honestly empty (do NOT fabricate stub JSON!).
+        ocr_map_lines = []
+        ocr_lines_source = "blocked_by_gaps"
+        needs_reocr = False
     elif snap_data is None and map_frames:
         # Captured PNG screenshots exist on disk, but no stitched OCR snapshot was saved yet.
         # NEVER fabricate fake zero-filled JSON or fake P1..PN line badges — flag `needs_reocr` honestly!
         ocr_map_lines = []
         ocr_lines_source = "unscanned_captures"
         needs_reocr = True
-    elif parts:
-        # Hydrated snapshot/parts without raw OCR lines: render canonical markdown WITHOUT fake P1..PN page badges
+    elif parts and has_real_map_part_content:
+        # Hydrated snapshot/parts with REAL parsed files/lines/directoryStructure (no raw OCR lines):
+        # render canonical markdown WITHOUT fake P1..PN page badges
         rebuilt_md = render_stitched_map_markdown(recreated_map_json, project_name=resolved_bname)
         st_lines = rebuilt_md.splitlines()
         for i, ln in enumerate(st_lines, start=1):
@@ -2058,6 +2112,10 @@ def resolve_bundle_map_artifact(
                 "page_index": 0,
             })
         ocr_lines_source = "reconstructed_from_snapshot"
+    elif map_frames:
+        ocr_map_lines = []
+        ocr_lines_source = "unscanned_captures"
+        needs_reocr = True
 
     stitched_markdown = (
         str((snap_data or {}).get("stitched_markdown") or "")
