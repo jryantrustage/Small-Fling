@@ -1088,6 +1088,7 @@ async def _ensure_teams_authenticated_if_needed(
         detect_teams_auth_or_fingerprint_screen_cv,
         dismiss_teams_biometric_with_escape,
         auto_handle_pin_authentication,
+        get_teams_pin_lockout_guard,
     )
     if not serial or "mock" in str(serial).lower():
         return snap_bytes
@@ -1095,10 +1096,16 @@ async def _ensure_teams_authenticated_if_needed(
         snap_bytes = await capture_external_screenshot(serial, bypass_lock=True)
     if not snap_bytes:
         return None
+    # Single-try lockout guard: never attempt another PIN entry if the guard is already tripped!
+    guard_now = get_teams_pin_lockout_guard()
+    if guard_now.get("locked"):
+        return snap_bytes
     img = cv2.imdecode(np.frombuffer(snap_bytes, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return snap_bytes
-    auth_check = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, img)
+    # Enable Dark Mode & modal Desktop PIN detection (without fingerprint); Guard 2 still fast-skips
+    # Markdown editor frames with gutter line numbers in <10ms!
+    auth_check = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, img, True)
     if auth_check.get("detected") and auth_check.get("auth_type") == "pin_error":
         pin_res = await auto_handle_pin_authentication(
             serial=serial,
@@ -1169,15 +1176,29 @@ async def _ensure_teams_authenticated_deep(
         detect_auth_screen_type,
         dismiss_teams_biometric_with_escape,
         auto_handle_pin_authentication,
+        get_teams_pin_lockout_guard,
     )
     if not serial or "mock" in str(serial).lower():
-        return {"auth_detected": False, "safe_mode_blocked": False, "snap_bytes": snap_bytes}
+        return {"auth_detected": False, "safe_mode_blocked": False, "lockout_protected": False, "snap_bytes": snap_bytes}
+    guard_now = get_teams_pin_lockout_guard()
+    if guard_now.get("locked"):
+        halt_msg = str(guard_now.get("failure_reason") or "Teams PIN lockout protection is active (1 attempt exhausted)")
+        return {
+            "auth_detected": True,
+            "safe_mode_blocked": False,
+            "lockout_protected": True,
+            "incorrect_pin_detected": True,
+            "message": halt_msg,
+            "guard_state": guard_now,
+            "snap_bytes": snap_bytes,
+        }
     img = cv2.imdecode(np.frombuffer(snap_bytes, np.uint8), cv2.IMREAD_COLOR) if snap_bytes else None
     auth_eval = await detect_auth_screen_type(
         serial=serial,
         ext_display_id=disp_id,
         screen_img=img,
         check_window_and_phone=True,
+        allow_dark_desktop_ocr=True,
     )
     if auth_eval.get("auth_type") == "pin_error":
         pin_res = await auto_handle_pin_authentication(serial=serial, ext_display_id=disp_id, screen_img=img)
@@ -1187,22 +1208,47 @@ async def _ensure_teams_authenticated_deep(
             "auth_detected": True,
             "safe_mode_blocked": False,
             "lockout_protected": True,
+            "incorrect_pin_detected": True,
+            "high_priority_alert_sent": bool(pin_res.get("high_priority_alert_sent")),
+            "message": str(pin_res.get("message") or auth_eval.get("details") or "Teams reported Incorrect PIN — process stopped"),
             "pin_result": pin_res,
             "auth_eval": auth_eval,
             "snap_bytes": snap_bytes,
         }
     if auth_eval.get("auth_type") != "pin":
-        return {"auth_detected": False, "safe_mode_blocked": False, "auth_eval": auth_eval, "snap_bytes": snap_bytes}
+        return {"auth_detected": False, "safe_mode_blocked": False, "lockout_protected": False, "auth_eval": auth_eval, "snap_bytes": snap_bytes}
 
     if getattr(config, "AUTO_ENTER_PIN", True):
-        pin_res = await auto_handle_pin_authentication(serial=serial, ext_display_id=disp_id)
+        pin_res = await auto_handle_pin_authentication(serial=serial, ext_display_id=disp_id, screen_img=img)
         if actions is not None and pin_res.get("actions"):
             actions.extend(pin_res["actions"])
+        is_locked = bool(
+            pin_res.get("lockout_protected")
+            or pin_res.get("incorrect_pin_detected")
+            or pin_res.get("status") in ("blocked_lockout_guard", "pin_attempt_failed_lockout_protected", "prompt_unconfirmed_manual_check")
+            or get_teams_pin_lockout_guard().get("locked")
+        )
+        if is_locked:
+            return {
+                "auth_detected": True,
+                "safe_mode_blocked": False,
+                "lockout_protected": True,
+                "incorrect_pin_detected": bool(pin_res.get("incorrect_pin_detected")),
+                "high_priority_alert_sent": bool(pin_res.get("high_priority_alert_sent")),
+                "verified_cleared": False,
+                "message": str(pin_res.get("message") or "Teams PIN rejected after 1 attempt — process stopped and urgent alert sent to Pixel 10"),
+                "pin_result": pin_res,
+                "auth_eval": auth_eval,
+                "snap_bytes": snap_bytes,
+            }
         await asyncio.sleep(1.0)
         fresh = await capture_external_screenshot(serial, bypass_lock=True)
         return {
             "auth_detected": True,
             "safe_mode_blocked": False,
+            "lockout_protected": False,
+            "verified_cleared": bool(pin_res.get("verified_cleared")),
+            "pin_submitted": bool(pin_res.get("pin_submitted")),
             "pin_result": pin_res,
             "auth_eval": auth_eval,
             "snap_bytes": fresh or snap_bytes,
@@ -1956,8 +2002,50 @@ async def open_bundle_map_file_in_teams(
     disp_id = display_id or await detect_external_display_id(ser)
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
 
+    from services.adb_service import get_teams_pin_lockout_guard as _get_pre_pin_guard
+    if _get_pre_pin_guard().get("locked"):
+        g0 = _get_pre_pin_guard()
+        halt_m0 = str(
+            g0.get("failure_reason")
+            or f"[Bundle Map] Teams PIN lockout protection active while opening '{expected_map_fn}' — process stopped"
+        )
+        act_log.append(halt_m0)
+        return {
+            "status": "teams_pin_lockout_halted",
+            "success": False,
+            "already_open": False,
+            "lockout_protected": True,
+            "incorrect_pin_detected": bool(g0.get("last_outcome") == "failed_pin_rejected" or "incorrect" in halt_m0.lower()),
+            "guard_state": g0,
+            "opened_file_name": "",
+            "target_map_file_name": expected_map_fn,
+            "tech_stack_folder": eff_stack,
+            "message": halt_m0,
+            "actions": act_log,
+        }
+
     # 1. Check whether the target `_map.md` is ALREADY open in Teams editor
     _, img_now = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+    if _get_pre_pin_guard().get("locked"):
+        g1 = _get_pre_pin_guard()
+        halt_m1 = str(
+            g1.get("failure_reason")
+            or f"[Bundle Map] Teams PIN rejected / 'Incorrect PIN' while checking '{expected_map_fn}' — process stopped and urgent stall notice sent to Pixel 10"
+        )
+        act_log.append(halt_m1)
+        return {
+            "status": "teams_pin_lockout_halted",
+            "success": False,
+            "already_open": False,
+            "lockout_protected": True,
+            "incorrect_pin_detected": bool(g1.get("last_outcome") == "failed_pin_rejected" or "incorrect" in halt_m1.lower()),
+            "guard_state": g1,
+            "opened_file_name": "",
+            "target_map_file_name": expected_map_fn,
+            "tech_stack_folder": eff_stack,
+            "message": halt_m1,
+            "actions": act_log,
+        }
     folder_scan: Dict[str, Any] = {}
     if img_now is not None:
         f_check = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
@@ -2102,56 +2190,139 @@ async def open_bundle_map_file_in_teams(
 
     # Verify Teams ACTUALLY left the folder view and opened the Markdown Editor BEFORE calling
     # `prepare_markdown_editor_window` (never tap toolbar coordinates on top of a folder list!).
-    from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv as _detect_auth_cv
+    # Properly handles direct Teams PIN prompts (without fingerprint) in Light/Dark/Modal views:
+    #   - Detects & enters stored PIN strictly ONCE;
+    #   - If PIN is rejected or 'Incorrect PIN' appears, halts IMMEDIATELY (lockout_protected=True)
+    #     with urgent Pixel 10 stall alert and ZERO further taps;
+    #   - If PIN succeeds and Teams returns to the folder list, re-taps `_map.md` cleanly!
+    from services.adb_service import (
+        detect_teams_auth_or_fingerprint_screen_cv as _detect_auth_cv,
+        get_teams_pin_lockout_guard as _get_pin_guard,
+    )
+
+    def _lockout_abort_result(custom_msg: str = "", pin_res_obj: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        g_now = _get_pin_guard()
+        halt_m = str(
+            custom_msg
+            or (pin_res_obj or {}).get("message")
+            or g_now.get("failure_reason")
+            or f"[Bundle Map] Teams PIN rejected / 'Incorrect PIN' while opening '{target_fn}' — process stopped and urgent stall notice sent to Pixel 10"
+        )
+        act_log.append(halt_m)
+        return {
+            "status": "teams_pin_lockout_halted",
+            "success": False,
+            "already_open": False,
+            "lockout_protected": True,
+            "incorrect_pin_detected": bool(
+                (pin_res_obj or {}).get("incorrect_pin_detected")
+                or g_now.get("last_outcome") == "failed_pin_rejected"
+                or "incorrect" in halt_m.lower()
+            ),
+            "high_priority_alert_sent": bool((pin_res_obj or {}).get("high_priority_alert_sent", True)),
+            "guard_state": g_now,
+            "opened_file_name": "",
+            "target_map_file_name": target_fn,
+            "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
+            "message": halt_m,
+            "actions": act_log,
+        }
+
     editor_opened = False
-    for open_chk_i in range(3):
+    folder_retaps_used = 0
+    pin_unlocked_this_open = False
+
+    for open_chk_i in range(5):
+        g_pre = _get_pin_guard()
+        if g_pre.get("locked"):
+            return _lockout_abort_result()
+        prev_verified_ts = g_pre.get("last_verified_ts")
+
         snap_post, img_post = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+        g_post = _get_pin_guard()
+        if g_post.get("locked"):
+            return _lockout_abort_result()
+        if g_post.get("last_verified_ts") and g_post.get("last_verified_ts") != prev_verified_ts:
+            pin_unlocked_this_open = True
         if img_post is None:
             await asyncio.sleep(0.75)
             continue
+
+        # 1. ALWAYS inspect for Teams PIN prompt / Incorrect PIN FIRST (Light, Dark, OR modal over folder list!)
+        cv_auth_post = await asyncio.to_thread(_detect_auth_cv, img_post, True)
+        if cv_auth_post.get("detected") and cv_auth_post.get("auth_type") in ("pin", "pin_error"):
+            deep_res = await _ensure_teams_authenticated_deep(ser, disp_id, snap_post, act_log)
+            if deep_res.get("lockout_protected") or _get_pin_guard().get("locked"):
+                return _lockout_abort_result(
+                    str(deep_res.get("message") or ""),
+                    deep_res.get("pin_result") if isinstance(deep_res.get("pin_result"), dict) else None,
+                )
+            if deep_res.get("safe_mode_blocked"):
+                return {
+                    "status": "teams_pin_required_safe_mode",
+                    "success": False,
+                    "already_open": False,
+                    "lockout_protected": False,
+                    "opened_file_name": "",
+                    "target_map_file_name": target_fn,
+                    "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
+                    "message": str(deep_res.get("message") or f"[Bundle Map] Teams PIN prompt blocked '{target_fn}'"),
+                    "actions": act_log,
+                }
+            pin_unlocked_this_open = True
+            await asyncio.sleep(1.1)
+            continue
+
         post_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_post)
         if not post_fscan.get("is_folder_view"):
-            # Pure CV/OCR check (Light OR Dark Mode) ensures we didn't land on a Teams PIN prompt!
-            cv_auth_post = await asyncio.to_thread(_detect_auth_cv, img_post, True)
-            if cv_auth_post.get("detected") and cv_auth_post.get("auth_type") == "pin":
-                deep_res = await _ensure_teams_authenticated_deep(ser, disp_id, snap_post, act_log)
-                if deep_res.get("safe_mode_blocked"):
-                    return {
-                        "status": "teams_pin_required_safe_mode",
-                        "success": False,
-                        "already_open": False,
-                        "opened_file_name": "",
-                        "target_map_file_name": target_fn,
-                        "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
-                        "message": str(deep_res.get("message") or f"[Bundle Map] Teams PIN prompt blocked '{target_fn}'"),
-                        "actions": act_log,
-                    }
-                await asyncio.sleep(1.2)
-                continue
             editor_opened = True
             break
-        if open_chk_i == 0:
-            # Teams stayed on the folder view after tapping `_map.md` -> check cross-display BiometricPrompt / Intune PIN!
+
+        # Teams is currently showing the folder list (either because initial tap triggered a PIN prompt
+        # that just unlocked back to the folder view, or because the first tap didn't register yet).
+        if not pin_unlocked_this_open and folder_retaps_used == 0:
             deep_tap_res = await _ensure_teams_authenticated_deep(ser, disp_id, snap_post, act_log)
+            if deep_tap_res.get("lockout_protected") or _get_pin_guard().get("locked"):
+                return _lockout_abort_result(
+                    str(deep_tap_res.get("message") or ""),
+                    deep_tap_res.get("pin_result") if isinstance(deep_tap_res.get("pin_result"), dict) else None,
+                )
             if deep_tap_res.get("safe_mode_blocked"):
                 return {
                     "status": "teams_pin_required_safe_mode",
                     "success": False,
                     "already_open": False,
+                    "lockout_protected": False,
                     "opened_file_name": "",
                     "target_map_file_name": target_fn,
                     "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
                     "message": str(deep_tap_res.get("message") or f"[Bundle Map] Teams biometric/PIN prompt blocked '{target_fn}'"),
                     "actions": act_log,
                 }
-            # Re-verify live coordinates of `_map.md` in case scroll settled, then retry mouse tap ONCE
+            if deep_tap_res.get("auth_detected"):
+                pin_unlocked_this_open = True
+                # Refresh folder coordinates from the unlocked screenshot
+                unlocked_bytes = deep_tap_res.get("snap_bytes")
+                if unlocked_bytes:
+                    img_unl = cv2.imdecode(np.frombuffer(unlocked_bytes, np.uint8), cv2.IMREAD_COLOR)
+                    if img_unl is not None:
+                        post_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_unl)
+                        if not post_fscan.get("is_folder_view"):
+                            editor_opened = True
+                            break
+
+        if folder_retaps_used < 2:
+            # Re-verify live coordinates of `_map.md` on the unlocked folder view and re-tap cleanly!
             live_recheck = _find_map_in_scan(post_fscan)
             if live_recheck and live_recheck[0].get("tap_coords"):
                 tx = int(live_recheck[0]["tap_coords"][0])
                 ty = int(live_recheck[0]["tap_coords"][1])
-            await run_adb_shell(f"input {disp_pfx}mouse tap {tx} {ty}", ser, timeout=2.5)
-            act_log.append(f"[Bundle Map] Retried mouse tap on '{target_fn}' at ({tx}, {ty})")
-            await asyncio.sleep(1.8)
+            tap_verb = "tap" if (pin_unlocked_this_open or folder_retaps_used == 0) else "mouse tap"
+            await run_adb_shell(f"input {disp_pfx}{tap_verb} {tx} {ty}", ser, timeout=2.5)
+            folder_retaps_used += 1
+            reason_tag = "after Teams PIN unlock" if pin_unlocked_this_open else f"retry #{folder_retaps_used}"
+            act_log.append(f"[Bundle Map] Re-tapped '{target_fn}' at ({tx}, {ty}) via `{tap_verb}` ({reason_tag})")
+            await asyncio.sleep(1.85)
         else:
             await asyncio.sleep(1.0)
 
@@ -5385,9 +5556,28 @@ async def select_and_open_next_markdown_part(
     actions.append(f"Selected and tapped '{target_filename}' at ({tx}, {ty}) in Teams folder list")
     await asyncio.sleep(1.85)
 
-    # Check if opening the markdown file triggered a Blank White Teams Fingerprint / PIN prompt
+    # Check if opening the markdown file triggered a Blank White Teams Fingerprint / Direct PIN prompt
+    from services.adb_service import get_teams_pin_lockout_guard as _get_part_pin_guard
     snap_post_tap = await capture_external_screenshot(ser, bypass_lock=True)
     snap_after_auth = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_post_tap, actions)
+    if _get_part_pin_guard().get("locked"):
+        g_part = _get_part_pin_guard()
+        halt_part_msg = str(
+            g_part.get("failure_reason")
+            or f"Teams PIN rejected / 'Incorrect PIN' while opening '{target_filename}' — process stopped and urgent stall notice sent to Pixel 10"
+        )
+        actions.append(halt_part_msg)
+        return {
+            "status": "teams_pin_lockout_halted",
+            "success": False,
+            "lockout_protected": True,
+            "incorrect_pin_detected": True,
+            "guard_state": g_part,
+            "opened_file_name": "",
+            "target_file_name": target_filename,
+            "actions": actions,
+            "message": halt_part_msg,
+        }
     if snap_after_auth and snap_after_auth != snap_post_tap:
         # If PIN auth just unlocked back to the folder view, tap the file once more to open it
         img_post_auth = cv2.imdecode(np.frombuffer(snap_after_auth, np.uint8), cv2.IMREAD_COLOR)

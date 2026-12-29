@@ -1292,9 +1292,13 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
 PIN_FAILURE_OR_LOCKOUT_PHRASES = (
     "incorrectpin",
     "pinisincorrect",
+    "pinwasincorrect",
     "pinincorrect",
     "wrongpin",
     "invalidpin",
+    "invalidworkpin",
+    "pleaseenteravalidpin",
+    "reenteryourpin",
     "pindoesnotmatch",
     "pindoesn'tmatch",
     "tryagain",
@@ -1560,13 +1564,13 @@ async def _halt_and_alert_teams_pin_failure(
             or outcome == "failed_pin_rejected"
         )
         title_str = (
-            "⛔ HIGH PRIORITY: Teams Incorrect PIN — Input Stopped"
+            "🚨 URGENT / HIGH PRIORITY: Teams Incorrect PIN — Process Stopped"
             if is_incorrect
-            else "⛔ HIGH PRIORITY: Teams PIN Auth Halted — Manual Action Required"
+            else "🚨 URGENT / HIGH PRIORITY: Teams PIN Rejected — Process Stopped"
         )
         action_str = (
-            "Automated PIN entry stopped after 1 try to prevent lockout. "
-            "Verify Teams PIN in Studio Settings → PIN & Security, unlock Teams manually, then reset PIN guard."
+            "URGENT: Automated PIN entry stopped after 1 attempt to prevent lockout. "
+            "Verify Teams PIN in Rehydrate Settings → PIN & Security, unlock Teams manually, then reset PIN guard."
         )
         alert_res = await device_monitor_service.notify_pipeline_halted_immediately(
             halt_reason=reason,
@@ -1576,6 +1580,7 @@ async def _halt_and_alert_teams_pin_failure(
             title_override=title_str,
             action_required_override=action_str,
             bypass_cooldown=True,
+            urgent=True,
         )
     except Exception as mon_e:
         alert_res = {"status": "error", "error": str(mon_e)}
@@ -1865,34 +1870,38 @@ def detect_teams_auth_or_fingerprint_screen_cv(
         full_nospace = "".join(t[6] for t in tokens)
         token_set_nospace = {t[6] for t in tokens}
 
-        non_auth_keywords = (
-            ".md", "part", "saving", "almosthere", "changesarebeing", "modifiedby",
-            "generatedby", "directorystructure", "filesinthispart", "characters", "devcode"
+        non_auth_editor_keywords = (
+            "directorystructure", "filesinthispart", "codescan_", "generatedby", "devcode"
         )
-        has_markdown_or_folder_tokens = any(kw in full_nospace for kw in non_auth_keywords)
-
-        # GUARD 3: Never match a screen that has Markdown/folder tokens or dense document text (> 22 OCR lines)
-        if has_markdown_or_folder_tokens or len(tokens) > 22:
-            return {
-                "detected": False,
-                "auth_type": "none",
-                "screen_state": TEAMS_SCREEN_STATE_CLEAR,
-                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
-                "desktop_is_large_all_white": False,
-                "desktop_teams_pin_needed_white": False,
-                "desktop_all_white_pin_prompt_detected": False,
-                "desktop_incorrect_pin_detected": False,
-            }
+        non_auth_folder_keywords = (
+            ".md", "part", "saving", "almosthere", "changesarebeing", "modifiedby", "characters"
+        )
+        has_markdown_editor_tokens = any(kw in full_nospace for kw in non_auth_editor_keywords)
+        has_markdown_or_folder_tokens = has_markdown_editor_tokens or any(kw in full_nospace for kw in non_auth_folder_keywords)
 
         matched_err_desktop = [p for p in PIN_FAILURE_OR_LOCKOUT_PHRASES if p in full_nospace]
         has_enter_your_pin = any(
             k in full_nospace
-            for k in ("enteryourpin", "confirmyourpin", "enterpin", "enterpasscode", "enterworkpin", "typeyourpin")
+            for k in (
+                "enteryourpin", "confirmyourpin", "enterpin", "enterpasscode",
+                "enterworkpin", "typeyourpin", "enterapppin", "enterteams",
+            )
         )
         has_org_or_forgot_pin = any(k in full_nospace for k in CORPORATE_PORTAL_OR_INTUNE_PHRASES)
 
-        # STATE D (HIGHEST PRIORITY): All-White Teams Response "Incorrect PIN" — STOP IMMEDIATELY!
-        if matched_err_desktop and (is_large_all_white or has_enter_your_pin or has_org_or_forgot_pin or "pin" in full_nospace or "passcode" in full_nospace):
+        # STATE D (HIGHEST PRIORITY): Teams Response "Incorrect PIN" (Light, Dark, OR modal dialog over folder list!) — STOP IMMEDIATELY!
+        # Checked BEFORE Guard 3's folder-list token check so a centered modal PIN error over `.md` folder rows is NEVER missed!
+        if (
+            matched_err_desktop
+            and not has_markdown_editor_tokens
+            and (
+                is_large_all_white
+                or has_enter_your_pin
+                or has_org_or_forgot_pin
+                or "pin" in full_nospace
+                or "passcode" in full_nospace
+            )
+        ):
             err_joined = ", ".join(matched_err_desktop[:3])
             return {
                 "detected": True,
@@ -1911,10 +1920,68 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                 "desktop_incorrect_pin_detected": True,
                 "error_text": err_joined,
                 "body_mean": round(body_mean, 1),
-                "details": f"All-white Teams Desktop screen displays 'Incorrect PIN' / error ({err_joined}) — stopping automated input immediately",
+                "details": f"Teams Desktop screen displays 'Incorrect PIN' / error ({err_joined}) — stopping automated input immediately",
             }
 
-        # STATE C: All-White Teams PIN Prompt (large all-white screen prompting for PIN, or Dark Desktop PIN when allowed)
+        # STATE C (DIRECT PIN PROMPT WITHOUT FINGERPRINT — Light, Dark, OR centered modal overlay over folder list!):
+        # Checked BEFORE Guard 3's folder-list check ONLY when explicit Intune/Teams PIN dialog chrome
+        # appears alongside `"Enter your PIN"` (e.g. `Managed by your organization` / `Forgot your PIN` /
+        # standalone `OK` / `Cancel` button) so source code containing `"Enter your PIN"` NEVER false-triggers!
+        has_dialog_action_chrome = bool(
+            has_org_or_forgot_pin
+            or "ok" in token_set_nospace
+            or "cancel" in token_set_nospace
+            or "forgotpin" in full_nospace
+            or "forgotyourpin" in full_nospace
+            or "usefingerprint" in full_nospace
+        )
+        has_explicit_direct_pin_dialog = (
+            not has_markdown_editor_tokens
+            and has_dialog_action_chrome
+            and (
+                has_enter_your_pin
+                or ("pin" in token_set_nospace or "enterpin" in full_nospace or "passcode" in full_nospace)
+            )
+        )
+        if has_explicit_direct_pin_dialog and (is_large_all_white or allow_dark_desktop_ocr):
+            return {
+                "detected": True,
+                "auth_type": "pin",
+                "auth_subtype": "mam_pin_prompt",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT],
+                "display_target": "desktop",
+                "requires_escape_for_pin": False,
+                "requires_mam_pin": True,
+                "is_pin_safe": True,
+                "desktop_is_large_all_white": is_large_all_white,
+                "desktop_teams_pin_needed_white": False,
+                "desktop_all_white_pin_prompt_detected": True,
+                "desktop_incorrect_pin_detected": False,
+                "pin_field_coords": pin_field_coords,
+                "ok_btn_coords": ok_btn_coords,
+                "body_mean": round(body_mean, 1),
+                "details": (
+                    "All-white Teams Desktop PIN prompt detected — ready for single-try PIN + HID Enter"
+                    if is_large_all_white
+                    else "Desktop Teams PIN prompt (direct, no fingerprint) detected — ready for single-try PIN + HID Enter"
+                ),
+            }
+
+        # GUARD 3: Never match generic blank/weak cues on a screen that has Markdown/folder tokens or dense document text (> 22 OCR lines)
+        if has_markdown_or_folder_tokens or len(tokens) > 22:
+            return {
+                "detected": False,
+                "auth_type": "none",
+                "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+                "desktop_is_large_all_white": False,
+                "desktop_teams_pin_needed_white": False,
+                "desktop_all_white_pin_prompt_detected": False,
+                "desktop_incorrect_pin_detected": False,
+            }
+
+        # STATE C fallback: All-White Teams PIN Prompt with looser cues (non-folder screen)
         has_all_white_pin_cues = is_large_all_white and (
             has_enter_your_pin
             or (has_org_or_forgot_pin and ("pin" in full_nospace or "passcode" in full_nospace or "ok" in token_set_nospace))
@@ -2366,6 +2433,7 @@ async def detect_auth_screen_type(
     ext_display_id: Optional[int] = None,
     screen_img: Optional[np.ndarray] = None,
     check_window_and_phone: bool = True,
+    allow_dark_desktop_ocr: bool = True,
 ) -> Dict[str, Any]:
     """
     Differentiates across all 4 Teams authentication screen states by simultaneously observing
@@ -2373,7 +2441,7 @@ async def detect_auth_screen_type(
     """
     # Fast single-image offline evaluation when no live dual-display check is requested
     if screen_img is not None and (not check_window_and_phone or not serial or "mock" in str(serial).lower()):
-        cv_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, screen_img)
+        cv_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, screen_img, allow_dark_desktop_ocr)
         if cv_eval.get("detected"):
             return {
                 "screen_state": cv_eval.get("screen_state", TEAMS_SCREEN_STATE_CLEAR),
@@ -2441,6 +2509,7 @@ async def detect_auth_screen_type(
         desktop_img=screen_img,
         phone_img=None,
         wake_phone_if_white=True,
+        allow_dark_desktop_ocr=allow_dark_desktop_ocr,
     )
 
 
@@ -2757,7 +2826,15 @@ async def auto_handle_pin_authentication(
         pass
 
     # 2. SIMULTANEOUSLY OBSERVE BOTH DESKTOP MODE DISPLAY AND PHONE SCREEN (DISPLAY #0)
-    auth_eval = await detect_auth_screen_type(ser, ext_id, screen_img=screen_img, check_window_and_phone=True)
+    #    Always pass `allow_dark_desktop_ocr=True` so direct Desktop PIN prompts (without fingerprint)
+    #    in Dark Mode or modal overlay are detected immediately without sending ESC!
+    auth_eval = await detect_auth_screen_type(
+        ser,
+        ext_id,
+        screen_img=screen_img,
+        check_window_and_phone=True,
+        allow_dark_desktop_ocr=True,
+    )
     auth_type = auth_eval.get("auth_type", "none")
     detected_screen_state = str(auth_eval.get("screen_state") or TEAMS_SCREEN_STATE_CLEAR)
 

@@ -2744,12 +2744,16 @@ async def send_stall_alert_to_secondary(
     custom_message: Optional[str] = None,
     bypass_cooldown: bool = False,
     title_override: Optional[str] = None,
+    urgent: bool = False,
 ) -> Dict[str, Any]:
     """
     Sends a high-priority Rehydrate stall alert broadcast to the secondary Android device
-    (Pixel 10). Strictly gated on data-driven stall detection unless `force=True` (manual test).
+    (Pixel 10). Strictly gated on data-driven stall detection unless `force=True` (manual test)
+    or `urgent=True` (e.g., Teams PIN rejected / Incorrect PIN lockout guard halt).
     """
-    if not force:
+    stall_src_pre = str(evaluation.get("stall_source") or ("manual_test" if force else "data_driven_process"))
+    is_urgent = bool(urgent or stall_src_pre in ("teams_incorrect_pin", "teams_pin_lockout"))
+    if not force and not is_urgent:
         if not monitor_config.get("secondary_alerts_enabled", True):
             return {"status": "skipped", "reason": "secondary_alerts_disabled"}
         if not evaluation.get("should_alert_secondary"):
@@ -2759,6 +2763,21 @@ async def send_stall_alert_to_secondary(
     if not ser:
         _, sec_dev = await resolve_primary_and_secondary_devices()
         ser = sec_dev.get("serial") if sec_dev else None
+    if not ser and is_urgent:
+        # Auto-attempt wireless ADB reconnect to the stored Pixel 10 address once for urgent PIN lockout alerts!
+        cfg_sec = str(monitor_config.get("secondary_device_serial") or "").strip()
+        if not cfg_sec:
+            h_sec = str(monitor_config.get("secondary_device_host") or "").strip()
+            p_sec = str(monitor_config.get("secondary_device_port") or "").strip()
+            if h_sec and p_sec:
+                cfg_sec = f"{h_sec}:{p_sec}"
+        if cfg_sec and ":" in cfg_sec:
+            try:
+                await adb.run_adb_host_command(["connect", cfg_sec], timeout=4.0)
+                _, sec_dev2 = await resolve_primary_and_secondary_devices()
+                ser = (sec_dev2.get("serial") if sec_dev2 else None) or cfg_sec
+            except Exception:
+                ser = cfg_sec
     if not ser:
         return {"status": "error", "reason": "secondary_device_not_connected"}
 
@@ -2771,7 +2790,7 @@ async def send_stall_alert_to_secondary(
         evaluation.get("stall_source"),
         evaluation.get("frontier_line"),
     )
-    if not force and not bypass_cooldown:
+    if not force and not bypass_cooldown and not is_urgent:
         if (
             monitor_runtime.get("last_alert_sig") == alert_sig
             and (now_m - float(monitor_runtime.get("last_alert_sent_mono") or 0.0)) < cooldown_s
@@ -2826,8 +2845,9 @@ async def send_stall_alert_to_secondary(
         "delay_seconds": delay_s,
         "completion_pct": int(round(float(evaluation.get("completion_percent") or 0.0))),
         "map_summary": str(evaluation.get("map_summary") or "")[:96],
-        "severity": sev_out,
-        "is_halted": is_halted_alert,
+        "severity": "critical" if is_urgent else sev_out,
+        "is_halted": bool(is_halted_alert or is_urgent),
+        "is_urgent": is_urgent,
         "is_test": bool(force),
     }
     cmd = build_broadcast_command(ACTION_PIPELINE_STALL_ALERT, extras)
@@ -3345,13 +3365,16 @@ async def notify_pipeline_halted_immediately(
     title_override: Optional[str] = None,
     action_required_override: Optional[str] = None,
     bypass_cooldown: bool = True,
+    urgent: bool = False,
 ) -> Dict[str, Any]:
     """
     Immediately pushes a SEVERE / CRITICAL Pipeline Halted alert to Pixel 10 and flashes
     Pixel 8 HUD red the moment a DAG pipeline halts unexpectedly (or Teams reports 'Incorrect PIN'),
     without waiting for poll delay.
     """
-    if not monitor_config.get("enabled", True):
+    eff_stall_source = str(stall_source or "pipeline_halted").strip() or "pipeline_halted"
+    is_urgent = bool(urgent or eff_stall_source in ("teams_incorrect_pin", "teams_pin_lockout"))
+    if not monitor_config.get("enabled", True) and not is_urgent:
         return {"status": "disabled"}
     ev = evaluate_data_driven_progress()
     node_lbl = NODE_FRIENDLY_LABELS.get(halted_node_id, halted_node_id or ev.get("active_node_label") or "Pipeline")
@@ -3360,7 +3383,6 @@ async def notify_pipeline_halted_immediately(
         if action_required_override and str(action_required_override).strip()
         else "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Rehydrate"
     )
-    eff_stall_source = str(stall_source or "pipeline_halted").strip() or "pipeline_halted"
     ev = {
         **ev,
         "status": "HALTED",
@@ -3374,7 +3396,7 @@ async def notify_pipeline_halted_immediately(
         "stall_detected": True,
         "stall_source": eff_stall_source,
         "root_cause": halt_reason,
-        "stall_reason": f"SEVERE: {halt_reason} ({ev.get('project_name')} {ev.get('part_label')})",
+        "stall_reason": f"URGENT: {halt_reason} ({ev.get('project_name')} {ev.get('part_label')})" if is_urgent else f"SEVERE: {halt_reason} ({ev.get('project_name')} {ev.get('part_label')})",
         "should_alert_secondary": True,
     }
     monitor_runtime["last_evaluation"] = ev
@@ -3385,6 +3407,7 @@ async def notify_pipeline_halted_immediately(
         secondary_serial=sec_serial,
         bypass_cooldown=bypass_cooldown,
         title_override=title_override,
+        urgent=is_urgent,
     )
     overlay_res = await push_overlay_status_to_primary(ev, primary_serial=primary_serial, force=True)
     return {"status": "ok", "alert": alert_res, "overlay": overlay_res}

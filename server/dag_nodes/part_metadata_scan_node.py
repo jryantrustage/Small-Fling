@@ -741,6 +741,17 @@ class PartMetadataScanNode(BaseDagNode):
                             actions_log.append(
                                 f"[Bundle Map] Could not open '{t_map_fn}': {fail_detail}"
                             )
+                            if (
+                                open_map_res.get("lockout_protected")
+                                or open_map_res.get("status") in ("teams_pin_lockout_halted", "teams_pin_required_safe_mode")
+                            ):
+                                # Single-try Teams PIN rejection / lockout guard tripped: stop G1.2 immediately!
+                                state.capture_loop_running = False
+                                state.orchestration_state["pipeline_halted_unexpectedly"] = True
+                                state.orchestration_state["manual_attention_required"] = True
+                                state.orchestration_state["status"] = "HALTED"
+                                state.orchestration_state["halt_reason"] = fail_detail
+                                break
                             continue
 
                         opened_map_fn = str(open_map_res.get("opened_file_name") or t_map_fn)
