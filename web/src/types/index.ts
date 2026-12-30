@@ -1216,3 +1216,5 @@ export interface ProjectHierarchyProgressResponse {
   };
   bundles: BundleHierarchyProgress[];
 }
+
+export type PlatformFileStatusFilter = 'all' | 'confirmed' | 'auto_skipped' | 'modified' | 'new';

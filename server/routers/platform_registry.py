@@ -843,3 +843,131 @@ async def override_platform_file_skip(
         "force_recapture": False,
         "master_file": promo_res["master_file"],
     }
+
+
+class MaterializeSandboxRequest(BaseModel):
+    force_overwrite: bool = False
+    include_vfs_drafts: bool = True
+
+
+class SaveSandboxFileRequest(BaseModel):
+    normalized_path: str
+    content: str
+    promote_to_master: bool = False
+
+
+class PlatformAdhocQueryRequest(BaseModel):
+    sql: Optional[str] = None
+    platform_id: Optional[str] = None
+    status: str = "all"
+    search: str = ""
+    ext: Optional[str] = None
+    dir_prefix: Optional[str] = None
+    min_lines: Optional[int] = None
+    max_lines: Optional[int] = None
+    min_bytes: Optional[int] = None
+    max_bytes: Optional[int] = None
+    sort_by: str = "normalized_path"
+    sort_dir: str = "asc"
+    limit: int = 500
+
+
+@router.post("/api/platform/projects/{platform_id}/sandbox/materialize")
+async def materialize_platform_sandbox_endpoint(
+    platform_id: str,
+    req: Optional[MaterializeSandboxRequest] = None,
+):
+    """
+    Materializes the selected platform project into `<DB_PATH.parent>/_sandbox/<platform_id>/`
+    and returns the complete VFS file index for the Platform Master VFS & Monaco view.
+    """
+    from services import platform_sandbox_service as pss
+
+    payload = req or MaterializeSandboxRequest()
+    try:
+        res = await asyncio.to_thread(
+            pss.materialize_platform_sandbox,
+            platform_id,
+            force_overwrite=payload.force_overwrite,
+            include_vfs_drafts=payload.include_vfs_drafts,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    return {"status": "ok", **res}
+
+
+@router.get("/api/platform/projects/{platform_id}/files/content")
+async def read_platform_sandbox_file_endpoint(
+    platform_id: str,
+    normalized_path: str = Query(..., description="Project-relative normalized path to read into Monaco"),
+    reset_from_master: bool = Query(False, description="When true, restores the _sandbox copy from master_repo"),
+):
+    """Reads a selected platform file from `_sandbox/<platform_id>/` (materializing from master or draft VFS if needed)."""
+    from services import platform_sandbox_service as pss
+
+    try:
+        res = await asyncio.to_thread(
+            pss.read_platform_sandbox_file,
+            platform_id,
+            normalized_path,
+            reset_from_master=reset_from_master,
+        )
+    except ValueError as ve:
+        msg = str(ve)
+        code = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=code, detail=msg)
+    return {"status": "ok", **res}
+
+
+@router.put("/api/platform/projects/{platform_id}/files/content")
+async def save_platform_sandbox_file_endpoint(
+    platform_id: str,
+    req: SaveSandboxFileRequest,
+):
+    """Saves Monaco edits to `_sandbox/<platform_id>/<normalized_path>` (and optionally promotes to Master)."""
+    from services import platform_sandbox_service as pss
+
+    try:
+        res = await asyncio.to_thread(
+            pss.save_platform_sandbox_file,
+            platform_id,
+            req.normalized_path,
+            req.content,
+            promote_to_master=req.promote_to_master,
+        )
+    except ValueError as ve:
+        msg = str(ve)
+        code = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=code, detail=msg)
+    return {"status": "ok", **res}
+
+
+@router.post("/api/platform/query")
+async def execute_platform_adhoc_query_endpoint(req: Optional[PlatformAdhocQueryRequest] = None):
+    """
+    Executes a safe read-only ad-hoc SQL `SELECT` query OR structured multi-attribute filter/sort
+    query over the Platform Master Registry tables.
+    """
+    from services import platform_sandbox_service as pss
+
+    payload = req or PlatformAdhocQueryRequest()
+    try:
+        res = await asyncio.to_thread(
+            pss.execute_platform_adhoc_query,
+            sql=payload.sql,
+            platform_id=payload.platform_id,
+            status=payload.status,
+            search=payload.search,
+            ext=payload.ext,
+            dir_prefix=payload.dir_prefix,
+            min_lines=payload.min_lines,
+            max_lines=payload.max_lines,
+            min_bytes=payload.min_bytes,
+            max_bytes=payload.max_bytes,
+            sort_by=payload.sort_by,
+            sort_dir=payload.sort_dir,
+            limit=payload.limit,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    return {"status": "ok", **res}

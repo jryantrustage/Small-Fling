@@ -8,15 +8,15 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Code2,
+  Columns2,
   Copy,
   Cpu,
   Database,
   Download,
-  FileCode2,
   FileDiff,
   FileJson,
   FilePlus2,
-  Filter,
   FlaskConical,
   GitBranch,
   Globe,
@@ -26,16 +26,16 @@ import {
   Package,
   Plus,
   RefreshCw,
-  RotateCcw,
-  Search,
   Server,
   ShieldCheck,
   Sparkles,
+  Table2,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react';
 import type {
+  PlatformFileStatusFilter,
   PlatformHierarchyResponse,
   PlatformHierarchyTreeNode,
   PlatformProjectDashboardItem,
@@ -48,9 +48,12 @@ import type {
 } from '../types';
 import { api, apiJson } from '../utils/apiClient';
 import { formatBytesCompact } from '../utils/formatters';
+import { PlatformAdhocQueryTableView } from './platform/PlatformAdhocQueryTableView';
+import { PlatformMasterVfsMonacoView } from './platform/PlatformMasterVfsMonacoView';
 
-export type PlatformFileStatusFilter = 'all' | 'confirmed' | 'auto_skipped' | 'modified' | 'new';
+export type { PlatformFileStatusFilter };
 export type HierarchyTreeFilter = 'all' | 'captured' | 'awaiting_source';
+export type PlatformDetailViewMode = 'table' | 'vfs_monaco' | 'split';
 
 export interface PlatformMasterViewProps {
   activeProjectId?: string | null;
@@ -145,14 +148,6 @@ const FALLBACK_PLATFORMS: PlatformProjectDashboardItem[] = [
   },
 }));
 
-const STATUS_FILTER_OPTIONS: Array<{ id: PlatformFileStatusFilter; label: string }> = [
-  { id: 'all', label: 'All Files' },
-  { id: 'confirmed', label: '100% Confirmed' },
-  { id: 'auto_skipped', label: 'Master ✔ Skip' },
-  { id: 'modified', label: 'Modified' },
-  { id: 'new', label: 'New' },
-];
-
 function formatRelativeScanBadge(iso?: string | null): string {
   if (!iso) return 'No scan';
   const dt = new Date(iso);
@@ -163,24 +158,6 @@ function formatRelativeScanBadge(iso?: string | null): string {
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   if (diffSec < 86400 * 14) return `${Math.floor(diffSec / 86400)}d ago`;
   return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
-function formatSignedDelta(delta: number, suffix = ''): string {
-  if (!delta) return '';
-  return `${delta > 0 ? '+' : ''}${delta.toLocaleString()}${suffix}`;
-}
-
-function resolveChangeStatusKind(
-  file: PlatformProjectFileItem
-): 'master_skip' | 'modified' | 'new' | 'confirmed' | 'unconfirmed' {
-  const st = String(file.last_change_status || '').toLowerCase();
-  if (file.auto_skipped || st === 'unchanged_master_match' || st === 'unchanged_skip') {
-    return 'master_skip';
-  }
-  if (st === 'modified') return 'modified';
-  if (st === 'new') return 'new';
-  if (file.is_100pct_confirmed) return 'confirmed';
-  return 'unconfirmed';
 }
 
 function buildFallbackTree(flat: PlatformProjectDashboardItem[]): PlatformHierarchyTreeNode[] {
@@ -281,6 +258,11 @@ export const PlatformMasterView: React.FC<PlatformMasterViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [scopeToLatestScan, setScopeToLatestScan] = useState(false);
+
+  // Ad-Hoc Query Table vs. _sandbox VFS & Monaco view state
+  const [detailViewMode, setDetailViewMode] = useState<PlatformDetailViewMode>('table');
+  const [selectedSandboxFilePath, setSelectedSandboxFilePath] = useState<string | null>(null);
+  const [sandboxRefreshTick, setSandboxRefreshTick] = useState(0);
 
   const [files, setFiles] = useState<PlatformProjectFileItem[]>([]);
   const [scanDiffMap, setScanDiffMap] = useState<Record<string, PlatformScanDiffFileItem>>({});
@@ -1638,247 +1620,109 @@ export const PlatformMasterView: React.FC<PlatformMasterViewProps> = ({
             </div>
           )}
 
-          {/* 3. Filter & Search Toolbar */}
-          <div className="pm-table-toolbar">
-            <div className="pm-search-wrap">
-              <Search size={12} className="pm-search-icon" />
-              <input
-                type="text"
-                className="pm-search-input"
-                data-testid="platform-files-search-input"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Search ${selectedPlatform.display_name} files by path, dir, or .ext...`}
-                aria-label="Search platform master files"
-              />
-              {searchQuery && (
+          {/* 3. Workspace View Mode Switcher: Ad-Hoc Query Table | VFS & Monaco (_sandbox) | Split */}
+          <div className="pm-view-switcher-bar" data-testid="platform-view-switcher">
+            <div className="pm-view-switcher-pills" role="tablist" aria-label="Platform Master workspace view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailViewMode === 'table'}
+                className={`pm-view-tab-btn ${detailViewMode === 'table' ? 'active' : ''}`}
+                data-testid="platform-view-tab-table"
+                onClick={() => setDetailViewMode('table')}
+              >
+                <Table2 size={12} />
+                <span>Ad-Hoc Query &amp; Table</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailViewMode === 'vfs_monaco'}
+                className={`pm-view-tab-btn ${detailViewMode === 'vfs_monaco' ? 'active' : ''}`}
+                data-testid="platform-view-tab-vfs"
+                onClick={() => setDetailViewMode('vfs_monaco')}
+              >
+                <Code2 size={12} />
+                <span>VFS &amp; Monaco (_sandbox)</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailViewMode === 'split'}
+                className={`pm-view-tab-btn ${detailViewMode === 'split' ? 'active' : ''}`}
+                data-testid="platform-view-tab-split"
+                onClick={() => setDetailViewMode('split')}
+              >
+                <Columns2 size={12} />
+                <span>Split (Query + Monaco)</span>
+              </button>
+            </div>
+
+            <div className="pm-view-switcher-meta">
+              <span className="pm-sandbox-root-badge" title={`Selected project materialized under _sandbox/${selectedPlatform.platform_project_id}`}>
+                _sandbox/{selectedPlatform.platform_project_id}
+              </span>
+              {selectedSandboxFilePath && (
                 <button
                   type="button"
-                  className="pm-search-clear"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Clear search"
+                  className="pm-active-file-pill"
+                  onClick={() => setDetailViewMode((m) => (m === 'table' ? 'vfs_monaco' : m))}
+                  title={`Currently selected in Monaco: ${selectedSandboxFilePath}`}
                 >
-                  <X size={11} />
+                  <Code2 size={10} />
+                  <span>{selectedSandboxFilePath.split('/').pop()}</span>
                 </button>
               )}
             </div>
-
-            <div className="pm-status-pills" role="group" aria-label="Filter files by status">
-              <Filter size={11} color="#64748b" style={{ marginRight: 2, flexShrink: 0 }} />
-              {STATUS_FILTER_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`pm-filter-pill ${statusFilter === opt.id ? 'active' : ''}`}
-                  data-testid={`platform-status-filter-${opt.id}`}
-                  onClick={() => setStatusFilter(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {activeScanId && (
-              <label
-                className="pm-scan-scope-toggle"
-                title={`Show only files present in latest scan (${activeScanId})`}
-              >
-                <input
-                  type="checkbox"
-                  checked={scopeToLatestScan}
-                  onChange={(e) => setScopeToLatestScan(e.target.checked)}
-                />
-                <span>Latest scan only</span>
-              </label>
-            )}
-
-            <span className="pm-result-count" data-testid="platform-files-count">
-              {files.length.toLocaleString()} file{files.length === 1 ? '' : 's'}
-            </span>
           </div>
 
-          {/* 4. Searchable / Filterable Cumulative Master File Table */}
-          <div className="pm-table-wrap" data-testid="platform-files-table-wrap">
-            {isLoadingFiles && files.length === 0 ? (
-              <div className="pm-empty-state">
-                <Loader2 size={18} className="spin" color="#34d399" />
-                <span>Loading {selectedPlatform.display_name} master registry…</span>
+          {/* 4. Active Detail Workspace (Ad-Hoc Query Table / VFS + Monaco / Split) */}
+          <div className={`pm-detail-workspace mode-${detailViewMode}`}>
+            {(detailViewMode === 'table' || detailViewMode === 'split') && (
+              <div className="pm-detail-workspace-slot slot-table">
+                <PlatformAdhocQueryTableView
+                  selectedPlatform={selectedPlatform}
+                  files={files}
+                  scanDiffMap={scanDiffMap}
+                  isLoadingFiles={isLoadingFiles}
+                  statusFilter={statusFilter}
+                  onChangeStatusFilter={setStatusFilter}
+                  searchQuery={searchQuery}
+                  onChangeSearchQuery={setSearchQuery}
+                  activeScanId={activeScanId}
+                  scopeToLatestScan={scopeToLatestScan}
+                  onChangeScopeToLatestScan={setScopeToLatestScan}
+                  selectedFilePath={selectedSandboxFilePath}
+                  overridingPaths={overridingPaths}
+                  onForceRecapture={(f) => { void handleForceRecapture(f); }}
+                  onOpenFileInMonaco={(targetPlatformId, normPath) => {
+                    if (targetPlatformId && targetPlatformId !== selectedPlatform.platform_project_id) {
+                      setSelectedPlatformId(targetPlatformId);
+                      setScopeToLatestScan(false);
+                    }
+                    setSelectedSandboxFilePath(normPath);
+                    setDetailViewMode((prev) => (prev === 'split' ? 'split' : 'vfs_monaco'));
+                  }}
+                />
               </div>
-            ) : files.length === 0 ? (
-              <div className="pm-empty-state" data-testid="platform-files-empty">
-                <RepoKindIcon kind={selectedPlatform.repo_kind} size={22} />
-                <div>
-                  <strong>
-                    {debouncedSearch || statusFilter !== 'all'
-                      ? 'No files match this filter'
-                      : `${selectedPlatform.display_name} — Awaiting Source Capture`}
-                  </strong>
-                  <p>
-                    {debouncedSearch || statusFilter !== 'all'
-                      ? 'Try clearing your search or selecting "All Files".'
-                      : `Capture & verify a _map.md bundle matching aliases [${(selectedPlatform.path_aliases || []).slice(0, 4).join(', ') || selectedPlatform.slug}] to populate its permanent 100%-confirmed master files, or click "Import pkg" to pre-wire its child dependencies from package.json.`}
-                  </p>
-                </div>
+            )}
+
+            {(detailViewMode === 'vfs_monaco' || detailViewMode === 'split') && (
+              <div className="pm-detail-workspace-slot slot-vfs">
+                <PlatformMasterVfsMonacoView
+                  platformId={selectedPlatform.platform_project_id}
+                  platformDisplayName={selectedPlatform.display_name}
+                  selectedFilePath={selectedSandboxFilePath}
+                  onSelectFilePath={(np) => setSelectedSandboxFilePath(np)}
+                  onSwitchToTable={() => setDetailViewMode('table')}
+                  onMasterPromoted={() => {
+                    setSandboxRefreshTick((t) => t + 1);
+                    void handleRefreshAll();
+                    if (onMasterOverrideApplied) onMasterOverrideApplied();
+                  }}
+                  refreshSignal={refreshSignal + sandboxRefreshTick}
+                />
               </div>
-            ) : (
-              <table className="pm-files-table" data-testid="platform-files-table">
-                <thead>
-                  <tr>
-                    <th className="col-path">Path</th>
-                    <th className="col-num">Lines</th>
-                    <th className="col-num">Bytes</th>
-                    <th className="col-num">Chars</th>
-                    <th className="col-status">Change Status</th>
-                    <th className="col-action">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {files.map((file) => {
-                    const statusKind = resolveChangeStatusKind(file);
-                    const diffItem = scanDiffMap[file.normalized_path.toLowerCase()];
-                    const isModified = statusKind === 'modified';
-                    const displayLines =
-                      file.verified_lines > 0 ? file.verified_lines : Number(file.scan_lines || 0);
-                    const displayBytes =
-                      file.verified_bytes > 0 ? file.verified_bytes : Number(file.scan_bytes || 0);
-                    const displayChars =
-                      file.verified_chars > 0 ? file.verified_chars : Number(file.scan_chars || 0);
-                    const isBusy = Boolean(overridingPaths[file.normalized_path]);
-                    const leafName = file.file_name || file.normalized_path.split('/').pop() || file.normalized_path;
-                    const dirDisplay =
-                      file.dir_path && file.dir_path !== '.' ? `${file.dir_path}/` : '';
-
-                    return (
-                      <tr
-                        key={`${file.platform_project_id}:${file.normalized_path}`}
-                        className={`pm-file-row status-${statusKind}`}
-                        data-testid="platform-file-row"
-                        data-normalized-path={file.normalized_path}
-                        data-change-status={statusKind}
-                      >
-                        <td className="col-path" title={file.normalized_path}>
-                          <div className="pm-path-cell">
-                            <FileCode2 size={12} className="pm-file-icon" />
-                            <div className="pm-path-text">
-                              <span className="pm-path-dir">{dirDisplay}</span>
-                              <span className="pm-path-name">{leafName}</span>
-                            </div>
-                            {file.ext && <span className="pm-ext-tag">{file.ext}</span>}
-                          </div>
-                        </td>
-
-                        <td className="col-num">
-                          <span>{displayLines.toLocaleString()}</span>
-                          {isModified && diffItem && diffItem.lines_delta !== 0 && (
-                            <span
-                              className={`pm-delta-tag ${diffItem.lines_delta > 0 ? 'pos' : 'neg'}`}
-                              title={`Master: ${diffItem.master_lines ?? 0} → Scan: ${diffItem.scan_lines}`}
-                            >
-                              {formatSignedDelta(diffItem.lines_delta, 'L')}
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="col-num" title={`${displayBytes.toLocaleString()} bytes`}>
-                          <span>{formatBytesCompact(displayBytes)}</span>
-                          {isModified && diffItem && diffItem.bytes_delta !== 0 && (
-                            <span
-                              className={`pm-delta-tag ${diffItem.bytes_delta > 0 ? 'pos' : 'neg'}`}
-                              title={`Master: ${diffItem.master_bytes ?? 0} B → Scan: ${diffItem.scan_bytes} B`}
-                            >
-                              {formatSignedDelta(diffItem.bytes_delta, 'B')}
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="col-num">
-                          <span>{displayChars.toLocaleString()}</span>
-                          {isModified && diffItem && diffItem.chars_delta !== 0 && (
-                            <span
-                              className={`pm-delta-tag ${diffItem.chars_delta > 0 ? 'pos' : 'neg'}`}
-                              title={`Master: ${diffItem.master_chars ?? 0} → Scan: ${diffItem.scan_chars}`}
-                            >
-                              {formatSignedDelta(diffItem.chars_delta)}
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="col-status">
-                          {statusKind === 'master_skip' && (
-                            <span
-                              className="pm-status-badge master-skip"
-                              data-testid="platform-status-badge"
-                              title={
-                                file.confirmed_at
-                                  ? `100% confirmed master reused (confirmed ${new Date(file.confirmed_at).toLocaleString()})`
-                                  : '100% confirmed master reused — auto-skipped during capture'
-                              }
-                            >
-                              MASTER ✔ SKIP
-                            </span>
-                          )}
-                          {statusKind === 'modified' && (
-                            <span
-                              className="pm-status-badge modified"
-                              data-testid="platform-status-badge"
-                              title="Attributes differ from stored master copy — scheduled for capture"
-                            >
-                              MODIFIED
-                            </span>
-                          )}
-                          {statusKind === 'new' && (
-                            <span
-                              className="pm-status-badge new-file"
-                              data-testid="platform-status-badge"
-                              title="New file not yet promoted to Platform Master"
-                            >
-                              NEW
-                            </span>
-                          )}
-                          {statusKind === 'confirmed' && (
-                            <span
-                              className="pm-status-badge confirmed"
-                              data-testid="platform-status-badge"
-                              title={
-                                file.confirmed_at
-                                  ? `100% confirmed master (confirmed ${new Date(file.confirmed_at).toLocaleString()})`
-                                  : '100% confirmed master'
-                              }
-                            >
-                              CONFIRMED ✔
-                            </span>
-                          )}
-                          {statusKind === 'unconfirmed' && (
-                            <span
-                              className="pm-status-badge unconfirmed"
-                              data-testid="platform-status-badge"
-                              title="Master entry is unconfirmed or missing on-disk copy — requires capture"
-                            >
-                              UNCONFIRMED
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="col-action">
-                          <button
-                            type="button"
-                            className={`pm-force-recapture-btn ${statusKind === 'master_skip' ? 'prominent' : ''}`}
-                            data-testid="platform-force-recapture-btn"
-                            disabled={isBusy}
-                            onClick={() => {
-                              void handleForceRecapture(file);
-                            }}
-                            title={`Force G3 to recapture ${file.normalized_path} (calls override-skip with force_recapture=true)`}
-                          >
-                            {isBusy ? <Loader2 size={10} className="spin" /> : <RotateCcw size={10} />}
-                            <span>Force Recapture</span>
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
             )}
           </div>
         </div>
