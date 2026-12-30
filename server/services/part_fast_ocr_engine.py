@@ -1442,21 +1442,21 @@ def _normalize_codescan_wrapper_with_map(
     low_ns = re.sub(r"\s+", "", s.lower())
 
     if role == "heading":
-        fnum = int(mf.get("file_number") or 0)
-        fpath = str(mf.get("full_path") or mf.get("normalized_path") or "").strip()
+        fnum = int(mf.get("file_number") or mf.get("index") or 0)
+        fpath = str(mf.get("full_path") or mf.get("normalized_path") or mf.get("path") or "").strip()
         if fnum > 0 and fpath and (s.startswith("#") or str(fnum) in s or Path(fpath).name.lower() in s.lower()):
             return f"### {fnum}. `{fpath}`", True
         return raw_text, False
 
     if role == "start_marker":
         if "codescan" in low_ns or "startline" in low_ns or "path=" in low_ns or "<!--" in low_ns or "<1--" in low_ns:
-            fpath = str(mf.get("full_path") or mf.get("normalized_path") or "").strip()
-            ext = str(mf.get("file_type") or Path(fpath).suffix.lower() or "")
-            sz = int(mf.get("expected_bytes") or 0)
-            lns = int(mf.get("expected_lines") or 0)
-            chars = int(mf.get("expected_chars") or sz)
-            sl = int(mf.get("start_line") or ln)
-            el = int(mf.get("end_line") or 0)
+            fpath = str(mf.get("full_path") or mf.get("normalized_path") or mf.get("path") or "").strip()
+            ext = str(mf.get("file_type") or mf.get("type") or Path(fpath).suffix.lower() or "")
+            sz = int(mf.get("expected_bytes") or mf.get("size") or mf.get("bytes") or 0)
+            lns = int(mf.get("expected_lines") or mf.get("lines") or 0)
+            chars = int(mf.get("expected_chars") or mf.get("chars") or sz)
+            sl = int(mf.get("start_line") or mf.get("startLine") or ln)
+            el = int(mf.get("end_line") or mf.get("endLine") or 0)
             if fpath and el >= sl:
                 return (
                     f'<!-- CODESCAN_FILE_START path="{fpath}" type="{ext}" size="{sz}" '
@@ -1466,8 +1466,8 @@ def _normalize_codescan_wrapper_with_map(
 
     if role == "open_fence":
         from services.file_type_stitcher import _EXT_TO_CANONICAL_FENCE_LANG
-        fpath = str(mf.get("full_path") or mf.get("normalized_path") or "").strip()
-        ext = str(mf.get("file_type") or Path(fpath).suffix.lower() or "").lower()
+        fpath = str(mf.get("full_path") or mf.get("normalized_path") or mf.get("path") or "").strip()
+        ext = str(mf.get("file_type") or mf.get("type") or Path(fpath).suffix.lower() or "").lower()
         canon_lang = _EXT_TO_CANONICAL_FENCE_LANG.get(ext, "")
         m_g = _RE_FENCE_GARBLED_OPEN.match(s)
         if m_g:
@@ -2254,16 +2254,17 @@ def scan_part_frame_fast(
                 continue
             role = str(entry.get("_role") or "")
             mf = entry.get("_file") or {}
-            fpath = str(mf.get("full_path") or mf.get("normalized_path") or "").strip()
-            ext = str(mf.get("file_type") or Path(fpath).suffix.lower() or "").lower()
-            if role == "heading" and fpath and int(mf.get("file_number") or 0) > 0:
-                map_prelocked_rm[rm_idx] = f"### {int(mf['file_number'])}. `{fpath}`"
+            fpath = str(mf.get("full_path") or mf.get("normalized_path") or mf.get("path") or "").strip()
+            ext = str(mf.get("file_type") or mf.get("type") or Path(fpath).suffix.lower() or "").lower()
+            fnum_pre = int(mf.get("file_number") or mf.get("index") or 0)
+            if role == "heading" and fpath and fnum_pre > 0:
+                map_prelocked_rm[rm_idx] = f"### {fnum_pre}. `{fpath}`"
             elif role == "start_marker" and fpath:
-                sz = int(mf.get("expected_bytes") or 0)
-                lns = int(mf.get("expected_lines") or 0)
-                chars = int(mf.get("expected_chars") or sz)
-                sl = int(mf.get("start_line") or cand_ln)
-                el = int(mf.get("end_line") or 0)
+                sz = int(mf.get("expected_bytes") or mf.get("size") or mf.get("bytes") or 0)
+                lns = int(mf.get("expected_lines") or mf.get("lines") or 0)
+                chars = int(mf.get("expected_chars") or mf.get("chars") or sz)
+                sl = int(mf.get("start_line") or mf.get("startLine") or cand_ln)
+                el = int(mf.get("end_line") or mf.get("endLine") or 0)
                 if el >= sl:
                     map_prelocked_rm[rm_idx] = (
                         f'<!-- CODESCAN_FILE_START path="{fpath}" type="{ext}" size="{sz}" '
@@ -2742,6 +2743,10 @@ def scan_part_frame_fast(
                     if m_hrun:
                         n_add_h = max(1, min(2, int(round(est_m_chars - len(t_cur)))))
                         t_cur = t_cur[: m_hrun.end(2)] + ("#" * n_add_h) + t_cur[m_hrun.end(2) :]
+            # Collapse RapidOCR doubled opening quote on JSON property segments (`"description": ""Diabetes` -> `"description": "Diabetes`)
+            # BEFORE `_assemble_visual_row` computes `pad = max(1, col_i - len(buf))`, preserving exact multi-space internal gaps!
+            if '""' in t_cur and re.match(r'^"[A-Za-z0-9_$-]+"\s*:\s*""[^",\s]', t_cur):
+                t_cur = re.sub(r'^("[A-Za-z0-9_$-]+"\s*:\s*)""([^",\s])', r'\1"\2', t_cur, count=1)
             so["text"] = t_cur
             so["est_monospace_chars"] = est_m_chars
         # Release pixel arrays immediately to keep peak RAM tiny
@@ -2998,6 +3003,7 @@ def scan_part_frame_fast(
             if locked:
                 txt_i = txt_locked
                 r["map_locked"] = True
+                r["in_offline_pill_zone"] = False
                 r["is_blank"] = not bool(txt_i.strip())
                 r["blank_locked"] = False
                 map_locked_count += 1
@@ -3112,7 +3118,12 @@ def scan_part_frame_fast(
     bot_ln = int(logical_rows[-1]["line_number"]) if logical_rows else 0
 
     leading_cont_obj = None
-    if leading_wrapped_chunks and top_ln > 1:
+    prev_ln_map_entry = map_by_line.get(top_ln - 1) if (map_by_line and top_ln > 1) else None
+    prev_ln_is_locked_wrapper = bool(
+        isinstance(prev_ln_map_entry, dict)
+        and str(prev_ln_map_entry.get("_role") or "") in ("start_marker", "heading", "end_marker")
+    )
+    if leading_wrapped_chunks and top_ln > 1 and not prev_ln_is_locked_wrapper:
         lead_joined = ""
         lead_prev_rx = 0
         lead_vrows: List[str] = []
@@ -3129,7 +3140,16 @@ def scan_part_frame_fast(
                 lead_joined = ls
             lead_vrows.append(ls)
             lead_prev_rx = l_rx
-        if lead_joined:
+        # Also guard when `map_files` wasn't passed: never emit a pure truncated `CODESCAN_FILE_START` wrap tail
+        # (`lines="6" chars="122" startLine="..." endLine="..." -->`) as a continuation that could overwrite a full tag!
+        is_truncated_start_tail = bool(
+            lead_joined
+            and "-->" in lead_joined
+            and "CODESCAN_FILE_START" not in lead_joined.upper()
+            and ("startLine=" in lead_joined or "endLine=" in lead_joined)
+            and re.match(r'^(?:path|type|size|lines|chars|startLine|endLine)\s*=', lead_joined)
+        )
+        if lead_joined and not is_truncated_start_tail:
             leading_cont_obj = {
                 "line_number": top_ln - 1,
                 "text": lead_joined,

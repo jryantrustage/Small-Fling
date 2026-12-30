@@ -1264,8 +1264,20 @@ def stitch_wrapped_page_chunks(
                     b_method = "rollback_resume_bridge"
                     b_score = round(rb_score, 4)
             elif k > 0:
-                if ov.get("method") == "single_row_delim_fuzzy_keep_prev" and len(cur_rows) == 1:
-                    # Keep the cleaner bottom row of previous page rather than overwriting with top-clipped noise!
+                # Guard against a short single-row continuation tail (e.g. wrapped tail of `<!-- CODESCAN_FILE_START ... -->`
+                # appearing at the top of frame N+1) replacing a complete, much longer single-row root!
+                is_single_row_tail_truncation = bool(
+                    k == 1
+                    and len(cur_rows) == 1
+                    and len(stitched_rows) >= 1
+                    and len(stitched_rows[-1].strip()) > len(cur_rows[0].strip()) + 12
+                    and (
+                        stitched_rows[-1].lstrip().startswith("<!-- CODESCAN_FILE_START")
+                        or stitched_rows[-1].strip().endswith(cur_rows[0].strip())
+                    )
+                )
+                if (ov.get("method") == "single_row_delim_fuzzy_keep_prev" and len(cur_rows) == 1) or is_single_row_tail_truncation:
+                    # Keep the cleaner/complete bottom row of previous page rather than overwriting with a truncated tail!
                     total_overlap_rows += 1
                 else:
                     # Replace the last k rows of previous page (often close to bottom Offline badge)

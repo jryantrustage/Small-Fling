@@ -1659,14 +1659,19 @@ async def _sequential_rescan_all_frames_task_impl(
                     if l_item.get("is_wrapped") and not blank_locked:
                         existing_w = state.document_lines.get(ln)
                         ex_w_meta = getattr(existing_w, "meta", {}) if (existing_w and hasattr(existing_w, "meta")) else {}
-                        cur_in_pill_w = bool(l_item.get("in_offline_pill_zone", False))
-                        # Never let an offline-pill-occluded or shorter clipped wrap overwrite a cleaner full wrapped line!
+                        cur_map_locked_w = bool(l_item.get("map_locked", False))
+                        cur_in_pill_w = False if cur_map_locked_w else bool(l_item.get("in_offline_pill_zone", False))
+                        finfo_bl_w = int(finfo.get("bottom_line") or 0)
+                        past_frame_span_w = bool(finfo_bl_w > 0 and ln > finfo_bl_w)
+                        # Never let an offline-pill-occluded or past-bottom-span peek overwrite an existing clean line
+                        # (even if `existing_w` was loaded from SQLite where `is_wrapped` metadata wasn't persisted)!
                         if (
-                            existing_w is not None
-                            and ex_w_meta.get("is_wrapped")
-                            and cur_in_pill_w
+                            not cur_map_locked_w
+                            and existing_w is not None
+                            and str(existing_w).strip()
+                            and (cur_in_pill_w or past_frame_span_w)
                             and not ex_w_meta.get("in_offline_pill_zone", False)
-                            and len(str(existing_w)) >= len(final_txt)
+                            and len(str(existing_w)) >= len(final_txt) - 6
                         ):
                             continue
                         wrap_extra: Dict[str, Any] = {
@@ -1695,10 +1700,16 @@ async def _sequential_rescan_all_frames_task_impl(
                         continue
                     existing = state.document_lines.get(ln)
                     meta = getattr(existing, "meta", {}).copy() if (existing and hasattr(existing, "meta")) else (dict(existing) if isinstance(existing, dict) else {})
-                    cur_in_pill = bool(l_item.get("in_offline_pill_zone", False))
-                    # Never let an offline-pill-occluded or clipped non-wrapped bottom row overwrite a clean or full wrapped line!
-                    if existing is not None and str(existing).strip():
-                        if cur_in_pill and not meta.get("in_offline_pill_zone", False):
+                    cur_map_locked = bool(l_item.get("map_locked", False))
+                    cur_in_pill = False if cur_map_locked else bool(l_item.get("in_offline_pill_zone", False))
+                    finfo_bl = int(finfo.get("bottom_line") or 0)
+                    past_frame_span = bool(finfo_bl > 0 and ln > finfo_bl)
+                    # Never let an offline-pill-occluded or clipped non-wrapped bottom row overwrite a clean or full wrapped line,
+                    # and never let raw OCR overwrite a canonical `_map.md`-locked wrapper line!
+                    if not cur_map_locked and existing is not None and str(existing).strip():
+                        if meta.get("map_locked"):
+                            continue
+                        if (cur_in_pill or past_frame_span) and not meta.get("in_offline_pill_zone", False):
                             continue
                         if meta.get("is_wrapped") and not l_item.get("is_wrapped") and len(str(existing)) > len(final_txt) + 4:
                             continue
@@ -1708,6 +1719,7 @@ async def _sequential_rescan_all_frames_task_impl(
                         "is_blank": True if blank_locked else not bool(final_txt.strip()),
                         "blank_locked": blank_locked,
                         "in_offline_pill_zone": cur_in_pill,
+                        "map_locked": cur_map_locked,
                         "status": "verified",
                         "overwritten": True,
                         "frame_id": fid,

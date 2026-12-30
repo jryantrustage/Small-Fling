@@ -379,13 +379,139 @@ _PS1_KNOWN_CMDLETS: Dict[str, str] = {
 
 
 def _strip_ts_js_strings_and_comments(text: str) -> str:
-    """Strips block comments, line comments, string/template literals, and JS/TS regex literals for accurate delimiter counting."""
-    return re.sub(
-        r"""(?:/\*.*?\*/|//[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|(?<=[=(,:\[!&|?{};\s])/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+/[dgimsuvy]*)""",
-        "",
-        text,
-        flags=re.DOTALL,
-    )
+    """
+    Strips block comments, line comments, single/double-quoted strings, JS/TS regex literals,
+    and arbitrarily nested template literals (`` `${ ... `...${...}...` ... }` ``) so
+    delimiter balancing never mis-parses nested template expressions.
+    """
+    out: List[str] = []
+    n = len(text)
+    i = 0
+    # Stack of brace depths for nested template literal `${ ... }` interpolations
+    tpl_brace_stack: List[int] = []
+    prev_sig = ""  # last non-whitespace char outside comments/strings (for regex vs division)
+    regex_prev_chars = set("=(,: [!&|?{};\n")
+
+    def _scan_template(pos: int) -> int:
+        """Scans starting right after opening `` ` ``; stops after closing `` ` `` or right after `${`."""
+        j = pos
+        while j < n:
+            ch = text[j]
+            if ch == "\\":
+                j += 2
+                continue
+            if ch == "`":
+                return j + 1
+            if ch == "$" and j + 1 < n and text[j + 1] == "{":
+                tpl_brace_stack.append(0)
+                return j + 2
+            if ch == "\n":
+                out.append("\n")
+            j += 1
+        return j
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        # Line comment `// ...`
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+
+        # Block comment `/* ... */`
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i < n:
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    i += 2
+                    break
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+
+        # Single-quoted or double-quoted string
+        if ch in ("'", '"'):
+            q = ch
+            i += 1
+            while i < n:
+                c2 = text[i]
+                if c2 == "\\":
+                    i += 2
+                    continue
+                if c2 == q:
+                    i += 1
+                    break
+                if c2 == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                i += 1
+            prev_sig = q
+            continue
+
+        # Template literal `` ` ... ` `` (supports arbitrary nesting inside `${ ... }`)
+        if ch == "`":
+            i = _scan_template(i + 1)
+            prev_sig = "`" if not tpl_brace_stack else "{"
+            continue
+
+        # Regex literal `/pattern/flags` when preceded by operator/delimiter/start-of-line
+        if ch == "/" and (not prev_sig or prev_sig in regex_prev_chars):
+            j = i + 1
+            in_cls = False
+            found_end = False
+            while j < n and text[j] != "\n":
+                c2 = text[j]
+                if c2 == "\\":
+                    j += 2
+                    continue
+                if c2 == "[":
+                    in_cls = True
+                elif c2 == "]":
+                    in_cls = False
+                elif c2 == "/" and not in_cls:
+                    j += 1
+                    while j < n and text[j] in "dgimsuvy":
+                        j += 1
+                    found_end = True
+                    break
+                j += 1
+            if found_end:
+                i = j
+                prev_sig = "/"
+                continue
+
+        # Track braces inside active template `${ ... }` interpolation
+        if tpl_brace_stack:
+            if ch == "{":
+                tpl_brace_stack[-1] += 1
+                out.append(ch)
+                prev_sig = ch
+                i += 1
+                continue
+            if ch == "}":
+                if tpl_brace_stack[-1] == 0:
+                    # Closes `${ ... }` and resumes enclosing template literal!
+                    tpl_brace_stack.pop()
+                    i = _scan_template(i + 1)
+                    prev_sig = "`" if not tpl_brace_stack else "{"
+                    continue
+                tpl_brace_stack[-1] -= 1
+                out.append(ch)
+                prev_sig = ch
+                i += 1
+                continue
+
+        out.append(ch)
+        if not ch.isspace() or ch == "\n":
+            prev_sig = ch
+        i += 1
+
+    return "".join(out)
 
 
 def validate_file_syntax_for_tuning(
@@ -2004,12 +2130,20 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur2, "JSON_MISSING_COLON_BETWEEN_QUOTES")
                     cur = cur2
 
-            # Repair `"devDependencies": f` / `"key": (` / `"key": t` / `"url":'` -> `"key": {` when next line starts `"key":`
+            # Repair `"devDependencies": f` / `"key": (` / `"key": t` / `"url":'` / `"payload":↑` -> `"key": {` when next line starts `"key":`
             nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
-            if re.search(r'"\s*:\s*[ft(\']\s*$', cur) and (nxt.startswith('"') or nxt.startswith("}")):
-                cur2 = re.sub(r'("\s*:\s*)[ft(\'](\s*)$', r'\1{\2', cur)
+            if re.search(r'"\s*:\s*[ft(\'\u2191\u2193\u2190\u2192]\s*$', cur) and (nxt.startswith('"') or nxt.startswith("}")):
+                _j_sp = " " if any('": ' in s_j for s_j in lines_work[:40]) else ""
+                cur2 = re.sub(r'("\s*:)\s*[ft(\'\u2191\u2193\u2190\u2192](\s*)$', rf'\1{_j_sp}{{\2', cur)
                 if cur2 != cur:
                     _set(idx, cur2, "JSON_OPEN_BRACE_FROM_FT_PAREN")
+                    cur = cur2
+
+            # Repair doubled outer quotes around a non-empty JSON string value (`"description": ""Diabetes ..."",` -> `"description": "Diabetes ...",`)
+            if '""' in cur and re.search(r':\s*""[^"\\\n]+""?\s*,?\s*$', cur):
+                cur2 = re.sub(r'(:\s*)""([^"\\\n]+)""?(\s*,?\s*)$', r'\1"\2"\3', cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_DOUBLED_VALUE_QUOTES")
                     cur = cur2
 
             # Fix VS Code / template variable `$ (word"` / `$(word)` -> `${word}` inside JSON strings
@@ -2185,10 +2319,10 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur2, "JSON_SIBLING_INDENT_ALIGN")
                     cur = cur2
 
-            # Fix invalid JSON escape `"[A-Za-z]\",` where vertical `I`+`"` was OCR-misread as `\"`
-            # (e.g. `"stateAbbr": "W\",` / `"value": "w\",` -> `"WI",`; single unescaped `\` before `"` is ALWAYS invalid JSON!)
+            # Fix invalid/corrupted JSON escape `"[A-Za-z]\",` or `"[A-Za-z]\"",` where vertical `I`+`"` was OCR-misread as `\"`
+            # (e.g. `"stateAbbr": "W\",` / `"state": "W\"",` -> `"WI",`)
             if re.search(r'"[A-Za-z]\\"', cur) and "\\\\" not in cur:
-                cur2 = re.sub(r'("[^"\\]+":\s*"[A-Za-z])\\"(?=\s*[,}\]])', r'\1I"', cur)
+                cur2 = re.sub(r'("[^"\\]+":\s*"[A-Za-z])\\""?(?=\s*[,}\]])', r'\1I"', cur)
                 if cur2 != cur:
                     _set(idx, cur2, "JSON_INVALID_ESCAPE_STATE_I")
                     cur = cur2
@@ -2868,6 +3002,9 @@ def apply_filetype_tuning_rules(
                     cur2 = re.sub(r"^(\s*)[Il1]?im[Pp]ort\b", r"\1import", cur2)
                     cur2 = re.sub(r"^(\s*import(?:\s+type)?\s+)[+(ft↑](\s+[^}\n]+?)\s*[+})](\s+from\b)", r"\1{\2}\3", cur2)
                     cur2 = re.sub(r"(\bfrom\s+['\"](?:\.\./)*\.\.)\(([A-Za-z0-9_./-]+['\"])", r"\1/\2", cur2)
+                # Col-0 blinking cursor caret `|` glued onto TS declaration keyword (`lexport type ...` / `Iconst ...` -> `export type ...`)
+                if re.match(r"^[Il1](?:export|const|let|var|type|interface|class|enum|function|async)\s+", cur2):
+                    cur2 = re.sub(r"^[Il1](export|const|let|var|type|interface|class|enum|function|async)(\s+)", r"\1\2", cur2, count=1)
                 # `export type f Ident J;` -> `export type { Ident };`
                 cur2 = re.sub(r"^(\s*export(?:\s+type)?\s+)[ft](\s+[A-Za-z_$][A-Za-z0-9_$,\s]*?)\s+[J\]](\s*;?\s*)$", r"\1{\2}\3", cur2)
                 # `from 'pkg-name";` or `from "pkg-name';` mismatched quote on import/export module path
@@ -3025,6 +3162,32 @@ def apply_filetype_tuning_rules(
                 # `if (!cond)↑` -> `if (!cond) {` (`{` misread as `↑`)
                 if re.match(r"^\s*(?:if|else\s+if|for|while|catch)\s*\(.*\)\s*↑\s*$", cur2):
                     cur2 = re.sub(r"\)\s*↑\s*$", ") {", cur2)
+                # Multiline constructor/method signature closing `)` missing ` {` (`  )\n    super(message);` -> `  ) {`)
+                if (
+                    not cur2.rstrip().endswith("{")
+                    and re.match(r"^\s*\)(?:\s*:\s*[A-Za-z_$][A-Za-z0-9_$<>\[\]|,\s]*)?\s*$", cur2)
+                ):
+                    cur_ind_fn = len(cur2) - len(cur2.lstrip(" "))
+                    nxt_raw_fn = next((lines_work[k] for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
+                    nxt_ind_fn = len(nxt_raw_fn) - len(nxt_raw_fn.lstrip(" "))
+                    if nxt_ind_fn > cur_ind_fn and not nxt.startswith((".", "?", ":", "&&", "||", ")", "]", "}")):
+                        # Verify opening signature above at same indent (`constructor(`, `function`, method) and closing `}` at same indent below
+                        has_sig_above = any(
+                            (len(lines_work[k]) - len(lines_work[k].lstrip(" "))) == cur_ind_fn
+                            and lines_work[k].rstrip().endswith("(")
+                            for k in range(max(0, idx - 12), idx)
+                            if lines_work[k].strip()
+                        )
+                        if has_sig_above:
+                            for _kf in range(idx + 1, min(len(lines_work), idx + 60)):
+                                _sf = lines_work[_kf]
+                                if not _sf.strip():
+                                    continue
+                                _indf = len(_sf) - len(_sf.lstrip(" "))
+                                if _indf <= cur_ind_fn:
+                                    if _sf.lstrip().startswith("}"):
+                                        cur2 = cur2.rstrip() + " {"
+                                    break
                 # `if (cond)` with missing trailing ` {` when next line is more indented and NOT `else` / chained `&&`/`||`
                 if re.match(r"^\s*(?:if|while)\s*\([^;\n]+\)\s*$", cur2) and cur2.count("(") == cur2.count(")"):
                     cur_ind_if = len(cur2) - len(cur2.lstrip(" "))
@@ -3082,7 +3245,10 @@ def apply_filetype_tuning_rules(
                     cur2 = re.sub(r"(\[[^\]\n]+\))[1lIJ](\);?\s*)$", r"\1]\2", cur2)
                     cur2 = re.sub(r"(\))\[[I1l]\s*=", r"\1[] =", cur2)
                 # Template string with `${...}` whose opening/closing backticks were misread as `'` and `~` (`'Text ${VAR}.~` -> `` `Text ${VAR}.` ``)
+                # or whose interpolation closer `}` was misread as `]` (`'${VOICE_SIGNATURE_BASE]/:sessionId'` -> `` `${VOICE_SIGNATURE_BASE}/:sessionId` ``)
                 if "${" in cur2:
+                    cur2 = re.sub(r"(\$\{[A-Za-z_$][A-Za-z0-9_$.]*)\]", r"\1}", cur2)
+                    cur2 = re.sub(r"'([^'\n]*\$\{[^}\n]+\}[^'\n]*)'", r"`\1`", cur2)
                     cur2 = re.sub(r"^(\s*)'([^'\n]*\$\{[^}\n]+\}[^'\n]*)[~*'](\s*[,;)]?)$", r"\1`\2`\3", cur2)
                     if cur2.count("{") == cur2.count("}") + 1 and re.search(r"\)\`\);?\s*$", cur2):
                         cur2 = re.sub(r"\)(`\);?\s*)$", r")}\1", cur2)
@@ -6247,6 +6413,8 @@ def apply_filetype_tuning_rules(
         for idx, txt in enumerate(lines_work):
             cur = txt
             cur2 = re.sub(r"^(\s*)\.\s+([A-Za-z_][A-Za-z0-9_-]*\s*:)", r"\1- \2", cur)
+            # Strip blinking cursor caret `|` misread as `I ` / `l ` right before an indented YAML mapping key (`  I type: string` -> `  type: string`)
+            cur2 = re.sub(r"^(\s+)[Il]\s+([A-Za-z_][A-Za-z0-9_-]*\s*:)", r"\1\2", cur2)
             # Sibling-verified Azure hostname `-do01-` -> `-d01-`
             if _yaml_has_d01_host and "-do01-" in cur2:
                 cur2 = cur2.replace("-do01-", "-d01-")
@@ -6314,6 +6482,7 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"(:\s*)'([^'\n]+)[*\":`]\s*$", r"\1'\2'", cur2)
             # Single-quoted `${{ ... }}` scalar whose closing `'` was dropped (`kubernetesCluster: '${{ variables.X }}` -> `...'`)
             cur2 = re.sub(r"(:\s*)'(\$\{\{[^{}\n]+\}\})\s*$", r"\1'\2'", cur2)
+            cur2 = re.sub(r'(:\s*)\*("[^"\n]+"(?:\s+"[^"\n]+")*)[-*\']\s*$', r"\1'\2'", cur2)
             cur2 = re.sub(r'(:\s*)\*("[^"\n]+(?:\s+"[^"\n]+)*")[-*]\s*$', r"\1'\2'", cur2)
             cur2 = re.sub(r'(:\s*)\*("[^\n]+")\*(\s*)$', r"\1'\2'\3", cur2)
             cur2 = re.sub(r'(:\s*)\*("[^\n]+)```(\s*)$', r"\1'\2\"'\3", cur2)

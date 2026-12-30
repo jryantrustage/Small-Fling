@@ -1122,11 +1122,15 @@ def auto_resolve_ocr_line(
         # Strip stray OCR tick after structural comma/brace (`        }, \``)
         if re.match(r"^\s*[\}\]],?\s+[`'\.]+$", cur):
             _apply("JSON_STRAY_TRAILING_TICK", "json_env_integrity", re.sub(r"\s+[`'\.]+$", "", cur), "Removed stray trailing tick after JSON bracket")
-        # Fix `l"` / `I"` escaped-quote corruption inside JSON string values ONLY when line already has an opening escaped quote `\"` or `I"`
-        if re.match(r'^\s*"[^"]+":\s*"', cur) and ('\\"' in cur or 'I"' in cur):
-            fixed_j = re.sub(r'(?<=[^\\])I"(?=\s*[,.\sA-Za-z])', r'\\"', cur)
-            if '\\"' in fixed_j:
-                fixed_j = re.sub(r'(?<=[^\\l])l"(?=\s*[,.\s])', r'\\"', fixed_j)
+        # Fix `l"` / `I"` escaped-quote corruption ONLY inside JSON strings that already contain an escaped quote `\"`
+        # AND still have an outer closing quote afterward — NEVER corrupt valid `"WI",` / `"API",` / `"email",` endings!
+        if (
+            re.match(r'^\s*"[^"]+":\s*"', cur)
+            and '\\"' in cur
+            and not re.fullmatch(r'\s*"[^"\\]+"\s*:\s*"[^"\\]*"\s*,?\s*', cur)
+        ):
+            fixed_j = re.sub(r'(?<=[^\\])I"(?=\s*[,.\sA-Za-z][^"]*?"\s*,?\s*$)', r'\\"', cur)
+            fixed_j = re.sub(r'(?<=[^\\l])l"(?=\s*[,.\s][^"]*?"\s*,?\s*$)', r'\\"', fixed_j)
             _apply("JSON_ESCAPED_QUOTE_OCR", "json_env_integrity", fixed_j, "Repaired OCR 'l\"'/'I\"' escaped quote inside JSON string")
         # Fix invalid `\l` backslash escape in Windows paths inside JSON
         if "\\l" in cur or "\\I" in cur:

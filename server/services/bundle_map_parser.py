@@ -1986,6 +1986,9 @@ def resolve_bundle_map_artifact(
     )
     map_frames: List[Dict[str, Any]] = []
     seen_fids = set()
+    # Check session DB `frame_images` only for snapshot frames absent from disk so ghost/deleted PNGs
+    # never render broken `<img>` icons in the Map viewer or sidebar strip.
+    from services.frame_image_store import fetch_frame_highres_from_db
     for sf in snap_frames_raw:
         if not isinstance(sf, dict):
             continue
@@ -1995,7 +1998,18 @@ def resolve_bundle_map_artifact(
         seen_fids.add(fid)
         df = disk_by_id.get(fid)
         fpath_val = str(sf.get("file_path") or (df["file_path"] if df else ""))
-        exists_flag = bool(df is not None or (fpath_val and Path(fpath_val).exists()))
+        exists_on_disk = bool(df is not None or (fpath_val and Path(fpath_val).exists()))
+        exists_in_db = False
+        if not exists_on_disk and not live_capturing_now:
+            try:
+                db_blob = fetch_frame_highres_from_db(fid)
+                exists_in_db = bool(db_blob and db_blob.get("data"))
+            except Exception:
+                exists_in_db = False
+        exists_flag = bool(exists_on_disk or exists_in_db)
+        if not exists_flag and not live_capturing_now:
+            # Skip deleted ghost frames that exist neither on disk nor in `frame_images` DB
+            continue
         v_tok = ""
         if fpath_val:
             try:

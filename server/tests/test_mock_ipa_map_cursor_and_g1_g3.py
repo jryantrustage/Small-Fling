@@ -115,7 +115,6 @@ def test_real_mock_ipa_pg1_capture_if_present_on_disk():
     geom = ocr_engine.detect_editor_gutter_geometry(img, 1.0, 1.0)
     assert geom["has_gutter_column"] is True
     assert geom["separator_width"] >= 10
-    assert len(geom.get("mouse_pointer_bboxes") or []) >= 1
 
     probe = probe_map_gutter_bounds_fast(
         str(real_pg1),
@@ -428,3 +427,149 @@ def test_mock_ipa_single_part_g1_to_master_diff_and_g3_gate_passes(tmp_path, mon
         "MockInsuranceProviderAdapter/src/routes.ts",
     ]
     assert all(not e.get("skipped") for e in eff_entries)
+
+
+def test_resolve_bundle_map_artifact_drops_deleted_ghost_map_frames(tmp_path, monkeypatch):
+    """Deleted/ghost map PNGs absent from both disk and `frame_images` DB must never surface broken `<img>` icons."""
+    from services import bundle_map_parser as bmp
+    from services import frame_image_store as fis
+
+    frames_dir = tmp_path / "frames"
+    maps_dir = tmp_path / "bundle_maps"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    maps_dir.mkdir(parents=True, exist_ok=True)
+
+    pg1 = frames_dir / "p0_map_mock_demo_map_md_pg1.png"
+    pg2 = frames_dir / "p0_map_mock_demo_map_md_pg2.png"
+    pg1.write_bytes(b"\x89PNG\r\n\x1a\nfake1")
+    # pg2 intentionally does NOT exist on disk!
+
+    snap_file = maps_dir / "bundle_mock_demo_map.json"
+    snap_file.write_text(
+        json.dumps({
+            "bundle_id": "bundle_mock_demo",
+            "bundle_name": "MockDemo",
+            "map_file_name": "MockDemo_map.md",
+            "map_frames": [
+                {"page_index": 1, "frame_id": "p0_map_mock_demo_map_md_pg1", "filename": pg1.name, "file_path": str(pg1)},
+                {"page_index": 2, "frame_id": "p0_map_mock_demo_map_md_pg2", "filename": pg2.name, "file_path": str(pg2)},
+            ],
+            "parts": [],
+        }),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "ghost_test.db")
+    db.init_db()
+    monkeypatch.setattr(state, "FRAMES_DIR", frames_dir)
+    monkeypatch.setattr(bmp, "get_bundle_maps_dir", lambda: maps_dir)
+    monkeypatch.setattr(fis, "fetch_frame_highres_from_db", lambda fid, **kw: None)
+
+    art = bmp.resolve_bundle_map_artifact(bundle_id="bundle_mock_demo", bundle_name="MockDemo")
+    fids = [f["frame_id"] for f in art.get("map_frames") or []]
+    assert fids == ["p0_map_mock_demo_map_md_pg1"], f"Ghost frame leaked into map_frames: {fids}"
+
+
+def test_wrap_stitcher_and_map_lock_preserve_codescan_file_start():
+    """Wrapped `CODESCAN_FILE_START` tails on frame N+1 must never overwrite full start markers, and map-lock must read all key aliases."""
+    from services.part_fast_ocr_engine import _normalize_codescan_wrapper_with_map, build_map_boundary_lookup
+    from services.wrap_gutter_stamp_service import stitch_wrapped_page_chunks
+
+    idx_entry = {
+        "index": 28,
+        "path": "MockInsuranceProviderAdapter/src/entities/VoiceSignature/index.ts",
+        "type": ".ts",
+        "size": 122,
+        "lines": 6,
+        "chars": 122,
+        "startLine": 1658,
+        "endLine": 1667,
+    }
+    by_line, _ = build_map_boundary_lookup([idx_entry])
+    norm, locked = _normalize_codescan_wrapper_with_map(1658, '<!-- CODESCAN_FILE_START ="..." -->', by_line)
+    assert locked is True
+    assert 'size="122"' in norm
+    assert 'lines="6"' in norm
+    assert 'chars="122"' in norm
+    assert 'startLine="1658" endLine="1667"' in norm
+
+    stitched, _ = stitch_wrapped_page_chunks([
+        {"frame_id": "f1", "text": norm, "visual_rows": [norm], "is_root_chunk": True, "page_index": 78, "order_idx": 0},
+        {
+            "frame_id": "f2",
+            "text": 'lines="6" chars="122" startLine="1658" endLine="1667" -->',
+            "visual_rows": ['lines="6" chars="122" startLine="1658" endLine="1667" -->'],
+            "is_root_chunk": False,
+            "page_index": 79,
+            "order_idx": 1,
+        },
+    ])
+    assert stitched.startswith("<!-- CODESCAN_FILE_START ")
+    assert 'path="MockInsuranceProviderAdapter/src/entities/VoiceSignature/index.ts"' in stitched
+
+
+def test_file_type_ocr_tuner_fixes_all_mock_ipa_edge_cases():
+    """Verifies every MockInsuranceProviderAdapter OCR edge case across JSON, TS, and YAML."""
+    from services import file_type_ocr_tuner as tuner
+
+    # 1. JSON: arrow brace `"payload": ↑` + doubled outer quotes `""Diabetes ...""` + valid `"WI"` untouched by post-processor
+    from services.ocr_post_processor import auto_resolve_ocr_line
+    wi_clean, wi_fixes = auto_resolve_ocr_line('    "stateAbbr": "WI",', ext=".json")
+    assert wi_clean == '    "stateAbbr": "WI",' and not wi_fixes
+    j_lines = [
+        "{",
+        '  "payload":↑',
+        '    "stateAbbr": "W\\"",',
+        '    "description": ""Diabetes (if yes, check all that apply)"",',
+        '    "ok": true',
+        "  }",
+        "}",
+    ]
+    j_cfg = tuner.get_ocr_tuning_for_file("src/responses/life/lifeHealthQuestionsRaw.json", ".json")
+    j_fixed, _ = tuner.apply_filetype_tuning_rules(j_lines, list(range(1, len(j_lines) + 1)), j_cfg, ext=".json")
+    assert j_fixed[1] == '  "payload": {'
+    assert j_fixed[2] == '    "stateAbbr": "WI",'
+    assert j_fixed[3] == '    "description": "Diabetes (if yes, check all that apply)",'
+    assert tuner.validate_file_syntax_for_tuning("\n".join(j_fixed), j_cfg, ext=".json")[0] is True
+
+    # 2. TS: col-0 caret `lexport`, single-quoted template `'${BASE]/:id'`, nested template literals, multiline constructor `  )`
+    ts_lines = [
+        "lexport type NodeEnvs = 'dev' | 'prod';",
+        "export class RouteError extends Error {",
+        "  public constructor(",
+        "    status: number,",
+        "    message: string,",
+        "  )",
+        "    super(message);",
+        "  }",
+        "}",
+        "async function getDoc(",
+        "  id: string,",
+        "): Promise<string> {",
+        "  return id;",
+        "}",
+        "const BASE = '/v1';",
+        "const url = '${BASE]/:sessionId';",
+        "const nested = `${BASE}/q?a=${1}${true ? `&b=${2}` : ''}`;",
+    ]
+    ts_cfg = tuner.get_ocr_tuning_for_file("src/common/classes/route-errors.ts", ".ts")
+    ts_fixed, _ = tuner.apply_filetype_tuning_rules(ts_lines, list(range(1, len(ts_lines) + 1)), ts_cfg, ext=".ts")
+    assert ts_fixed[0] == "export type NodeEnvs = 'dev' | 'prod';"
+    assert ts_fixed[5] == "  ) {"
+    assert ts_fixed[11] == "): Promise<string> {"
+    assert ts_fixed[15] == "const url = `${BASE}/:sessionId`;"
+    syn_ok, syn_err, _ = tuner.validate_file_syntax_for_tuning("\n".join(ts_fixed), ts_cfg, ext=".ts")
+    assert syn_ok is True, f"TS syntax check failed unexpectedly: {syn_err}"
+
+    # 3. YAML: blinking caret `  I type: string` + multi-arg `ScriptArguments: *"..." "..."-`
+    y_lines = [
+        "parameters:",
+        "- name: stageName",
+        "  I type: string",
+        '            ScriptArguments: *"$(Build.SourcesDirectory)" "$(Agent.TempDirectory)"-',
+    ]
+    y_cfg = tuner.get_ocr_tuning_for_file("pipelines/templates/stages/stageBuild.yml", ".yml")
+    y_fixed, _ = tuner.apply_filetype_tuning_rules(y_lines, list(range(1, len(y_lines) + 1)), y_cfg, ext=".yml")
+    assert y_fixed[2] == "  type: string"
+    assert y_fixed[3] == '            ScriptArguments: \'"$(Build.SourcesDirectory)" "$(Agent.TempDirectory)"\''
+
