@@ -2471,6 +2471,7 @@ def save_dirty_state_transaction(
 # =============================================================================
 
 _PLATFORM_MASTER_SQL_PATH = Path(__file__).resolve().parents[1] / "sql-scripts" / "003_create_platform_master_store.sql"
+_PLATFORM_HIERARCHY_SQL_PATH = Path(__file__).resolve().parents[1] / "sql-scripts" / "004_platform_hierarchy_and_dixui.sql"
 _VALID_SCAN_AUDIT_CHANGE_STATUSES = frozenset({
     "unchanged_master_match",
     "unchanged_skip",
@@ -2478,61 +2479,235 @@ _VALID_SCAN_AUDIT_CHANGE_STATUSES = frozenset({
     "new",
     "unconfirmed_master",
 })
+_VALID_PLATFORM_REPO_KINDS = frozenset({
+    "frontend_root",
+    "ui_library",
+    "microservice",
+    "internal_package",
+    "generator",
+    "mock_adapter",
+    "tool",
+})
+_VALID_PLATFORM_RELATION_TYPES = frozenset({
+    "root",
+    "api_call",
+    "package_dep",
+    "mock_adapter",
+    "shared_lib",
+    "manual",
+})
+_VALID_PLATFORM_LINK_TYPES = frozenset({
+    "api_call",
+    "package_dep",
+    "mock_adapter",
+    "shared_lib",
+    "manual",
+})
+_CANONICAL_PLATFORM_PROJECT_IDS = frozenset({
+    "dixui",
+    "common-ui",
+    "astro-ui",
+    "insurance-app",
+    "insurance-provider-adapter",
+    "mock-ipa",
+    "life-product-config",
+    "entity-upgrader",
+})
+
+
+def _ensure_platform_project_hierarchy_columns(conn: sqlite3.Connection) -> bool:
+    """
+    Idempotently adds hierarchy columns to an existing `platform_projects` table before
+    running `003`/`004` seed scripts so upgrading pre-hierarchy SQLite databases never fails.
+    """
+    try:
+        tbl_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='platform_projects';"
+        ).fetchone()
+        if not tbl_exists:
+            return False
+        pp_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(platform_projects);").fetchall()
+        }
+        altered = False
+        for col_name, col_ddl in (
+            ("parent_project_id", "TEXT"),
+            ("repo_kind", "TEXT NOT NULL DEFAULT 'microservice'"),
+            ("relation_type", "TEXT NOT NULL DEFAULT 'manual'"),
+            ("package_name", "TEXT NOT NULL DEFAULT ''"),
+            ("api_env_var", "TEXT NOT NULL DEFAULT ''"),
+            ("source_status", "TEXT NOT NULL DEFAULT 'awaiting_source'"),
+            ("sort_order", "INTEGER NOT NULL DEFAULT 100"),
+            ("discovered_from_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ):
+            if col_name not in pp_cols:
+                conn.execute(f"ALTER TABLE platform_projects ADD COLUMN {col_name} {col_ddl};")
+                altered = True
+        if altered:
+            conn.commit()
+        return altered
+    except sqlite3.Error:
+        return False
+
+
+def _migrate_dixui_rows_from_insurance_app(conn: sqlite3.Connection) -> int:
+    """
+    Migrates any legacy `DIXUI/...` rows that were previously classified under `insurance-app`
+    (when `dixui` was an alias of `insurance-app`) cleanly over to the canonical `dixui` root project.
+    """
+    migrated = 0
+    try:
+        has_dixui = conn.execute(
+            "SELECT 1 FROM platform_projects WHERE platform_project_id = 'dixui';"
+        ).fetchone()
+        if not has_dixui:
+            return 0
+
+        # 1. Migrate `platform_master_files` whose `full_path` starts with `DIXUI/`
+        legacy_rows = conn.execute(
+            """
+            SELECT master_file_id, normalized_path, full_path, master_disk_path
+            FROM platform_master_files
+            WHERE platform_project_id = 'insurance-app'
+              AND (
+                  lower(full_path) LIKE 'dixui/%'
+                  OR lower(full_path) LIKE '%/dixui/%'
+                  OR lower(full_path) LIKE 'dixui\\%'
+                  OR lower(source_bundle_id) LIKE '%dixui%'
+              );
+            """
+        ).fetchall()
+        for lr in legacy_rows:
+            mf_id = str(lr["master_file_id"])
+            np_val = str(lr["normalized_path"] or "")
+            old_disk = str(lr["master_disk_path"] or "")
+            new_disk = old_disk
+            if old_disk:
+                p_old = Path(old_disk)
+                norm_old = old_disk.replace("\\", "/")
+                if "/master_repo/insurance-app/" in norm_old:
+                    tail = norm_old.split("/master_repo/insurance-app/", 1)[1]
+                    p_new = Path(norm_old.split("/master_repo/insurance-app/", 1)[0]) / "master_repo" / "dixui" / tail
+                    if p_old.exists() and not p_new.exists():
+                        try:
+                            p_new.parent.mkdir(parents=True, exist_ok=True)
+                            import shutil as _shutil
+                            _shutil.copy2(p_old, p_new)
+                        except OSError:
+                            pass
+                    if p_new.exists():
+                        new_disk = str(p_new)
+            conflict = conn.execute(
+                """
+                SELECT 1 FROM platform_master_files
+                WHERE platform_project_id = 'dixui' AND normalized_path = ?;
+                """,
+                (np_val,),
+            ).fetchone()
+            if conflict:
+                conn.execute("DELETE FROM platform_master_files WHERE master_file_id = ?;", (mf_id,))
+            else:
+                conn.execute(
+                    """
+                    UPDATE platform_master_files
+                    SET platform_project_id = 'dixui',
+                        master_disk_path = ?,
+                        updated_at = ?
+                    WHERE master_file_id = ?;
+                    """,
+                    (new_disk, datetime.now().isoformat(), mf_id),
+                )
+            migrated += 1
+
+        # 2. Migrate `platform_scan_file_audits` belonging to DIXUI bundles
+        conn.execute(
+            """
+            UPDATE platform_scan_file_audits
+            SET platform_project_id = 'dixui'
+            WHERE platform_project_id = 'insurance-app'
+              AND (lower(bundle_id) LIKE '%dixui%' OR lower(normalized_path) LIKE 'dixui/%');
+            """
+        )
+        if migrated > 0:
+            conn.commit()
+    except sqlite3.Error:
+        pass
+    return migrated
 
 
 def _ensure_platform_master_store_tables(conn: sqlite3.Connection) -> None:
     """
-    Ensures `platform_projects`, `platform_master_files`, `platform_map_scans`,
-    `platform_map_scan_parts`, and `platform_scan_file_audits` exist with all current
-    columns/constraints and that the 7 canonical platform projects are seeded (idempotent).
+    Ensures `platform_projects`, `platform_project_links`, `platform_master_files`,
+    `platform_map_scans`, `platform_map_scan_parts`, and `platform_scan_file_audits` exist
+    with all current hierarchy columns/constraints and canonical seed data (idempotent).
     """
+    _ensure_platform_project_hierarchy_columns(conn)
+
     needs_bootstrap = False
+    needs_hierarchy = False
     try:
         row = conn.execute("SELECT COUNT(*) AS cnt FROM platform_projects;").fetchone()
+        has_dixui = conn.execute(
+            "SELECT 1 FROM platform_projects WHERE platform_project_id = 'dixui';"
+        ).fetchone()
         tbls = {
             r["name"]
             for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name IN ('platform_projects', 'platform_master_files', 'platform_scan_file_audits', "
-                "'platform_map_scans', 'platform_map_scan_parts');"
+                "AND name IN ('platform_projects', 'platform_project_links', 'platform_master_files', "
+                "'platform_scan_file_audits', 'platform_map_scans', 'platform_map_scan_parts');"
             ).fetchall()
         }
-        if row is None or int(row["cnt"]) < 7 or len(tbls) < 5:
+        if row is None or int(row["cnt"]) < 7 or len(tbls - {"platform_project_links"}) < 5:
             needs_bootstrap = True
+        if has_dixui is None or "platform_project_links" not in tbls:
+            needs_hierarchy = True
     except sqlite3.OperationalError:
         needs_bootstrap = True
+        needs_hierarchy = True
+
+    def _apply_sql_file(sql_path: Path) -> None:
+        if not sql_path.exists():
+            return
+        sql_text = sql_path.read_text(encoding="utf-8")
+        conn.executescript(sql_text)
+        checksum = hashlib.sha256(sql_text.encode("utf-8")).hexdigest()
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS dag_schema_migrations (
+                    script_name TEXT PRIMARY KEY,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO dag_schema_migrations (script_name, checksum, applied_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(script_name) DO UPDATE SET
+                    checksum = excluded.checksum,
+                    applied_at = excluded.applied_at;
+                """,
+                (sql_path.name, checksum, datetime.now().isoformat()),
+            )
+        except sqlite3.Error:
+            pass
+        conn.commit()
 
     if needs_bootstrap:
         if _PLATFORM_MASTER_SQL_PATH.exists():
-            sql_text = _PLATFORM_MASTER_SQL_PATH.read_text(encoding="utf-8")
-            conn.executescript(sql_text)
-            checksum = hashlib.sha256(sql_text.encode("utf-8")).hexdigest()
-            try:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS dag_schema_migrations (
-                        script_name TEXT PRIMARY KEY,
-                        checksum TEXT NOT NULL,
-                        applied_at TEXT NOT NULL
-                    );
-                    """
-                )
-                conn.execute(
-                    """
-                    INSERT INTO dag_schema_migrations (script_name, checksum, applied_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(script_name) DO UPDATE SET
-                        checksum = excluded.checksum,
-                        applied_at = excluded.applied_at;
-                    """,
-                    (_PLATFORM_MASTER_SQL_PATH.name, checksum, datetime.now().isoformat()),
-                )
-            except sqlite3.Error:
-                pass
-            conn.commit()
+            _apply_sql_file(_PLATFORM_MASTER_SQL_PATH)
         else:
             from services.dag_catalog_service import ensure_dag_catalog_initialized
             ensure_dag_catalog_initialized(conn=conn)
+
+    if needs_hierarchy or needs_bootstrap:
+        _ensure_platform_project_hierarchy_columns(conn)
+        _apply_sql_file(_PLATFORM_HIERARCHY_SQL_PATH)
+        _migrate_dixui_rows_from_insurance_app(conn)
 
     # Additive schema upgrade for pre-existing `platform_master_files` / `platform_scan_file_audits` tables
     try:
@@ -2656,6 +2831,15 @@ def _hydrate_platform_project_row(row: Any) -> Dict[str, Any]:
     d = dict(row)
     aliases = _safe_json_loads(d.get("path_aliases_json"), [])
     d["path_aliases"] = [str(a).strip() for a in aliases if str(a or "").strip()]
+    d["parent_project_id"] = str(d.get("parent_project_id") or "").strip() or None
+    d["repo_kind"] = str(d.get("repo_kind") or "microservice").strip() or "microservice"
+    d["relation_type"] = str(d.get("relation_type") or ("root" if d["parent_project_id"] is None and d.get("platform_project_id") == "dixui" else "manual")).strip() or "manual"
+    d["package_name"] = str(d.get("package_name") or "").strip()
+    d["api_env_var"] = str(d.get("api_env_var") or "").strip()
+    d["source_status"] = str(d.get("source_status") or "awaiting_source").strip() or "awaiting_source"
+    d["sort_order"] = int(d.get("sort_order") if d.get("sort_order") is not None else 100)
+    disc = _safe_json_loads(d.get("discovered_from_json"), {})
+    d["discovered_from"] = disc if isinstance(disc, dict) else {}
     return d
 
 
@@ -3480,15 +3664,12 @@ def get_platform_project(platform_id_or_slug: str) -> Optional[Dict[str, Any]]:
 
 def get_platform_projects_dashboard() -> List[Dict[str, Any]]:
     """
-    Returns all 7 seeded `platform_projects` with rolled-up cumulative stats:
-      - `total_master_files`
-      - `confirmed_100pct_count`
-      - `total_lines`
-      - `total_bytes`
-      - `total_chars`
-      - `last_confirmed_at`
-      - `last_scan_at`
-      - `latest_scan_summary` (`{ scan_id, bundle_id, bundle_name, unchanged_skipped, modified, new, ... }`)
+    Returns all seeded & discovered `platform_projects` with hierarchy metadata,
+    directed links, and rolled-up cumulative stats:
+      - `parent_project_id`, `repo_kind`, `relation_type`, `package_name`, `api_env_var`,
+        `source_status`, `sort_order`, `discovered_from`, `outgoing_links`, `incoming_links`
+      - `total_master_files`, `confirmed_100pct_count`, `total_lines`, `total_bytes`, `total_chars`
+      - `last_confirmed_at`, `last_scan_at`, `latest_scan_summary`
     """
     with get_connection() as conn:
         _ensure_platform_master_store_tables(conn)
@@ -3499,6 +3680,14 @@ def get_platform_projects_dashboard() -> List[Dict[str, Any]]:
                 p.slug,
                 p.display_name,
                 p.path_aliases_json,
+                p.parent_project_id,
+                p.repo_kind,
+                p.relation_type,
+                p.package_name,
+                p.api_env_var,
+                p.source_status,
+                p.sort_order,
+                p.discovered_from_json,
                 p.created_at,
                 p.updated_at,
                 COALESCE(mf.total_master_files, 0) AS total_master_files,
@@ -3520,9 +3709,19 @@ def get_platform_projects_dashboard() -> List[Dict[str, Any]]:
                 FROM platform_master_files
                 GROUP BY platform_project_id
             ) mf ON mf.platform_project_id = p.platform_project_id
-            ORDER BY p.rowid ASC;
+            ORDER BY p.sort_order ASC, p.rowid ASC;
             """
         ).fetchall()
+
+        link_rows = [
+            dict(lr)
+            for lr in conn.execute(
+                """
+                SELECT * FROM platform_project_links
+                ORDER BY link_type ASC, reference_name ASC, rowid ASC;
+                """
+            ).fetchall()
+        ]
 
         scans_by_id: Dict[str, Dict[str, Any]] = {}
         scans_by_bundle_latest: Dict[str, Dict[str, Any]] = {}
@@ -3560,6 +3759,19 @@ def get_platform_projects_dashboard() -> List[Dict[str, Any]]:
         elif b_id:
             latest_key_per_platform[ppid] = ("bundle_id", b_id, str(ar.get("created_at") or ""))
 
+    # Index outgoing & incoming directed links per platform_project_id
+    outgoing_by_pid: Dict[str, List[Dict[str, Any]]] = {}
+    incoming_by_pid: Dict[str, List[Dict[str, Any]]] = {}
+    for lr in link_rows:
+        lr["auto_discovered"] = bool(int(lr.get("auto_discovered") or 0))
+        lr["metadata"] = _safe_json_loads(lr.get("metadata_json"), {})
+        src_p = str(lr.get("source_project_id") or "")
+        tgt_p = str(lr.get("target_project_id") or "")
+        if src_p:
+            outgoing_by_pid.setdefault(src_p, []).append(lr)
+        if tgt_p:
+            incoming_by_pid.setdefault(tgt_p, []).append(lr)
+
     out: List[Dict[str, Any]] = []
     for pr in proj_rows:
         item = _hydrate_platform_project_row(pr)
@@ -3569,6 +3781,16 @@ def get_platform_projects_dashboard() -> List[Dict[str, Any]]:
         item["total_lines"] = int(item.get("total_lines") or 0)
         item["total_bytes"] = int(item.get("total_bytes") or 0)
         item["total_chars"] = int(item.get("total_chars") or 0)
+        # Dynamically reflect real capture state while keeping awaiting_source visible for uncaptured children
+        if item["confirmed_100pct_count"] > 0:
+            item["source_status"] = "captured"
+        elif item["total_master_files"] > 0:
+            item["source_status"] = "partial"
+        else:
+            item["source_status"] = "awaiting_source"
+        item["outgoing_links"] = outgoing_by_pid.get(ppid, [])
+        item["incoming_links"] = incoming_by_pid.get(ppid, [])
+        item["is_canonical"] = ppid in _CANONICAL_PLATFORM_PROJECT_IDS
 
         latest_info = latest_key_per_platform.get(ppid)
         if latest_info is None:
@@ -3639,6 +3861,541 @@ def get_platform_projects_dashboard() -> List[Dict[str, Any]]:
             }
         out.append(item)
     return out
+
+
+def _sanitize_platform_slug(raw: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", str(raw or "").strip().lower()).strip("-")
+    return s[:64]
+
+
+def list_platform_project_links(project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists directed API-call / package.json links across `platform_projects`."""
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        if project_id and str(project_id).strip():
+            pid = str(project_id).strip()
+            rows = conn.execute(
+                """
+                SELECT * FROM platform_project_links
+                WHERE source_project_id = ? OR target_project_id = ?
+                ORDER BY link_type ASC, reference_name ASC, rowid ASC;
+                """,
+                (pid, pid),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM platform_project_links
+                ORDER BY source_project_id ASC, link_type ASC, reference_name ASC, rowid ASC;
+                """
+            ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["auto_discovered"] = bool(int(d.get("auto_discovered") or 0))
+        d["metadata"] = _safe_json_loads(d.get("metadata_json"), {})
+        out.append(d)
+    return out
+
+
+def upsert_platform_project_link(
+    source_project_id: str,
+    target_project_id: str,
+    *,
+    link_type: str = "api_call",
+    reference_name: str = "",
+    source_file_path: str = "",
+    auto_discovered: bool = False,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Idempotently creates or updates a directed dependency link between two platform projects."""
+    src = str(source_project_id or "").strip()
+    tgt = str(target_project_id or "").strip()
+    if not src or not tgt or src == tgt:
+        raise ValueError("source_project_id and target_project_id must be distinct non-empty project IDs.")
+    lt = str(link_type or "manual").strip().lower()
+    if lt not in _VALID_PLATFORM_LINK_TYPES:
+        lt = "manual"
+    ref = str(reference_name or "").strip()
+    sfp = str(source_file_path or "").strip()
+    meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+    now_iso = datetime.now().isoformat()
+    digest = hashlib.sha1(f"{src}|{tgt}|{lt}|{ref}".encode("utf-8")).hexdigest()[:16]
+    link_id = f"lnk_{digest}"
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        conn.execute(
+            """
+            INSERT INTO platform_project_links (
+                link_id, source_project_id, target_project_id, link_type,
+                reference_name, source_file_path, auto_discovered, metadata_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source_project_id, target_project_id, link_type, reference_name) DO UPDATE SET
+                source_file_path = CASE WHEN excluded.source_file_path != '' THEN excluded.source_file_path ELSE platform_project_links.source_file_path END,
+                auto_discovered = CASE WHEN excluded.auto_discovered = 1 THEN 1 ELSE platform_project_links.auto_discovered END,
+                metadata_json = CASE WHEN excluded.metadata_json != '{}' THEN excluded.metadata_json ELSE platform_project_links.metadata_json END,
+                updated_at = excluded.updated_at;
+            """,
+            (link_id, src, tgt, lt, ref, sfp, 1 if auto_discovered else 0, meta_json, now_iso, now_iso),
+        )
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT * FROM platform_project_links
+            WHERE source_project_id = ? AND target_project_id = ? AND link_type = ? AND reference_name = ?
+            LIMIT 1;
+            """,
+            (src, tgt, lt, ref),
+        ).fetchone()
+    d = dict(row) if row is not None else {
+        "link_id": link_id,
+        "source_project_id": src,
+        "target_project_id": tgt,
+        "link_type": lt,
+        "reference_name": ref,
+        "source_file_path": sfp,
+        "auto_discovered": auto_discovered,
+        "metadata": metadata or {},
+    }
+    d["auto_discovered"] = bool(int(d.get("auto_discovered") or 0))
+    d["metadata"] = _safe_json_loads(d.get("metadata_json"), metadata or {})
+    return d
+
+
+def delete_platform_project_link(link_id: str) -> bool:
+    lid = str(link_id or "").strip()
+    if not lid:
+        return False
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        cur = conn.execute("DELETE FROM platform_project_links WHERE link_id = ?;", (lid,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _would_create_hierarchy_cycle(
+    conn: sqlite3.Connection,
+    project_id: str,
+    new_parent_id: Optional[str],
+) -> bool:
+    if not new_parent_id:
+        return False
+    if new_parent_id == project_id:
+        return True
+    rows = conn.execute("SELECT platform_project_id, parent_project_id FROM platform_projects;").fetchall()
+    parent_map = {str(r["platform_project_id"]): (str(r["parent_project_id"]) if r["parent_project_id"] else None) for r in rows}
+    cur_p: Optional[str] = new_parent_id
+    visited: set[str] = {project_id}
+    while cur_p:
+        if cur_p in visited:
+            return True
+        visited.add(cur_p)
+        cur_p = parent_map.get(cur_p)
+    return False
+
+
+def create_platform_project(
+    *,
+    display_name: str,
+    platform_project_id: Optional[str] = None,
+    slug: Optional[str] = None,
+    parent_project_id: Optional[str] = "dixui",
+    repo_kind: str = "microservice",
+    relation_type: str = "api_call",
+    package_name: str = "",
+    api_env_var: str = "",
+    path_aliases: Optional[List[str]] = None,
+    sort_order: int = 100,
+    discovered_from: Optional[Dict[str, Any]] = None,
+    source_file_path: str = "",
+    auto_discovered: bool = False,
+) -> Dict[str, Any]:
+    """
+    Creates (or idempotently updates if already present) a platform project node in the
+    hierarchical Platform Master Registry and wires its parent link in `platform_project_links`.
+    """
+    disp = str(display_name or "").strip()
+    if not disp:
+        raise ValueError("display_name is required.")
+    eff_slug = _sanitize_platform_slug(slug or platform_project_id or package_name or disp)
+    if not eff_slug:
+        raise ValueError("Could not derive a valid slug/platform_project_id.")
+    eff_pid = _sanitize_platform_slug(platform_project_id or eff_slug)
+
+    rk = str(repo_kind or "microservice").strip().lower()
+    if rk not in _VALID_PLATFORM_REPO_KINDS:
+        rk = "microservice"
+    rt = str(relation_type or ("root" if not parent_project_id else "manual")).strip().lower()
+    if rt not in _VALID_PLATFORM_RELATION_TYPES:
+        rt = "manual"
+    parent_clean = str(parent_project_id or "").strip() or None
+    if parent_clean == eff_pid:
+        parent_clean = None
+
+    pkg_clean = str(package_name or "").strip()
+    env_clean = str(api_env_var or "").strip()
+
+    aliases_clean: List[str] = []
+    seen_a: set[str] = set()
+    for raw_a in [*(path_aliases or []), eff_pid, disp, pkg_clean]:
+        a_s = str(raw_a or "").strip()
+        if a_s and a_s.lower() not in seen_a:
+            seen_a.add(a_s.lower())
+            aliases_clean.append(a_s)
+
+    now_iso = datetime.now().isoformat()
+    disc_json = json.dumps(discovered_from or {}, ensure_ascii=False)
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        if parent_clean:
+            p_exists = conn.execute(
+                "SELECT 1 FROM platform_projects WHERE platform_project_id = ?;",
+                (parent_clean,),
+            ).fetchone()
+            if not p_exists:
+                raise ValueError(f"Parent platform project '{parent_clean}' does not exist.")
+            if _would_create_hierarchy_cycle(conn, eff_pid, parent_clean):
+                raise ValueError(f"Cannot set parent '{parent_clean}' for '{eff_pid}' (would create a cycle).")
+
+        existing = conn.execute(
+            "SELECT * FROM platform_projects WHERE platform_project_id = ?;",
+            (eff_pid,),
+        ).fetchone()
+        if existing is not None:
+            ex_d = _hydrate_platform_project_row(existing)
+            merged_aliases = list(ex_d["path_aliases"])
+            ex_low = {a.lower() for a in merged_aliases}
+            for a_s in aliases_clean:
+                if a_s.lower() not in ex_low:
+                    merged_aliases.append(a_s)
+                    ex_low.add(a_s.lower())
+            conn.execute(
+                """
+                UPDATE platform_projects
+                SET display_name = COALESCE(NULLIF(?, ''), display_name),
+                    path_aliases_json = ?,
+                    parent_project_id = COALESCE(parent_project_id, ?),
+                    package_name = CASE WHEN package_name = '' THEN ? ELSE package_name END,
+                    api_env_var = CASE WHEN api_env_var = '' THEN ? ELSE api_env_var END,
+                    discovered_from_json = CASE WHEN ? != '{}' THEN ? ELSE discovered_from_json END,
+                    updated_at = ?
+                WHERE platform_project_id = ?;
+                """,
+                (
+                    disp,
+                    json.dumps(merged_aliases, ensure_ascii=False),
+                    parent_clean,
+                    pkg_clean,
+                    env_clean,
+                    disc_json,
+                    disc_json,
+                    now_iso,
+                    eff_pid,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO platform_projects (
+                    platform_project_id, slug, display_name, path_aliases_json,
+                    parent_project_id, repo_kind, relation_type, package_name,
+                    api_env_var, source_status, sort_order, discovered_from_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_source', ?, ?, ?, ?);
+                """,
+                (
+                    eff_pid,
+                    eff_slug,
+                    disp,
+                    json.dumps(aliases_clean, ensure_ascii=False),
+                    parent_clean,
+                    rk,
+                    rt,
+                    pkg_clean,
+                    env_clean,
+                    int(sort_order),
+                    disc_json,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM platform_projects WHERE platform_project_id = ?;",
+            (eff_pid,),
+        ).fetchone()
+
+    if parent_clean and rt in _VALID_PLATFORM_LINK_TYPES:
+        try:
+            upsert_platform_project_link(
+                parent_clean,
+                eff_pid,
+                link_type=rt,
+                reference_name=pkg_clean or env_clean or disp,
+                source_file_path=source_file_path,
+                auto_discovered=auto_discovered,
+                metadata=discovered_from or {},
+            )
+        except Exception:
+            pass
+
+    return _hydrate_platform_project_row(row)
+
+
+def update_platform_project_hierarchy(
+    platform_project_id: str,
+    *,
+    parent_project_id: Any = ...,
+    display_name: Optional[str] = None,
+    repo_kind: Optional[str] = None,
+    relation_type: Optional[str] = None,
+    package_name: Optional[str] = None,
+    api_env_var: Optional[str] = None,
+    path_aliases: Optional[List[str]] = None,
+    sort_order: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Updates a platform project's position and metadata in the hierarchy (reparenting with
+    strict cycle detection, updating relation type, package name, API env var, aliases, etc.).
+    """
+    pid = str(platform_project_id or "").strip()
+    if not pid:
+        return None
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        existing = conn.execute(
+            "SELECT * FROM platform_projects WHERE lower(platform_project_id) = lower(?) OR lower(slug) = lower(?) LIMIT 1;",
+            (pid, pid),
+        ).fetchone()
+        if existing is None:
+            return None
+        canon_pid = str(existing["platform_project_id"])
+        updates: List[str] = []
+        params: List[Any] = []
+
+        new_parent_val: Optional[str] = None
+        parent_changed = False
+        if parent_project_id is not ...:
+            new_parent_val = str(parent_project_id or "").strip() or None
+            if new_parent_val is not None:
+                p_row = conn.execute(
+                    "SELECT platform_project_id FROM platform_projects WHERE lower(platform_project_id) = lower(?) OR lower(slug) = lower(?) LIMIT 1;",
+                    (new_parent_val, new_parent_val),
+                ).fetchone()
+                if p_row is None:
+                    raise ValueError(f"Parent platform project '{new_parent_val}' does not exist.")
+                new_parent_val = str(p_row["platform_project_id"])
+                if _would_create_hierarchy_cycle(conn, canon_pid, new_parent_val):
+                    raise ValueError(
+                        f"Cannot move '{canon_pid}' under '{new_parent_val}': hierarchy cycle detected."
+                    )
+            updates.append("parent_project_id = ?")
+            params.append(new_parent_val)
+            parent_changed = True
+
+        if display_name is not None and str(display_name).strip():
+            updates.append("display_name = ?")
+            params.append(str(display_name).strip())
+        if repo_kind is not None:
+            rk = str(repo_kind).strip().lower()
+            if rk not in _VALID_PLATFORM_REPO_KINDS:
+                raise ValueError(f"Invalid repo_kind '{repo_kind}'.")
+            updates.append("repo_kind = ?")
+            params.append(rk)
+        eff_rel = str(existing["relation_type"] or "manual")
+        if relation_type is not None:
+            rt = str(relation_type).strip().lower()
+            if rt not in _VALID_PLATFORM_RELATION_TYPES:
+                raise ValueError(f"Invalid relation_type '{relation_type}'.")
+            updates.append("relation_type = ?")
+            params.append(rt)
+            eff_rel = rt
+        if package_name is not None:
+            updates.append("package_name = ?")
+            params.append(str(package_name).strip())
+        if api_env_var is not None:
+            updates.append("api_env_var = ?")
+            params.append(str(api_env_var).strip())
+        if path_aliases is not None:
+            cleaned_a = [str(a).strip() for a in path_aliases if str(a or "").strip()]
+            updates.append("path_aliases_json = ?")
+            params.append(json.dumps(cleaned_a, ensure_ascii=False))
+        if sort_order is not None:
+            updates.append("sort_order = ?")
+            params.append(int(sort_order))
+
+        if updates:
+            updates.append("updated_at = ?")
+            params.append(datetime.now().isoformat())
+            params.append(canon_pid)
+            conn.execute(
+                f"UPDATE platform_projects SET {', '.join(updates)} WHERE platform_project_id = ?;",
+                params,
+            )
+            conn.commit()
+        updated_row = conn.execute(
+            "SELECT * FROM platform_projects WHERE platform_project_id = ?;",
+            (canon_pid,),
+        ).fetchone()
+
+    hydrated = _hydrate_platform_project_row(updated_row)
+    if parent_changed and new_parent_val and eff_rel in _VALID_PLATFORM_LINK_TYPES:
+        try:
+            upsert_platform_project_link(
+                new_parent_val,
+                canon_pid,
+                link_type=eff_rel,
+                reference_name=hydrated.get("package_name") or hydrated.get("api_env_var") or hydrated.get("display_name") or canon_pid,
+                auto_discovered=False,
+            )
+        except Exception:
+            pass
+    return hydrated
+
+
+def delete_platform_project(platform_project_id: str, *, force: bool = False) -> Dict[str, Any]:
+    """
+    Deletes a custom (non-canonical) platform project node when it has no confirmed master files
+    (unless `force=True`), reparenting any children up to its parent cleanly.
+    """
+    pid = str(platform_project_id or "").strip()
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        row = conn.execute(
+            "SELECT * FROM platform_projects WHERE lower(platform_project_id) = lower(?) OR lower(slug) = lower(?) LIMIT 1;",
+            (pid, pid),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Platform project '{pid}' not found.")
+        canon_pid = str(row["platform_project_id"])
+        if canon_pid in _CANONICAL_PLATFORM_PROJECT_IDS and not force:
+            raise ValueError(f"Canonical platform project '{canon_pid}' cannot be deleted.")
+        mf_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM platform_master_files WHERE platform_project_id = ?;",
+                (canon_pid,),
+            ).fetchone()["cnt"]
+        )
+        if mf_cnt > 0 and not force:
+            raise ValueError(
+                f"Platform project '{canon_pid}' has {mf_cnt} master file(s); pass force=true to delete."
+            )
+        parent_id = row["parent_project_id"]
+        conn.execute(
+            "UPDATE platform_projects SET parent_project_id = ? WHERE parent_project_id = ?;",
+            (parent_id, canon_pid),
+        )
+        conn.execute(
+            "DELETE FROM platform_project_links WHERE source_project_id = ? OR target_project_id = ?;",
+            (canon_pid, canon_pid),
+        )
+        if force and mf_cnt > 0:
+            conn.execute("DELETE FROM platform_master_files WHERE platform_project_id = ?;", (canon_pid,))
+        conn.execute("DELETE FROM platform_projects WHERE platform_project_id = ?;", (canon_pid,))
+        conn.commit()
+    return {"deleted": True, "platform_project_id": canon_pid, "reparented_children_to": parent_id}
+
+
+def get_platform_hierarchy_tree() -> Dict[str, Any]:
+    """
+    Builds the complete hierarchical Platform Master Registry tree rooted at `dixui`
+    (plus any additional top-level root nodes) with rolled-up subtree metrics and all
+    directed API-call / `package.json` dependency links.
+    """
+    flat = get_platform_projects_dashboard()
+    links = list_platform_project_links()
+
+    by_id: Dict[str, Dict[str, Any]] = {}
+    children_map: Dict[Optional[str], List[Dict[str, Any]]] = {}
+    for proj in flat:
+        node = dict(proj)
+        node["children"] = []
+        by_id[str(node["platform_project_id"])] = node
+
+    for proj in flat:
+        pid = str(proj["platform_project_id"])
+        parent_id = proj.get("parent_project_id")
+        if parent_id and parent_id not in by_id:
+            parent_id = None
+        if parent_id == pid:
+            parent_id = None
+        children_map.setdefault(parent_id, []).append(by_id[pid])
+
+    # Order children deterministically: sort_order ASC, relation_type (api_call -> package_dep -> mock -> shared), display_name
+    rel_rank = {"root": 0, "api_call": 1, "package_dep": 2, "mock_adapter": 3, "shared_lib": 4, "manual": 5}
+
+    def _sort_nodes(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return sorted(
+            nodes,
+            key=lambda n: (
+                0 if n.get("platform_project_id") == "dixui" else 1,
+                int(n.get("sort_order") if n.get("sort_order") is not None else 100),
+                rel_rank.get(str(n.get("relation_type") or "manual"), 9),
+                str(n.get("display_name") or "").lower(),
+            ),
+        )
+
+    visited: set[str] = set()
+
+    def _attach_and_rollup(node: Dict[str, Any], depth: int, path_ids: List[str]) -> Dict[str, Any]:
+        pid = str(node["platform_project_id"])
+        visited.add(pid)
+        node["depth"] = depth
+        node["ancestor_ids"] = list(path_ids)
+        raw_kids = [c for c in _sort_nodes(children_map.get(pid, [])) if str(c["platform_project_id"]) not in visited]
+        node["children"] = [_attach_and_rollup(c, depth + 1, [*path_ids, pid]) for c in raw_kids]
+
+        sub_files = int(node.get("total_master_files") or 0)
+        sub_conf = int(node.get("confirmed_100pct_count") or 0)
+        sub_lines = int(node.get("total_lines") or 0)
+        sub_bytes = int(node.get("total_bytes") or 0)
+        desc_cnt = 0
+        awaiting_desc = 0
+        for ch in node["children"]:
+            sub_files += int(ch.get("subtree_master_files") or 0)
+            sub_conf += int(ch.get("subtree_confirmed_count") or 0)
+            sub_lines += int(ch.get("subtree_total_lines") or 0)
+            sub_bytes += int(ch.get("subtree_total_bytes") or 0)
+            desc_cnt += 1 + int(ch.get("descendant_count") or 0)
+            awaiting_desc += (1 if ch.get("source_status") == "awaiting_source" else 0) + int(
+                ch.get("awaiting_source_descendants") or 0
+            )
+        node["child_count"] = len(node["children"])
+        node["descendant_count"] = desc_cnt
+        node["subtree_master_files"] = sub_files
+        node["subtree_confirmed_count"] = sub_conf
+        node["subtree_total_lines"] = sub_lines
+        node["subtree_total_bytes"] = sub_bytes
+        node["awaiting_source_descendants"] = awaiting_desc
+        return node
+
+    roots = [_attach_and_rollup(r, 0, []) for r in _sort_nodes(children_map.get(None, []))]
+    # Safety net: if any cycle existed in legacy DB rows, surface unvisited nodes as top-level roots
+    for pid, node in by_id.items():
+        if pid not in visited:
+            roots.append(_attach_and_rollup(node, 0, []))
+
+    totals = {
+        "total_projects": len(flat),
+        "captured_projects": sum(1 for p in flat if p.get("source_status") == "captured"),
+        "awaiting_source_projects": sum(1 for p in flat if p.get("source_status") == "awaiting_source"),
+        "total_master_files": sum(int(p.get("total_master_files") or 0) for p in flat),
+        "confirmed_100pct_count": sum(int(p.get("confirmed_100pct_count") or 0) for p in flat),
+        "total_lines": sum(int(p.get("total_lines") or 0) for p in flat),
+        "total_bytes": sum(int(p.get("total_bytes") or 0) for p in flat),
+        "total_links": len(links),
+    }
+
+    return {
+        "root_project_id": "dixui" if "dixui" in by_id else (roots[0]["platform_project_id"] if roots else None),
+        "roots": roots,
+        "projects": flat,
+        "links": links,
+        "totals": totals,
+    }
 
 
 def get_platform_project_files(

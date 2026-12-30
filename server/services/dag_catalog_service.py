@@ -157,6 +157,11 @@ def apply_sql_scripts(
             if not force and existing.get(sp.name) == checksum:
                 skipped.append(sp.name)
                 continue
+            if sp.name.startswith(("003_", "004_")):
+                try:
+                    db._ensure_platform_project_hierarchy_columns(c_conn)
+                except Exception:
+                    pass
             c_conn.executescript(sql_text)
             c_conn.execute(
                 """

@@ -1316,6 +1316,10 @@ def export_acquired_manifest(
         projects_out[pid] = {
             "platformId": pid,
             "displayName": str(proj.get("display_name") or pid),
+            "parentProjectId": proj.get("parent_project_id"),
+            "repoKind": str(proj.get("repo_kind") or "microservice"),
+            "relationType": str(proj.get("relation_type") or "manual"),
+            "packageName": str(proj.get("package_name") or ""),
             "aliases": aliases,
             "fileCount": len(sorted_files),
             "files": sorted_files,

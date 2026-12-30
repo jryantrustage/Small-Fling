@@ -128,8 +128,11 @@ def _build_file_markdown_block(
 
 def test_seed_and_resolution_of_all_seven_platform_projects(isolated_platform_env: Path):
     seeded = db.get_platform_projects_dashboard()
-    assert len(seeded) == 7
-    assert [p["platform_project_id"] for p in seeded] == [
+    assert len(seeded) == 8
+    seeded_ids = [p["platform_project_id"] for p in seeded]
+    assert seeded_ids[0] == "dixui"
+    assert set(seeded_ids) == {
+        "dixui",
         "insurance-provider-adapter",
         "common-ui",
         "astro-ui",
@@ -137,17 +140,18 @@ def test_seed_and_resolution_of_all_seven_platform_projects(isolated_platform_en
         "life-product-config",
         "mock-ipa",
         "entity-upgrader",
-    ]
+    }
 
-    # Verify alias resolution across all 7 canonical platform projects, including spaced
-    # "Mock Insurance Provider Adapter" -> `mock-ipa` (never false-matching `insurance-provider-adapter`).
+    # Verify alias resolution across all 8 canonical platform projects (including DIXUI root
+    # separated from InsuranceApp, and spaced "Mock Insurance Provider Adapter" -> `mock-ipa`).
     cases = [
+        ("DIXUI/src/components/Quote.tsx", "DIXUI_impact", "dixui", "src/components/Quote.tsx"),
+        ("dix-ui/src/index.tsx", "", "dixui", "src/index.tsx"),
         ("InsuranceProviderAdapter/src/adapter.ts", "", "insurance-provider-adapter", "src/adapter.ts"),
         ("ipa/src/client.ts", "", "insurance-provider-adapter", "src/client.ts"),
         ("CommonUI/src/Button.tsx", "", "common-ui", "src/Button.tsx"),
         ("AstroUI/src/pages/home.astro", "", "astro-ui", "src/pages/home.astro"),
         ("InsuranceApp/src/App.tsx", "", "insurance-app", "src/App.tsx"),
-        ("DIXUI/src/components/Quote.tsx", "DIXUI_impact", "insurance-app", "src/components/Quote.tsx"),
         ("LifeProductConfig/rules/term.json", "", "life-product-config", "rules/term.json"),
         ("generator/src/build.ts", "", "life-product-config", "src/build.ts"),
         ("Mock Insurance Provider Adapter/src/mockServer.ts", "", "mock-ipa", "src/mockServer.ts"),

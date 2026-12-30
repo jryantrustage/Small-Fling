@@ -232,13 +232,14 @@ def test_export_manifest_confirmed_only_schema_normalization_and_sorting(seeded_
     # Validate ISO-8601 UTC timestamp parses cleanly
     datetime.fromisoformat(manifest["exportedAt"].replace("Z", "+00:00"))
 
-    # All 7 seeded platform projects are included and sorted alphabetically
+    # All 8 canonical platform projects (including DIXUI root) are included and sorted alphabetically
     project_keys = list(manifest["projects"].keys())
     assert project_keys == sorted(project_keys)
-    assert manifest["totalProjects"] == 7
+    assert manifest["totalProjects"] == 8
     assert project_keys == [
         "astro-ui",
         "common-ui",
+        "dixui",
         "entity-upgrader",
         "insurance-app",
         "insurance-provider-adapter",

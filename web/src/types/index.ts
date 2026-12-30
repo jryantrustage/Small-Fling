@@ -173,11 +173,54 @@ export interface PlatformLatestScanSummary {
   created_at?: string | null;
 }
 
+export type PlatformRepoKind =
+  | 'frontend_root'
+  | 'ui_library'
+  | 'microservice'
+  | 'internal_package'
+  | 'generator'
+  | 'mock_adapter'
+  | 'tool';
+
+export type PlatformRelationType =
+  | 'root'
+  | 'api_call'
+  | 'package_dep'
+  | 'mock_adapter'
+  | 'shared_lib'
+  | 'manual';
+
+export type PlatformSourceStatus = 'captured' | 'partial' | 'awaiting_source';
+
+export interface PlatformProjectLinkItem {
+  link_id: string;
+  source_project_id: string;
+  target_project_id: string;
+  link_type: Exclude<PlatformRelationType, 'root'>;
+  reference_name: string;
+  source_file_path: string;
+  auto_discovered: boolean;
+  metadata?: Record<string, any>;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 export interface PlatformProjectDashboardItem {
   platform_project_id: string;
   slug: string;
   display_name: string;
   path_aliases: string[];
+  parent_project_id?: string | null;
+  repo_kind?: PlatformRepoKind;
+  relation_type?: PlatformRelationType;
+  package_name?: string;
+  api_env_var?: string;
+  source_status?: PlatformSourceStatus;
+  sort_order?: number;
+  is_canonical?: boolean;
+  discovered_from?: Record<string, any>;
+  outgoing_links?: PlatformProjectLinkItem[];
+  incoming_links?: PlatformProjectLinkItem[];
   total_master_files: number;
   confirmed_100pct_count: number;
   total_lines: number;
@@ -186,6 +229,37 @@ export interface PlatformProjectDashboardItem {
   last_confirmed_at?: string | null;
   last_scan_at?: string | null;
   latest_scan_summary: PlatformLatestScanSummary;
+}
+
+export interface PlatformHierarchyTreeNode extends PlatformProjectDashboardItem {
+  depth: number;
+  ancestor_ids: string[];
+  child_count: number;
+  descendant_count: number;
+  subtree_master_files: number;
+  subtree_confirmed_count: number;
+  subtree_total_lines: number;
+  subtree_total_bytes: number;
+  awaiting_source_descendants: number;
+  children: PlatformHierarchyTreeNode[];
+}
+
+export interface PlatformHierarchyResponse {
+  status: string;
+  root_project_id: string | null;
+  roots: PlatformHierarchyTreeNode[];
+  projects: PlatformProjectDashboardItem[];
+  links: PlatformProjectLinkItem[];
+  totals: {
+    total_projects: number;
+    captured_projects: number;
+    awaiting_source_projects: number;
+    total_master_files: number;
+    confirmed_100pct_count: number;
+    total_lines: number;
+    total_bytes: number;
+    total_links: number;
+  };
 }
 
 export interface PlatformProjectFileItem {

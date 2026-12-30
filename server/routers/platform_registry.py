@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 import db
 from services import master_registry_service as mrs
+from services import platform_hierarchy_service as phs
 from services import state
 
 router = APIRouter(tags=["Platform Registry"])
@@ -36,6 +37,45 @@ class OverrideSkipRequest(BaseModel):
     force_recapture: bool = True
     force_confirm: bool = False
     scan_id: Optional[str] = None
+
+
+class CreatePlatformProjectRequest(BaseModel):
+    display_name: str
+    platform_project_id: Optional[str] = None
+    slug: Optional[str] = None
+    parent_project_id: Optional[str] = "dixui"
+    repo_kind: str = "microservice"
+    relation_type: str = "api_call"
+    package_name: str = ""
+    api_env_var: str = ""
+    path_aliases: Optional[List[str]] = None
+    sort_order: int = 100
+    source_file_path: str = ""
+
+
+class UpdatePlatformHierarchyRequest(BaseModel):
+    parent_project_id: Optional[str] = None
+    update_parent: bool = False
+    display_name: Optional[str] = None
+    repo_kind: Optional[str] = None
+    relation_type: Optional[str] = None
+    package_name: Optional[str] = None
+    api_env_var: Optional[str] = None
+    path_aliases: Optional[List[str]] = None
+    sort_order: Optional[int] = None
+
+
+class CreatePlatformLinkRequest(BaseModel):
+    target_project_id: str
+    link_type: str = "api_call"
+    reference_name: str = ""
+    source_file_path: str = ""
+
+
+class DiscoverHierarchyRequest(BaseModel):
+    source_project_id: Optional[str] = None
+    package_json_text: Optional[str] = None
+    source_file_path: str = "package.json"
 
 
 def _canonicalize_path_for_platform(platform_project_id: str, raw_path: str) -> str:
@@ -138,22 +178,182 @@ def _locate_vfs_file_for_override(
 @router.get("/api/platform/projects")
 async def list_platform_projects():
     """
-    Returns all 7 seeded `platform_projects` with rolled-up cumulative stats:
-    `total_master_files`, `confirmed_100pct_count`, `total_lines`, `total_bytes`,
-    `last_scan_at`, and `latest_scan_summary` (`unchanged_skipped`, `modified`, `new`).
+    Returns all seeded & discovered `platform_projects` with rolled-up cumulative stats,
+    plus the nested hierarchical `tree` rooted at `dixui` and directed API/`package.json` `links`.
     """
-    projects = await asyncio.to_thread(db.get_platform_projects_dashboard)
-    totals = {
-        "total_master_files": sum(int(p.get("total_master_files") or 0) for p in projects),
-        "confirmed_100pct_count": sum(int(p.get("confirmed_100pct_count") or 0) for p in projects),
-        "total_lines": sum(int(p.get("total_lines") or 0) for p in projects),
-        "total_bytes": sum(int(p.get("total_bytes") or 0) for p in projects),
-    }
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    projects = hier["projects"]
     return {
         "status": "ok",
         "count": len(projects),
+        "root_project_id": hier.get("root_project_id"),
         "projects": projects,
-        "totals": totals,
+        "tree": hier["roots"],
+        "links": hier["links"],
+        "totals": hier["totals"],
+    }
+
+
+@router.get("/api/platform/hierarchy")
+async def get_platform_hierarchy():
+    """
+    Returns the complete hierarchical Platform Master Registry tree rooted at `dixui`,
+    rolled-up subtree statistics, flat project list, and directed API/package links.
+    """
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    return {
+        "status": "ok",
+        **hier,
+    }
+
+
+@router.post("/api/platform/projects")
+async def create_platform_project_endpoint(req: CreatePlatformProjectRequest):
+    """Creates a new child platform repository / microservice / internal package in the hierarchy."""
+    try:
+        created = await asyncio.to_thread(
+            db.create_platform_project,
+            display_name=req.display_name,
+            platform_project_id=req.platform_project_id,
+            slug=req.slug,
+            parent_project_id=req.parent_project_id,
+            repo_kind=req.repo_kind,
+            relation_type=req.relation_type,
+            package_name=req.package_name,
+            api_env_var=req.api_env_var,
+            path_aliases=req.path_aliases,
+            sort_order=req.sort_order,
+            source_file_path=req.source_file_path,
+            auto_discovered=False,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    return {
+        "status": "ok",
+        "project": created,
+        "hierarchy": hier,
+    }
+
+
+@router.patch("/api/platform/projects/{platform_id}/hierarchy")
+async def update_platform_project_hierarchy_endpoint(
+    platform_id: str,
+    req: UpdatePlatformHierarchyRequest,
+):
+    """Reparents a platform project node or updates its hierarchy/dependency metadata."""
+    try:
+        parent_arg: Any = req.parent_project_id if req.update_parent else ...
+        updated = await asyncio.to_thread(
+            db.update_platform_project_hierarchy,
+            platform_id,
+            parent_project_id=parent_arg,
+            display_name=req.display_name,
+            repo_kind=req.repo_kind,
+            relation_type=req.relation_type,
+            package_name=req.package_name,
+            api_env_var=req.api_env_var,
+            path_aliases=req.path_aliases,
+            sort_order=req.sort_order,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Platform project '{platform_id}' not found.")
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    return {
+        "status": "ok",
+        "project": updated,
+        "hierarchy": hier,
+    }
+
+
+@router.delete("/api/platform/projects/{platform_id}")
+async def delete_platform_project_endpoint(
+    platform_id: str,
+    force: bool = Query(False, description="Allow deleting a project even if it has stored master files."),
+):
+    """Deletes a non-canonical platform project node, reparenting any children up one level."""
+    try:
+        res = await asyncio.to_thread(db.delete_platform_project, platform_id, force=force)
+    except ValueError as ve:
+        msg = str(ve)
+        code = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=code, detail=msg)
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    return {
+        "status": "ok",
+        **res,
+        "hierarchy": hier,
+    }
+
+
+@router.post("/api/platform/projects/{platform_id}/links")
+async def create_platform_project_link_endpoint(
+    platform_id: str,
+    req: CreatePlatformLinkRequest,
+):
+    """Adds a directed API-call or `package.json` dependency link from `platform_id` to `target_project_id`."""
+    src_proj = await asyncio.to_thread(db.get_platform_project, platform_id)
+    if src_proj is None:
+        raise HTTPException(status_code=404, detail=f"Source platform project '{platform_id}' not found.")
+    tgt_proj = await asyncio.to_thread(db.get_platform_project, req.target_project_id)
+    if tgt_proj is None:
+        raise HTTPException(status_code=404, detail=f"Target platform project '{req.target_project_id}' not found.")
+    try:
+        lnk = await asyncio.to_thread(
+            db.upsert_platform_project_link,
+            str(src_proj["platform_project_id"]),
+            str(tgt_proj["platform_project_id"]),
+            link_type=req.link_type,
+            reference_name=req.reference_name,
+            source_file_path=req.source_file_path,
+            auto_discovered=False,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    return {
+        "status": "ok",
+        "link": lnk,
+        "hierarchy": hier,
+    }
+
+
+@router.delete("/api/platform/links/{link_id}")
+async def delete_platform_project_link_endpoint(link_id: str):
+    """Removes a directed API-call or `package.json` link by `link_id`."""
+    removed = await asyncio.to_thread(db.delete_platform_project_link, link_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Platform link '{link_id}' not found.")
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    return {
+        "status": "ok",
+        "deleted": True,
+        "link_id": link_id,
+        "hierarchy": hier,
+    }
+
+
+@router.post("/api/platform/hierarchy/discover")
+async def discover_platform_hierarchy_endpoint(
+    req: Optional[DiscoverHierarchyRequest] = None,
+):
+    """
+    Auto-discovers connected backend API microservices and internal `package.json`
+    dependencies from captured repositories (or an uploaded/pasted `package_json_text`)
+    and creates/links child branches under their calling parent (rooted at `dixui`).
+    """
+    payload = req or DiscoverHierarchyRequest()
+    report = await asyncio.to_thread(
+        phs.discover_platform_hierarchy_from_sources,
+        source_project_id=payload.source_project_id,
+        package_json_text=payload.package_json_text,
+        source_file_path=payload.source_file_path,
+    )
+    return {
+        "status": "ok",
+        **report,
     }
 
 
