@@ -118,6 +118,7 @@ class DocumentAssembleNode(BaseDagNode):
         hierarchical_progress: Dict[str, Any] = {}
         ocr_steering_guide: Dict[str, Any] = {}
         process_accuracy: Dict[str, Any] = {}
+        master_promotion: Dict[str, Any] = {}
         try:
             from dag_nodes.markdown_tag_parser_node import (
                 verify_codescan_file_markers_and_metrics,
@@ -269,6 +270,23 @@ class DocumentAssembleNode(BaseDagNode):
                     for f in cs_res["vfs_files"]
                 ],
             }
+            # Two-way master sync (G4 write-back): when part assembly is complete, promote verified
+            # non-AST files (e.g. .sql, .yml, .ps1, .md) whose markers + lines/size/chars match 100%;
+            # AST-validated files (.ts/.tsx/.js/.jsx/.json/.css) are deferred until G5 AST validation.
+            if is_complete and cs_res.get("vfs_files"):
+                try:
+                    from services.master_registry_service import promote_verified_files_to_master
+                    master_promotion = await asyncio.to_thread(
+                        promote_verified_files_to_master,
+                        cs_res["vfs_files"],
+                        project_id=blackboard.project_id or "",
+                        require_ast_checked=False,
+                    )
+                    blackboard.metadata["master_promotion"] = master_promotion
+                    state.latest_telemetry["master_promotion"] = master_promotion
+                except Exception as mp_err:
+                    print(f"[DocumentAssembleNode] master promotion note: {mp_err}")
+
             blackboard.metadata["codescan_verification"] = codescan_verification
             blackboard.metadata["part_header_metadata"] = part_header_metadata
             blackboard.metadata["hierarchical_progress"] = hierarchical_progress
@@ -392,6 +410,7 @@ class DocumentAssembleNode(BaseDagNode):
             "hierarchical_progress": hierarchical_progress,
             "ocr_steering_guide": ocr_steering_guide,
             "process_accuracy": process_accuracy,
+            "master_promotion": master_promotion,
             "evaluator": "Document Integrity & CODESCAN Marker Evaluator",
             "healing_step": None if is_complete else "Capturing next page slice",
             "telemetry_insight": insight_text,
@@ -420,5 +439,6 @@ class DocumentAssembleNode(BaseDagNode):
                 "hierarchical_progress": hierarchical_progress,
                 "ocr_steering_guide": ocr_steering_guide,
                 "process_accuracy": process_accuracy,
+                "master_promotion": master_promotion,
             }
         )

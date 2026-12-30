@@ -1,7 +1,7 @@
-import atexit, sqlite3, json, re, threading, weakref
+import atexit, hashlib, sqlite3, json, re, threading, uuid, weakref
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 import config
 
@@ -387,6 +387,12 @@ def init_db():
         # Clean up any legacy default project and orphaned frames
         c.execute("DELETE FROM projects WHERE id = 'proj_default';")
         conn.commit()
+        # Ensure additive upgrades on platform master store tables (e.g., last_verified_scan_id, scan_id)
+        # BEFORE re-applying changed SQL scripts so CREATE INDEX statements on upgraded columns succeed cleanly.
+        try:
+            _ensure_platform_master_store_tables(conn)
+        except Exception as _pm_err:
+            print(f"[db.init_db] Platform master store bootstrap note: {_pm_err}")
         # Apply idempotent SQL-backed DAG schema & seed scripts from sql-scripts/
         try:
             from services.dag_catalog_service import ensure_dag_catalog_initialized
@@ -2457,6 +2463,1643 @@ def save_dirty_state_transaction(
 
         c.execute("UPDATE projects SET updated_at = ? WHERE id = ?;", (now, project_id))
         conn.commit()
+
+
+# =============================================================================
+# PERMANENT PLATFORM MASTER FILE STORE & SCAN AUDIT REPOSITORY HELPERS
+# (Backed by sql-scripts/003_create_platform_master_store.sql in central DB)
+# =============================================================================
+
+_PLATFORM_MASTER_SQL_PATH = Path(__file__).resolve().parents[1] / "sql-scripts" / "003_create_platform_master_store.sql"
+_VALID_SCAN_AUDIT_CHANGE_STATUSES = frozenset({
+    "unchanged_master_match",
+    "unchanged_skip",
+    "modified",
+    "new",
+    "unconfirmed_master",
+})
+
+
+def _ensure_platform_master_store_tables(conn: sqlite3.Connection) -> None:
+    """
+    Ensures `platform_projects`, `platform_master_files`, `platform_map_scans`,
+    `platform_map_scan_parts`, and `platform_scan_file_audits` exist with all current
+    columns/constraints and that the 7 canonical platform projects are seeded (idempotent).
+    """
+    needs_bootstrap = False
+    try:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM platform_projects;").fetchone()
+        tbls = {
+            r["name"]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name IN ('platform_projects', 'platform_master_files', 'platform_scan_file_audits', "
+                "'platform_map_scans', 'platform_map_scan_parts');"
+            ).fetchall()
+        }
+        if row is None or int(row["cnt"]) < 7 or len(tbls) < 5:
+            needs_bootstrap = True
+    except sqlite3.OperationalError:
+        needs_bootstrap = True
+
+    if needs_bootstrap:
+        if _PLATFORM_MASTER_SQL_PATH.exists():
+            sql_text = _PLATFORM_MASTER_SQL_PATH.read_text(encoding="utf-8")
+            conn.executescript(sql_text)
+            checksum = hashlib.sha256(sql_text.encode("utf-8")).hexdigest()
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS dag_schema_migrations (
+                        script_name TEXT PRIMARY KEY,
+                        checksum TEXT NOT NULL,
+                        applied_at TEXT NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO dag_schema_migrations (script_name, checksum, applied_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(script_name) DO UPDATE SET
+                        checksum = excluded.checksum,
+                        applied_at = excluded.applied_at;
+                    """,
+                    (_PLATFORM_MASTER_SQL_PATH.name, checksum, datetime.now().isoformat()),
+                )
+            except sqlite3.Error:
+                pass
+            conn.commit()
+        else:
+            from services.dag_catalog_service import ensure_dag_catalog_initialized
+            ensure_dag_catalog_initialized(conn=conn)
+
+    # Additive schema upgrade for pre-existing `platform_master_files` / `platform_scan_file_audits` tables
+    try:
+        mf_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(platform_master_files);").fetchall()
+        }
+        altered = False
+        for col_name, col_ddl in (
+            ("verified_lines", "INTEGER NOT NULL DEFAULT 0"),
+            ("verified_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("verified_chars", "INTEGER NOT NULL DEFAULT 0"),
+            ("master_disk_path", "TEXT NOT NULL DEFAULT ''"),
+            ("is_100pct_confirmed", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_verified_scan_id", "TEXT"),
+        ):
+            if col_name not in mf_cols:
+                conn.execute(f"ALTER TABLE platform_master_files ADD COLUMN {col_name} {col_ddl};")
+                altered = True
+        if altered:
+            conn.execute(
+                """
+                UPDATE platform_master_files
+                SET is_100pct_confirmed = CASE WHEN verified_100pct = 1 THEN 1 ELSE is_100pct_confirmed END,
+                    verified_lines = CASE WHEN verified_lines = 0 THEN declared_lines ELSE verified_lines END,
+                    verified_bytes = CASE WHEN verified_bytes = 0 THEN declared_bytes ELSE verified_bytes END,
+                    verified_chars = CASE WHEN verified_chars = 0 THEN declared_chars ELSE verified_chars END;
+                """
+            )
+            conn.commit()
+
+        # Upgrade `platform_scan_file_audits` CHECK constraint if created before `unchanged_master_match`
+        aud_ddl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='platform_scan_file_audits';"
+        ).fetchone()
+        aud_ddl = str((aud_ddl_row["sql"] if aud_ddl_row else "") or "")
+        if aud_ddl and "unchanged_master_match" not in aud_ddl:
+            conn.executescript(
+                """
+                ALTER TABLE platform_scan_file_audits RENAME TO _platform_scan_file_audits_old;
+                CREATE TABLE platform_scan_file_audits (
+                    audit_id TEXT PRIMARY KEY,
+                    bundle_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    platform_project_id TEXT NOT NULL,
+                    normalized_path TEXT NOT NULL,
+                    part_number INTEGER,
+                    start_line INTEGER,
+                    end_line INTEGER,
+                    scan_lines INTEGER,
+                    scan_bytes INTEGER,
+                    scan_chars INTEGER,
+                    scan_type TEXT,
+                    master_file_id TEXT,
+                    change_status TEXT CHECK (
+                        change_status IN (
+                            'unchanged_master_match',
+                            'unchanged_skip',
+                            'modified',
+                            'new',
+                            'unconfirmed_master'
+                        )
+                    ),
+                    auto_skipped INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO platform_scan_file_audits
+                SELECT * FROM _platform_scan_file_audits_old;
+                DROP TABLE _platform_scan_file_audits_old;
+                CREATE INDEX IF NOT EXISTS idx_platform_scan_audits_bundle_proj
+                    ON platform_scan_file_audits(bundle_id, project_id);
+                CREATE INDEX IF NOT EXISTS idx_platform_scan_audits_platform_path
+                    ON platform_scan_file_audits(platform_project_id, normalized_path);
+                CREATE INDEX IF NOT EXISTS idx_platform_scan_audits_status
+                    ON platform_scan_file_audits(platform_project_id, change_status);
+                """
+            )
+            conn.commit()
+
+        # Ensure `scan_id` column and index exist on `platform_scan_file_audits`
+        aud_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(platform_scan_file_audits);").fetchall()
+        }
+        if "scan_id" not in aud_cols:
+            conn.execute("ALTER TABLE platform_scan_file_audits ADD COLUMN scan_id TEXT;")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_platform_scan_audits_scan_id "
+                "ON platform_scan_file_audits(scan_id);"
+            )
+            conn.commit()
+    except sqlite3.Error:
+        pass
+
+
+def _normalize_platform_rel_path(raw_path: str) -> str:
+    """Normalizes a file path to forward-slash relative form without leading `./` or `/`."""
+    s = str(raw_path or "").strip().replace("\\", "/")
+    s = re.sub(r"/{2,}", "/", s)
+    while s.startswith("./"):
+        s = s[2:]
+    s = s.lstrip("/")
+    return s
+
+
+def _compact_alias_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _tokenize_identifier_segments(text: str) -> List[str]:
+    """Splits CamelCase, kebab-case, snake_case, and slash-delimited text into lowercase tokens."""
+    s = str(text or "").strip()
+    if not s:
+        return []
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", s)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    return [tok.lower() for tok in re.split(r"[^A-Za-z0-9]+", spaced) if tok]
+
+
+def _hydrate_platform_project_row(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    aliases = _safe_json_loads(d.get("path_aliases_json"), [])
+    d["path_aliases"] = [str(a).strip() for a in aliases if str(a or "").strip()]
+    return d
+
+
+def _strip_bundle_suffixes(name: str) -> str:
+    """
+    Removes common Analyzer bundle / branch suffixes from a bundle name or folder name
+    (e.g., `InsuranceApp_impact`, `MockInsuranceProviderAdapter_develop`, `DIXUI_impact_part1.md`,
+    `commonui_main`, `AstroUI_map.md`) to recover the canonical project prefix.
+    """
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"\.(?:md|markdown|json)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?:^|[_-])(?:part\d+|map)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(
+        r"[_-](?:impact|develop|dev|main|master|prod|production|staging|stage|release|feature|hotfix|snapshot|bundle|scan|v\d+(?:\.\d+)*|\d{2,4}[-_]\d{2}[-_]\d{2}.*)$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    return s.strip(" _-/")
+
+
+def resolve_platform_project_for_path(
+    raw_path: str,
+    bundle_name: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Resolves a `_map.md` / `map.json` file path (and optional bundle name) to one of the
+    7 canonical seeded `platform_projects` rows using alias-aware longest/exact-prefix scoring.
+
+    Ensures longer, more specific aliases (e.g. `MockInsuranceProviderAdapter`, `mock-ipa`)
+    always outrank shorter subsets (`InsuranceProviderAdapter`, `ipa`).
+    Returns the hydrated project dict enriched with `matched_alias` and `normalized_path`
+    (relative to the resolved platform project root), or `None` if no project matches.
+    """
+    clean_path = _normalize_platform_rel_path(raw_path)
+    clean_bundle = str(bundle_name or "").strip()
+    if not clean_path and not clean_bundle:
+        return None
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        rows = conn.execute(
+            "SELECT * FROM platform_projects ORDER BY rowid ASC;"
+        ).fetchall()
+
+    if not rows:
+        return None
+
+    path_segments = [seg for seg in clean_path.split("/") if seg]
+    first_seg = path_segments[0] if path_segments else ""
+    first_seg_low = first_seg.lower()
+    first_seg_compact = _compact_alias_key(first_seg)
+    first_seg_stripped = _strip_bundle_suffixes(first_seg)
+    first_seg_stripped_compact = _compact_alias_key(first_seg_stripped)
+
+    bundle_low = clean_bundle.lower()
+    bundle_compact = _compact_alias_key(clean_bundle)
+    bundle_stripped = _strip_bundle_suffixes(clean_bundle)
+    bundle_stripped_low = bundle_stripped.lower()
+    bundle_stripped_compact = _compact_alias_key(bundle_stripped)
+
+    later_segments = path_segments[1:] if len(path_segments) > 1 else []
+    later_seg_lows = [seg.lower() for seg in later_segments]
+    later_seg_compacts = [_compact_alias_key(seg) for seg in later_segments]
+    later_seg_stripped_compacts = [_compact_alias_key(_strip_bundle_suffixes(seg)) for seg in later_segments]
+
+    all_tokens_path = set(_tokenize_identifier_segments(clean_path))
+    all_tokens_bundle = set(_tokenize_identifier_segments(clean_bundle))
+
+    best_score = -1
+    best_match: Optional[Dict[str, Any]] = None
+    best_alias = ""
+    best_strip_first_seg = False
+    best_strip_seg_idx: Optional[int] = None
+
+    for r in rows:
+        proj = _hydrate_platform_project_row(r)
+        candidate_aliases: List[str] = []
+        seen_a: set[str] = set()
+        for raw_a in [proj["platform_project_id"], proj["slug"], *proj["path_aliases"]]:
+            a_str = str(raw_a or "").strip()
+            if a_str and a_str.lower() not in seen_a:
+                seen_a.add(a_str.lower())
+                candidate_aliases.append(a_str)
+
+        for alias in candidate_aliases:
+            a_low = alias.lower()
+            a_compact = _compact_alias_key(alias)
+            if not a_compact:
+                continue
+            a_len = len(a_compact)
+            a_tokens = _tokenize_identifier_segments(alias)
+
+            score = -1
+            strip_first = False
+            strip_idx: Optional[int] = None
+
+            # Tier 1: Exact match against first path segment (e.g. `InsuranceApp/src/a.ts`, `MockInsuranceProviderAdapter/a.ts`)
+            if first_seg and (first_seg_low == a_low or first_seg_compact == a_compact):
+                score = 1200 + a_len
+                strip_first = True
+            # Tier 2: Stripped first path segment matches exactly (e.g. `InsuranceApp_impact/src/a.ts`)
+            elif first_seg and first_seg_stripped_compact and first_seg_stripped_compact == a_compact:
+                score = 1050 + a_len
+                strip_first = True
+            # Tier 3: First path segment starts with alias + delimiter (e.g. `mock-ipa-dev/...`, `commonui_branch/...`)
+            elif first_seg and (
+                re.match(rf"^{re.escape(a_low)}(?:[_.\-\s]|$)", first_seg_low)
+                or (a_len >= 4 and first_seg_compact.startswith(a_compact))
+            ):
+                score = 920 + a_len
+                strip_first = True
+            # Tier 4: Exact match against bundle_name or stripped bundle_name (e.g. `DIXUI_impact`, `commonui_develop`)
+            elif clean_bundle and (
+                bundle_low == a_low
+                or bundle_compact == a_compact
+                or bundle_stripped_low == a_low
+                or (bundle_stripped_compact and bundle_stripped_compact == a_compact)
+            ):
+                score = 820 + a_len
+            # Tier 5: bundle_name starts with alias + delimiter (e.g. `MockInsuranceProviderAdapter_develop`)
+            elif clean_bundle and (
+                re.match(rf"^{re.escape(a_low)}(?:[_.\-\s]|$)", bundle_low)
+                or (a_len >= 4 and bundle_compact.startswith(a_compact))
+            ):
+                score = 700 + a_len
+            # Tier 6: Exact match on any inner folder segment (e.g. `repos/CommonUI/src/Button.tsx`)
+            else:
+                for idx_l, (sl, sc, ssc) in enumerate(zip(later_seg_lows, later_seg_compacts, later_seg_stripped_compacts)):
+                    if sl == a_low or sc == a_compact or (ssc and ssc == a_compact):
+                        score = 600 + a_len
+                        strip_idx = idx_l + 1
+                        break
+                # Tier 7: Token-boundary match in bundle_name or path (prevents false substring hits like `ipa` in `ziparchive`)
+                if score < 0 and a_tokens:
+                    a_tok_set = set(a_tokens)
+                    if clean_bundle and a_tok_set.issubset(all_tokens_bundle):
+                        score = 480 + a_len
+                    elif clean_path and len(a_tokens) >= 2 and a_tok_set.issubset(all_tokens_path):
+                        score = 420 + a_len
+
+            if score > best_score:
+                best_score = score
+                best_match = proj
+                best_alias = alias
+                best_strip_first_seg = strip_first
+                best_strip_seg_idx = strip_idx
+
+    if best_match is None:
+        return None
+
+    rel_norm = clean_path
+    if best_strip_first_seg and len(path_segments) > 1:
+        rel_norm = "/".join(path_segments[1:])
+    elif best_strip_seg_idx is not None and len(path_segments) > best_strip_seg_idx + 1:
+        rel_norm = "/".join(path_segments[best_strip_seg_idx + 1:])
+
+    result = dict(best_match)
+    result["matched_alias"] = best_alias
+    result["normalized_path"] = rel_norm
+    return result
+
+
+def get_platform_projects_with_stats() -> List[Dict[str, Any]]:
+    """
+    Returns all seeded `platform_projects` in canonical order along with aggregated
+    master file counts, 100%-verified counts, line/byte/char totals, last confirmation
+    timestamp, and scan audit status counts.
+    """
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        rows = conn.execute(
+            """
+            SELECT
+                p.platform_project_id,
+                p.slug,
+                p.display_name,
+                p.path_aliases_json,
+                p.created_at,
+                p.updated_at,
+                COALESCE(mf.total_master_files, 0) AS total_master_files,
+                COALESCE(mf.verified_100pct_files, 0) AS verified_100pct_files,
+                COALESCE(mf.unconfirmed_files, 0) AS unconfirmed_files,
+                COALESCE(mf.total_declared_lines, 0) AS total_declared_lines,
+                COALESCE(mf.total_declared_bytes, 0) AS total_declared_bytes,
+                COALESCE(mf.total_declared_chars, 0) AS total_declared_chars,
+                mf.last_confirmed_at,
+                COALESCE(au.total_audits, 0) AS total_audits,
+                COALESCE(au.unchanged_skip_count, 0) AS unchanged_skip_count,
+                COALESCE(au.modified_count, 0) AS modified_count,
+                COALESCE(au.new_count, 0) AS new_count,
+                COALESCE(au.unconfirmed_master_count, 0) AS unconfirmed_master_count,
+                COALESCE(au.auto_skipped_count, 0) AS auto_skipped_count
+            FROM platform_projects p
+            LEFT JOIN (
+                SELECT
+                    platform_project_id,
+                    COUNT(*) AS total_master_files,
+                    SUM(CASE WHEN verified_100pct = 1 THEN 1 ELSE 0 END) AS verified_100pct_files,
+                    SUM(CASE WHEN verified_100pct = 0 THEN 1 ELSE 0 END) AS unconfirmed_files,
+                    SUM(COALESCE(declared_lines, 0)) AS total_declared_lines,
+                    SUM(COALESCE(declared_bytes, 0)) AS total_declared_bytes,
+                    SUM(COALESCE(declared_chars, 0)) AS total_declared_chars,
+                    MAX(CASE WHEN verified_100pct = 1 THEN confirmed_at ELSE NULL END) AS last_confirmed_at
+                FROM platform_master_files
+                GROUP BY platform_project_id
+            ) mf ON mf.platform_project_id = p.platform_project_id
+            LEFT JOIN (
+                SELECT
+                    platform_project_id,
+                    COUNT(*) AS total_audits,
+                    SUM(CASE WHEN change_status IN ('unchanged_skip', 'unchanged_master_match') THEN 1 ELSE 0 END) AS unchanged_skip_count,
+                    SUM(CASE WHEN change_status = 'modified' THEN 1 ELSE 0 END) AS modified_count,
+                    SUM(CASE WHEN change_status = 'new' THEN 1 ELSE 0 END) AS new_count,
+                    SUM(CASE WHEN change_status = 'unconfirmed_master' THEN 1 ELSE 0 END) AS unconfirmed_master_count,
+                    SUM(CASE WHEN auto_skipped = 1 THEN 1 ELSE 0 END) AS auto_skipped_count
+                FROM platform_scan_file_audits
+                GROUP BY platform_project_id
+            ) au ON au.platform_project_id = p.platform_project_id
+            ORDER BY p.rowid ASC;
+            """
+        ).fetchall()
+
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        item = _hydrate_platform_project_row(r)
+        item["audit_counts"] = {
+            "total": int(item.get("total_audits") or 0),
+            "unchanged_skip": int(item.get("unchanged_skip_count") or 0),
+            "modified": int(item.get("modified_count") or 0),
+            "new": int(item.get("new_count") or 0),
+            "unconfirmed_master": int(item.get("unconfirmed_master_count") or 0),
+            "auto_skipped": int(item.get("auto_skipped_count") or 0),
+        }
+        out.append(item)
+    return out
+
+
+def get_master_file(
+    platform_project_id: str,
+    normalized_path: str,
+) -> Optional[Dict[str, Any]]:
+    """Retrieves the stored master copy for `(platform_project_id, normalized_path)` if present."""
+    pid = str(platform_project_id or "").strip()
+    norm = _normalize_platform_rel_path(normalized_path)
+    if not pid or not norm:
+        return None
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        row = conn.execute(
+            """
+            SELECT *
+            FROM platform_master_files
+            WHERE platform_project_id = ? AND normalized_path = ?
+            LIMIT 1;
+            """,
+            (pid, norm),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def get_master_file_by_id(master_file_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieves a stored master file row by its `master_file_id` primary key."""
+    mfid = str(master_file_id or "").strip()
+    if not mfid:
+        return None
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        row = conn.execute(
+            """
+            SELECT *
+            FROM platform_master_files
+            WHERE master_file_id = ?
+            LIMIT 1;
+            """,
+            (mfid,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def get_latest_map_scan_id(bundle_id: str = "") -> Optional[str]:
+    """Returns the most recent `scan_id` recorded in `platform_map_scans` (optionally filtered by `bundle_id`)."""
+    b_id = str(bundle_id or "").strip()
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        if b_id:
+            row = conn.execute(
+                """
+                SELECT scan_id
+                FROM platform_map_scans
+                WHERE bundle_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1;
+                """,
+                (b_id,),
+            ).fetchone()
+            if row is not None and row["scan_id"]:
+                return str(row["scan_id"])
+        row = conn.execute(
+            """
+            SELECT scan_id
+            FROM platform_map_scans
+            ORDER BY created_at DESC
+            LIMIT 1;
+            """
+        ).fetchone()
+        return str(row["scan_id"]) if (row is not None and row["scan_id"]) else None
+
+
+def _materialize_master_file_to_disk(
+    platform_project_id: str,
+    normalized_path: str,
+    content: str,
+    explicit_disk_path: Optional[str] = None,
+) -> str:
+    """
+    Writes a 100%-confirmed master file safely under
+    `<DB_PATH.parent>/master_repo/<platform_id>/<normalized_path>`
+    (which resolves to `server/storage/master_repo/<platform_id>/<normalized_path>` in production).
+    """
+    if explicit_disk_path:
+        target = Path(explicit_disk_path)
+    else:
+        base_dir = (DB_PATH.parent / "master_repo" / re.sub(r"[^a-zA-Z0-9._-]+", "_", platform_project_id)).resolve()
+        safe_parts = [p for p in _normalize_platform_rel_path(normalized_path).split("/") if p and p not in (".", "..")]
+        target = (base_dir / Path(*safe_parts)).resolve() if safe_parts else (base_dir / "file.txt").resolve()
+        # Containment guard against path traversal
+        try:
+            target.relative_to(base_dir)
+        except ValueError:
+            target = (base_dir / hashlib.sha256(normalized_path.encode("utf-8")).hexdigest()[:16]).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8", newline="")
+    return str(target)
+
+
+def upsert_confirmed_master_file(
+    platform_project_id: str,
+    normalized_path: str,
+    content: str,
+    *,
+    full_path: Optional[str] = None,
+    file_name: Optional[str] = None,
+    dir_path: Optional[str] = None,
+    file_type: Optional[str] = None,
+    declared_lines: Optional[int] = None,
+    declared_bytes: Optional[int] = None,
+    declared_chars: Optional[int] = None,
+    verified_lines: Optional[int] = None,
+    verified_bytes: Optional[int] = None,
+    verified_chars: Optional[int] = None,
+    content_sha256: Optional[str] = None,
+    master_disk_path: Optional[str] = None,
+    verified_100pct: Any = True,
+    is_100pct_confirmed: Optional[Any] = None,
+    materialize_to_disk: bool = True,
+    source_bundle_id: Optional[str] = None,
+    source_project_id: Optional[str] = None,
+    last_verified_scan_id: Optional[str] = None,
+    master_file_id: Optional[str] = None,
+    confirmed_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Upserts a file into `platform_master_files`.
+
+    Strict confirmation preservation rule:
+      - If an existing row for `(platform_project_id, normalized_path)` already has
+        `verified_100pct = 1` / `is_100pct_confirmed = 1`, it is ONLY overwritten when
+        the incoming file is also 100% confirmed. An unconfirmed (`0`) incoming file
+        will NEVER downgrade or overwrite a 100%-confirmed master copy.
+    """
+    pid = str(platform_project_id or "").strip()
+    norm = _normalize_platform_rel_path(normalized_path)
+    if not pid:
+        raise ValueError("platform_project_id is required")
+    if not norm:
+        raise ValueError("normalized_path is required")
+
+    text_content = "" if content is None else str(content)
+    raw_conf = is_100pct_confirmed if is_100pct_confirmed is not None else verified_100pct
+    incoming_verified = 1 if bool(int(raw_conf) if isinstance(raw_conf, (int, bool)) else raw_conf) else 0
+    now = datetime.now().isoformat()
+    eff_confirmed_at = str(confirmed_at or now)
+    eff_scan_id = str(last_verified_scan_id).strip() if last_verified_scan_id else None
+
+    eff_full_path = _normalize_platform_rel_path(full_path) if full_path else norm
+    if "/" in norm:
+        derived_dir, derived_name = norm.rsplit("/", 1)
+    else:
+        derived_dir, derived_name = ".", norm
+    eff_file_name = str(file_name or derived_name).strip() or derived_name
+    eff_dir_path = str(dir_path if dir_path is not None else derived_dir).strip().replace("\\", "/") or "."
+    if file_type is not None:
+        eff_file_type = str(file_type).strip().lower()
+    else:
+        ext_val = Path(eff_file_name).suffix.lower()
+        eff_file_type = ext_val if ext_val else ""
+
+    eff_lines = int(declared_lines) if declared_lines is not None else len(text_content.splitlines())
+    eff_bytes = int(declared_bytes) if declared_bytes is not None else len(text_content.encode("utf-8"))
+    eff_chars = int(declared_chars) if declared_chars is not None else len(text_content)
+    eff_v_lines = int(verified_lines) if verified_lines is not None else (eff_lines if incoming_verified == 1 else 0)
+    eff_v_bytes = int(verified_bytes) if verified_bytes is not None else (eff_bytes if incoming_verified == 1 else 0)
+    eff_v_chars = int(verified_chars) if verified_chars is not None else (eff_chars if incoming_verified == 1 else 0)
+    eff_sha256 = str(content_sha256 or hashlib.sha256(text_content.encode("utf-8")).hexdigest())
+
+    eff_disk_path = str(master_disk_path or "").strip()
+    if incoming_verified == 1 and materialize_to_disk:
+        try:
+            eff_disk_path = _materialize_master_file_to_disk(pid, norm, text_content, eff_disk_path or None)
+        except Exception:
+            pass
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        existing_row = conn.execute(
+            """
+            SELECT *
+            FROM platform_master_files
+            WHERE platform_project_id = ? AND normalized_path = ?
+            LIMIT 1;
+            """,
+            (pid, norm),
+        ).fetchone()
+
+        if existing_row is not None:
+            existing = dict(existing_row)
+            existing_confirmed = 1 if (int(existing.get("verified_100pct") or 0) == 1 or int(existing.get("is_100pct_confirmed") or 0) == 1) else 0
+            if existing_confirmed == 1 and incoming_verified == 0:
+                existing["overwritten"] = False
+                existing["preserved_confirmed_master"] = True
+                existing["action"] = "preserved_confirmed_master"
+                return existing
+
+            next_confirmed_at = eff_confirmed_at if incoming_verified == 1 else str(existing.get("confirmed_at") or eff_confirmed_at)
+            next_disk_path = eff_disk_path or str(existing.get("master_disk_path") or "")
+            next_scan_id = eff_scan_id or existing.get("last_verified_scan_id")
+            conn.execute(
+                """
+                UPDATE platform_master_files
+                SET full_path = ?,
+                    file_name = ?,
+                    dir_path = ?,
+                    file_type = ?,
+                    declared_lines = ?,
+                    declared_bytes = ?,
+                    declared_chars = ?,
+                    verified_lines = ?,
+                    verified_bytes = ?,
+                    verified_chars = ?,
+                    content = ?,
+                    content_sha256 = ?,
+                    master_disk_path = ?,
+                    verified_100pct = ?,
+                    is_100pct_confirmed = ?,
+                    source_bundle_id = ?,
+                    source_project_id = ?,
+                    last_verified_scan_id = ?,
+                    confirmed_at = ?,
+                    updated_at = ?
+                WHERE master_file_id = ?;
+                """,
+                (
+                    eff_full_path,
+                    eff_file_name,
+                    eff_dir_path,
+                    eff_file_type,
+                    eff_lines,
+                    eff_bytes,
+                    eff_chars,
+                    eff_v_lines,
+                    eff_v_bytes,
+                    eff_v_chars,
+                    text_content,
+                    eff_sha256,
+                    next_disk_path,
+                    incoming_verified,
+                    incoming_verified,
+                    source_bundle_id,
+                    source_project_id,
+                    next_scan_id,
+                    next_confirmed_at,
+                    now,
+                    existing["master_file_id"],
+                ),
+            )
+            conn.commit()
+            updated = dict(
+                conn.execute(
+                    "SELECT * FROM platform_master_files WHERE master_file_id = ?;",
+                    (existing["master_file_id"],),
+                ).fetchone()
+            )
+            updated["overwritten"] = True
+            updated["preserved_confirmed_master"] = False
+            updated["action"] = "updated"
+            return updated
+
+        eff_master_id = str(
+            master_file_id
+            or f"mf_{hashlib.sha256(f'{pid}:{norm}'.encode('utf-8')).hexdigest()[:16]}"
+        )
+        conn.execute(
+            """
+            INSERT INTO platform_master_files (
+                master_file_id,
+                platform_project_id,
+                normalized_path,
+                full_path,
+                file_name,
+                dir_path,
+                file_type,
+                declared_lines,
+                declared_bytes,
+                declared_chars,
+                verified_lines,
+                verified_bytes,
+                verified_chars,
+                content,
+                content_sha256,
+                master_disk_path,
+                verified_100pct,
+                is_100pct_confirmed,
+                source_bundle_id,
+                source_project_id,
+                last_verified_scan_id,
+                confirmed_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                eff_master_id,
+                pid,
+                norm,
+                eff_full_path,
+                eff_file_name,
+                eff_dir_path,
+                eff_file_type,
+                eff_lines,
+                eff_bytes,
+                eff_chars,
+                eff_v_lines,
+                eff_v_bytes,
+                eff_v_chars,
+                text_content,
+                eff_sha256,
+                eff_disk_path,
+                incoming_verified,
+                incoming_verified,
+                source_bundle_id,
+                source_project_id,
+                eff_scan_id,
+                eff_confirmed_at,
+                now,
+            ),
+        )
+        conn.commit()
+        inserted = dict(
+            conn.execute(
+                "SELECT * FROM platform_master_files WHERE master_file_id = ?;",
+                (eff_master_id,),
+            ).fetchone()
+        )
+        inserted["overwritten"] = True
+        inserted["preserved_confirmed_master"] = False
+        inserted["action"] = "inserted"
+        return inserted
+
+
+def list_platform_master_files(
+    platform_project_id: Optional[str] = None,
+    *,
+    include_content: bool = True,
+    verified_only: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Lists persistent master files across all platform projects or filtered to a single
+    `platform_project_id`.
+    """
+    cols = (
+        "*"
+        if include_content
+        else (
+            "master_file_id, platform_project_id, normalized_path, full_path, file_name, "
+            "dir_path, file_type, declared_lines, declared_bytes, declared_chars, "
+            "verified_lines, verified_bytes, verified_chars, content_sha256, "
+            "master_disk_path, verified_100pct, is_100pct_confirmed, "
+            "source_bundle_id, source_project_id, last_verified_scan_id, "
+            "confirmed_at, updated_at"
+        )
+    )
+    where_clauses: List[str] = []
+    params: List[Any] = []
+    if platform_project_id is not None and str(platform_project_id).strip():
+        where_clauses.append("platform_project_id = ?")
+        params.append(str(platform_project_id).strip())
+    if verified_only:
+        where_clauses.append("verified_100pct = 1")
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        rows = conn.execute(
+            f"""
+            SELECT {cols}
+            FROM platform_master_files
+            {where_sql}
+            ORDER BY platform_project_id ASC, normalized_path ASC;
+            """,
+            tuple(params),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def record_scan_file_audits(
+    bundle_id: str,
+    project_id: str,
+    records: List[Dict[str, Any]],
+    *,
+    scan_id: Optional[str] = None,
+) -> int:
+    """
+    Persists per-file `_map.md` / `map.json` attribute comparison audit rows into
+    `platform_scan_file_audits` in a single atomic transaction. Returns the number
+    of audit rows written.
+    """
+    if not records:
+        return 0
+    b_id = str(bundle_id or "").strip()
+    p_id = str(project_id or "").strip()
+    if not b_id:
+        raise ValueError("bundle_id is required")
+    if not p_id:
+        raise ValueError("project_id is required")
+
+    now = datetime.now().isoformat()
+    default_scan_id = str(scan_id).strip() if scan_id else None
+    rows_to_insert: List[tuple] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        change_status = str(rec.get("change_status") or "").strip()
+        if change_status not in _VALID_SCAN_AUDIT_CHANGE_STATUSES:
+            raise ValueError(
+                f"Invalid change_status '{change_status}'; must be one of {sorted(_VALID_SCAN_AUDIT_CHANGE_STATUSES)}"
+            )
+        platform_pid = str(rec.get("platform_project_id") or "").strip()
+        if not platform_pid:
+            raise ValueError("Each audit record requires platform_project_id")
+        norm_path = _normalize_platform_rel_path(str(rec.get("normalized_path") or ""))
+        if not norm_path:
+            raise ValueError("Each audit record requires normalized_path")
+
+        audit_id = str(rec.get("audit_id") or f"aud_{uuid.uuid4().hex[:16]}")
+        rec_scan_id = str(rec.get("scan_id") or "").strip() or default_scan_id
+        auto_skipped_raw = rec.get("auto_skipped")
+        if auto_skipped_raw is None:
+            auto_skipped = 1 if change_status in ("unchanged_skip", "unchanged_master_match") else 0
+        else:
+            auto_skipped = 1 if bool(auto_skipped_raw) else 0
+
+        rows_to_insert.append((
+            audit_id,
+            rec_scan_id,
+            b_id,
+            p_id,
+            platform_pid,
+            norm_path,
+            int(rec["part_number"]) if rec.get("part_number") is not None else None,
+            int(rec["start_line"]) if rec.get("start_line") is not None else None,
+            int(rec["end_line"]) if rec.get("end_line") is not None else None,
+            int(rec["scan_lines"]) if rec.get("scan_lines") is not None else None,
+            int(rec["scan_bytes"]) if rec.get("scan_bytes") is not None else None,
+            int(rec["scan_chars"]) if rec.get("scan_chars") is not None else None,
+            str(rec.get("scan_type") or "") if rec.get("scan_type") is not None else None,
+            str(rec["master_file_id"]) if rec.get("master_file_id") else None,
+            change_status,
+            auto_skipped,
+            str(rec.get("created_at") or now),
+        ))
+
+    if not rows_to_insert:
+        return 0
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO platform_scan_file_audits (
+                audit_id,
+                scan_id,
+                bundle_id,
+                project_id,
+                platform_project_id,
+                normalized_path,
+                part_number,
+                start_line,
+                end_line,
+                scan_lines,
+                scan_bytes,
+                scan_chars,
+                scan_type,
+                master_file_id,
+                change_status,
+                auto_skipped,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            rows_to_insert,
+        )
+        conn.commit()
+    return len(rows_to_insert)
+
+
+def record_platform_map_scan(
+    *,
+    bundle_id: str,
+    bundle_name: str,
+    map_file_name: str,
+    parts: List[Dict[str, Any]],
+    master_diff_summary: Dict[str, Any],
+    map_end_line: int = 0,
+    map_frames_captured: int = 0,
+    scan_id: Optional[str] = None,
+) -> str:
+    """
+    Records a G1 `_map.md` scan and its per-part summary rows into
+    `platform_map_scans` and `platform_map_scan_parts`. Returns `scan_id`.
+    """
+    now = datetime.now().isoformat()
+    eff_scan_id = str(scan_id or f"scan_{uuid.uuid4().hex[:16]}")
+    per_part = (master_diff_summary or {}).get("per_part") or {}
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO platform_map_scans (
+                scan_id, bundle_id, bundle_name, map_file_name,
+                total_parts, total_files,
+                unchanged_skipped, modified_count, new_count, unconfirmed_master_count,
+                estimated_lines_saved, map_end_line, map_frames_captured,
+                summary_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                eff_scan_id,
+                str(bundle_id or ""),
+                str(bundle_name or ""),
+                str(map_file_name or ""),
+                len(parts or []),
+                int((master_diff_summary or {}).get("total_files") or 0),
+                int((master_diff_summary or {}).get("unchanged_skipped") or 0),
+                int((master_diff_summary or {}).get("modified") or 0),
+                int((master_diff_summary or {}).get("new") or 0),
+                int((master_diff_summary or {}).get("unconfirmed_master") or 0),
+                int((master_diff_summary or {}).get("estimated_lines_saved") or 0),
+                int(map_end_line or 0),
+                int(map_frames_captured or 0),
+                json.dumps(master_diff_summary or {}),
+                now,
+            ),
+        )
+        part_rows = []
+        for pt in (parts or []):
+            if not isinstance(pt, dict):
+                continue
+            pno = int(pt.get("part_number") or 0)
+            p_diff = per_part.get(pno) or per_part.get(str(pno)) or {}
+            part_rows.append((
+                f"{eff_scan_id}_p{pno}",
+                eff_scan_id,
+                str(bundle_id or ""),
+                str(pt.get("project_id") or ""),
+                pno,
+                str(pt.get("file_name") or ""),
+                int(pt.get("files_in_part") or len(pt.get("codescan_index") or [])),
+                int(pt.get("declared_lines") or 0),
+                int(pt.get("part_size_bytes") or 0),
+                int(pt.get("declared_chars") or 0),
+                int(p_diff.get("unchanged_skipped") or 0),
+                int(p_diff.get("modified") or 0),
+                int(p_diff.get("new") or 0),
+                int(p_diff.get("estimated_lines_saved") or 0),
+                now,
+            ))
+        if part_rows:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO platform_map_scan_parts (
+                    scan_part_id, scan_id, bundle_id, project_id, part_number,
+                    file_name, files_in_part, declared_lines, declared_bytes, declared_chars,
+                    unchanged_skipped, modified_count, new_count, estimated_lines_saved, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                part_rows,
+            )
+        conn.commit()
+    return eff_scan_id
+
+
+def get_platform_project(platform_id_or_slug: str) -> Optional[Dict[str, Any]]:
+    """Fetches a seeded `platform_projects` row by `platform_project_id` or `slug`."""
+    key = str(platform_id_or_slug or "").strip()
+    if not key:
+        return None
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        row = conn.execute(
+            """
+            SELECT *
+            FROM platform_projects
+            WHERE lower(platform_project_id) = lower(?) OR lower(slug) = lower(?)
+            LIMIT 1;
+            """,
+            (key, key),
+        ).fetchone()
+        return _hydrate_platform_project_row(row) if row is not None else None
+
+
+def get_platform_projects_dashboard() -> List[Dict[str, Any]]:
+    """
+    Returns all 7 seeded `platform_projects` with rolled-up cumulative stats:
+      - `total_master_files`
+      - `confirmed_100pct_count`
+      - `total_lines`
+      - `total_bytes`
+      - `total_chars`
+      - `last_confirmed_at`
+      - `last_scan_at`
+      - `latest_scan_summary` (`{ scan_id, bundle_id, bundle_name, unchanged_skipped, modified, new, ... }`)
+    """
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        proj_rows = conn.execute(
+            """
+            SELECT
+                p.platform_project_id,
+                p.slug,
+                p.display_name,
+                p.path_aliases_json,
+                p.created_at,
+                p.updated_at,
+                COALESCE(mf.total_master_files, 0) AS total_master_files,
+                COALESCE(mf.confirmed_100pct_count, 0) AS confirmed_100pct_count,
+                COALESCE(mf.total_lines, 0) AS total_lines,
+                COALESCE(mf.total_bytes, 0) AS total_bytes,
+                COALESCE(mf.total_chars, 0) AS total_chars,
+                mf.last_confirmed_at
+            FROM platform_projects p
+            LEFT JOIN (
+                SELECT
+                    platform_project_id,
+                    COUNT(*) AS total_master_files,
+                    SUM(CASE WHEN is_100pct_confirmed = 1 OR verified_100pct = 1 THEN 1 ELSE 0 END) AS confirmed_100pct_count,
+                    SUM(CASE WHEN verified_lines > 0 THEN verified_lines ELSE COALESCE(declared_lines, 0) END) AS total_lines,
+                    SUM(CASE WHEN verified_bytes > 0 THEN verified_bytes ELSE COALESCE(declared_bytes, 0) END) AS total_bytes,
+                    SUM(CASE WHEN verified_chars > 0 THEN verified_chars ELSE COALESCE(declared_chars, 0) END) AS total_chars,
+                    MAX(CASE WHEN is_100pct_confirmed = 1 OR verified_100pct = 1 THEN confirmed_at ELSE NULL END) AS last_confirmed_at
+                FROM platform_master_files
+                GROUP BY platform_project_id
+            ) mf ON mf.platform_project_id = p.platform_project_id
+            ORDER BY p.rowid ASC;
+            """
+        ).fetchall()
+
+        scans_by_id: Dict[str, Dict[str, Any]] = {}
+        scans_by_bundle_latest: Dict[str, Dict[str, Any]] = {}
+        for sr in conn.execute(
+            "SELECT * FROM platform_map_scans ORDER BY created_at DESC, rowid DESC;"
+        ).fetchall():
+            sd = dict(sr)
+            scans_by_id[str(sd["scan_id"])] = sd
+            b_k = str(sd.get("bundle_id") or "")
+            if b_k and b_k not in scans_by_bundle_latest:
+                scans_by_bundle_latest[b_k] = sd
+
+        audit_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT scan_id, bundle_id, platform_project_id, normalized_path,
+                       start_line, end_line, scan_lines, change_status, auto_skipped, created_at, rowid
+                FROM platform_scan_file_audits
+                ORDER BY created_at DESC, rowid DESC;
+                """
+            ).fetchall()
+        ]
+
+    # Determine the latest scan/batch per platform_project_id
+    latest_key_per_platform: Dict[str, Tuple[str, str, str]] = {}  # ppid -> (kind, key_val, created_at)
+    for ar in audit_rows:
+        ppid = str(ar.get("platform_project_id") or "")
+        if not ppid or ppid in latest_key_per_platform:
+            continue
+        s_id = str(ar.get("scan_id") or "").strip()
+        b_id = str(ar.get("bundle_id") or "").strip()
+        if s_id:
+            latest_key_per_platform[ppid] = ("scan_id", s_id, str(ar.get("created_at") or ""))
+        elif b_id:
+            latest_key_per_platform[ppid] = ("bundle_id", b_id, str(ar.get("created_at") or ""))
+
+    out: List[Dict[str, Any]] = []
+    for pr in proj_rows:
+        item = _hydrate_platform_project_row(pr)
+        ppid = str(item["platform_project_id"])
+        item["total_master_files"] = int(item.get("total_master_files") or 0)
+        item["confirmed_100pct_count"] = int(item.get("confirmed_100pct_count") or 0)
+        item["total_lines"] = int(item.get("total_lines") or 0)
+        item["total_bytes"] = int(item.get("total_bytes") or 0)
+        item["total_chars"] = int(item.get("total_chars") or 0)
+
+        latest_info = latest_key_per_platform.get(ppid)
+        if latest_info is None:
+            item["last_scan_at"] = None
+            item["latest_scan_summary"] = {
+                "scan_id": None,
+                "bundle_id": None,
+                "bundle_name": None,
+                "unchanged_skipped": 0,
+                "modified": 0,
+                "new": 0,
+                "unconfirmed_master": 0,
+                "total_files": 0,
+                "estimated_lines_saved": 0,
+            }
+        else:
+            kind, key_val, latest_audit_ts = latest_info
+            matched_scan = (
+                scans_by_id.get(key_val)
+                if kind == "scan_id"
+                else scans_by_bundle_latest.get(key_val)
+            )
+            seen_paths: set[str] = set()
+            unch_cnt = 0
+            mod_cnt = 0
+            new_cnt = 0
+            unconf_cnt = 0
+            est_saved = 0
+            for ar in audit_rows:
+                if str(ar.get("platform_project_id") or "") != ppid:
+                    continue
+                if kind == "scan_id" and str(ar.get("scan_id") or "").strip() != key_val:
+                    continue
+                if kind == "bundle_id" and str(ar.get("bundle_id") or "").strip() != key_val:
+                    continue
+                np_key = str(ar.get("normalized_path") or "").lower()
+                if np_key in seen_paths:
+                    continue
+                seen_paths.add(np_key)
+                st = str(ar.get("change_status") or "")
+                if st in ("unchanged_master_match", "unchanged_skip"):
+                    unch_cnt += 1
+                    sl = int(ar.get("start_line") or 0)
+                    el = int(ar.get("end_line") or 0)
+                    sc_l = int(ar.get("scan_lines") or 0)
+                    est_saved += max((el - sl + 1) if (sl > 0 and el >= sl) else 0, sc_l)
+                elif st == "modified":
+                    mod_cnt += 1
+                elif st == "unconfirmed_master":
+                    unconf_cnt += 1
+                else:
+                    new_cnt += 1
+
+            scan_ts = str((matched_scan or {}).get("created_at") or latest_audit_ts or "") or None
+            item["last_scan_at"] = scan_ts
+            item["latest_scan_summary"] = {
+                "scan_id": (matched_scan or {}).get("scan_id") or (key_val if kind == "scan_id" else None),
+                "bundle_id": (matched_scan or {}).get("bundle_id") or (key_val if kind == "bundle_id" else None),
+                "bundle_name": (matched_scan or {}).get("bundle_name") or None,
+                "map_file_name": (matched_scan or {}).get("map_file_name") or None,
+                "unchanged_skipped": unch_cnt,
+                "modified": mod_cnt,
+                "new": new_cnt,
+                "unconfirmed_master": unconf_cnt,
+                "total_files": len(seen_paths),
+                "estimated_lines_saved": est_saved,
+                "created_at": scan_ts,
+            }
+        out.append(item)
+    return out
+
+
+def get_platform_project_files(
+    platform_project_id: str,
+    *,
+    status: str = "all",
+    search: str = "",
+    scan_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Returns the cumulative file list for a platform project by merging `platform_master_files`
+    with latest (or `scan_id`-scoped) `platform_scan_file_audits` entries.
+    Supports filtering by `status` (`all` | `confirmed` | `modified` | `new` | `auto_skipped`),
+    `search` substring, and `scan_id`.
+    """
+    pid = str(platform_project_id or "").strip()
+    if not pid:
+        return []
+    status_norm = str(status or "all").strip().lower()
+    search_norm = str(search or "").strip().lower()
+    scan_id_clean = str(scan_id or "").strip() or None
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        master_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT *
+                FROM platform_master_files
+                WHERE platform_project_id = ?
+                ORDER BY normalized_path ASC;
+                """,
+                (pid,),
+            ).fetchall()
+        ]
+
+        if scan_id_clean:
+            audit_rows = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT *
+                    FROM platform_scan_file_audits
+                    WHERE platform_project_id = ? AND scan_id = ?
+                    ORDER BY created_at DESC, rowid DESC;
+                    """,
+                    (pid, scan_id_clean),
+                ).fetchall()
+            ]
+            if not audit_rows:
+                # Backward-compatible fallback for pre-`scan_id` audit rows via `platform_map_scans.bundle_id`
+                s_row = conn.execute(
+                    "SELECT bundle_id FROM platform_map_scans WHERE scan_id = ? LIMIT 1;",
+                    (scan_id_clean,),
+                ).fetchone()
+                if s_row and s_row["bundle_id"]:
+                    audit_rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            """
+                            SELECT *
+                            FROM platform_scan_file_audits
+                            WHERE platform_project_id = ? AND bundle_id = ?
+                            ORDER BY created_at DESC, rowid DESC;
+                            """,
+                            (pid, str(s_row["bundle_id"])),
+                        ).fetchall()
+                    ]
+        else:
+            audit_rows = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT *
+                    FROM platform_scan_file_audits
+                    WHERE platform_project_id = ?
+                    ORDER BY created_at DESC, rowid DESC;
+                    """,
+                    (pid,),
+                ).fetchall()
+            ]
+
+    master_by_norm: Dict[str, Dict[str, Any]] = {}
+    for mr in master_rows:
+        norm = _normalize_platform_rel_path(str(mr.get("normalized_path") or ""))
+        if norm:
+            master_by_norm[norm] = mr
+
+    latest_audit_by_norm: Dict[str, Dict[str, Any]] = {}
+    for ar in audit_rows:
+        norm = _normalize_platform_rel_path(str(ar.get("normalized_path") or ""))
+        if norm and norm not in latest_audit_by_norm:
+            latest_audit_by_norm[norm] = ar
+
+    if scan_id_clean:
+        all_paths = sorted(
+            set(latest_audit_by_norm.keys())
+            | {
+                norm
+                for norm, mr in master_by_norm.items()
+                if str(mr.get("last_verified_scan_id") or "").strip() == scan_id_clean
+            }
+        )
+    else:
+        all_paths = sorted(set(master_by_norm.keys()) | set(latest_audit_by_norm.keys()))
+
+    results: List[Dict[str, Any]] = []
+    for norm in all_paths:
+        mr = master_by_norm.get(norm)
+        ar = latest_audit_by_norm.get(norm)
+
+        if "/" in norm:
+            derived_dir, derived_name = norm.rsplit("/", 1)
+        else:
+            derived_dir, derived_name = ".", norm
+
+        dir_path = str((mr or {}).get("dir_path") or derived_dir or ".")
+        file_name = str((mr or {}).get("file_name") or derived_name)
+        ext = str(
+            (mr or {}).get("file_type")
+            or (ar or {}).get("scan_type")
+            or Path(file_name).suffix
+            or ""
+        ).strip().lower()
+        if ext and not ext.startswith("."):
+            ext = "." + ext
+
+        is_confirmed = bool(
+            mr is not None
+            and (
+                int(mr.get("is_100pct_confirmed") or 0) == 1
+                or int(mr.get("verified_100pct") or 0) == 1
+            )
+        )
+        verified_lines = (
+            int(mr.get("verified_lines") or mr.get("declared_lines") or 0)
+            if (mr is not None and is_confirmed)
+            else int((mr or {}).get("verified_lines") or 0)
+        )
+        verified_bytes = (
+            int(mr.get("verified_bytes") or mr.get("declared_bytes") or 0)
+            if (mr is not None and is_confirmed)
+            else int((mr or {}).get("verified_bytes") or 0)
+        )
+        verified_chars = (
+            int(mr.get("verified_chars") or mr.get("declared_chars") or 0)
+            if (mr is not None and is_confirmed)
+            else int((mr or {}).get("verified_chars") or 0)
+        )
+
+        last_change_status = str(
+            (ar or {}).get("change_status")
+            or ("confirmed" if is_confirmed else "unconfirmed_master")
+        )
+        auto_skipped = bool(int((ar or {}).get("auto_skipped") or 0) == 1)
+        confirmed_at = (mr or {}).get("confirmed_at") if is_confirmed else None
+
+        # Status filter
+        if status_norm == "confirmed" and not is_confirmed:
+            continue
+        elif status_norm == "modified" and last_change_status != "modified":
+            continue
+        elif status_norm == "new" and last_change_status != "new":
+            continue
+        elif status_norm == "auto_skipped" and not (
+            auto_skipped or last_change_status in ("unchanged_master_match", "unchanged_skip")
+        ):
+            continue
+
+        # Search filter
+        if search_norm:
+            haystack = f"{norm} {dir_path} {file_name} {ext}".lower()
+            if search_norm not in haystack:
+                continue
+
+        results.append({
+            "master_file_id": (mr or {}).get("master_file_id") or (ar or {}).get("master_file_id"),
+            "platform_project_id": pid,
+            "normalized_path": norm,
+            "full_path": str((mr or {}).get("full_path") or norm),
+            "dir_path": dir_path,
+            "file_name": file_name,
+            "ext": ext,
+            "verified_lines": verified_lines,
+            "verified_bytes": verified_bytes,
+            "verified_chars": verified_chars,
+            "scan_lines": int((ar or {}).get("scan_lines") if (ar and ar.get("scan_lines") is not None) else verified_lines),
+            "scan_bytes": int((ar or {}).get("scan_bytes") if (ar and ar.get("scan_bytes") is not None) else verified_bytes),
+            "scan_chars": int((ar or {}).get("scan_chars") if (ar and ar.get("scan_chars") is not None) else verified_chars),
+            "is_100pct_confirmed": is_confirmed,
+            "last_change_status": last_change_status,
+            "auto_skipped": auto_skipped,
+            "confirmed_at": confirmed_at,
+            "master_disk_path": str((mr or {}).get("master_disk_path") or ""),
+            "content_sha256": str((mr or {}).get("content_sha256") or ""),
+            "source_bundle_id": (mr or {}).get("source_bundle_id") or (ar or {}).get("bundle_id"),
+            "source_project_id": (mr or {}).get("source_project_id") or (ar or {}).get("project_id"),
+            "last_verified_scan_id": (mr or {}).get("last_verified_scan_id"),
+            "scan_id": (ar or {}).get("scan_id"),
+            "part_number": (ar or {}).get("part_number"),
+            "start_line": (ar or {}).get("start_line"),
+            "end_line": (ar or {}).get("end_line"),
+        })
+
+    return results
+
+
+def get_platform_scan_diff(scan_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Returns full attribute-level comparison between an ingested `_map.md` scan (`scan_id`)
+    and `platform_master_files`, including exact `lines_delta`, `bytes_delta`, and
+    `chars_delta` for modified files. Returns `None` if `scan_id` does not exist.
+    """
+    sid = str(scan_id or "").strip()
+    if not sid:
+        return None
+
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        scan_row = conn.execute(
+            "SELECT * FROM platform_map_scans WHERE scan_id = ? LIMIT 1;",
+            (sid,),
+        ).fetchone()
+        if scan_row is None:
+            return None
+        scan = dict(scan_row)
+
+        part_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT *
+                FROM platform_map_scan_parts
+                WHERE scan_id = ?
+                ORDER BY part_number ASC;
+                """,
+                (sid,),
+            ).fetchall()
+        ]
+
+        audit_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT *
+                FROM platform_scan_file_audits
+                WHERE scan_id = ?
+                ORDER BY part_number ASC, start_line ASC, normalized_path ASC;
+                """,
+                (sid,),
+            ).fetchall()
+        ]
+        if not audit_rows and scan.get("bundle_id"):
+            # Fallback for legacy rows recorded prior to `scan_id` column
+            raw_bundle_audits = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT *
+                    FROM platform_scan_file_audits
+                    WHERE bundle_id = ?
+                    ORDER BY created_at DESC, rowid DESC;
+                    """,
+                    (str(scan["bundle_id"]),),
+                ).fetchall()
+            ]
+            deduped: Dict[Tuple[str, str], Dict[str, Any]] = {}
+            for r in raw_bundle_audits:
+                k = (str(r.get("platform_project_id") or ""), str(r.get("normalized_path") or ""))
+                if k not in deduped:
+                    deduped[k] = r
+            audit_rows = sorted(
+                deduped.values(),
+                key=lambda x: (int(x.get("part_number") or 0), int(x.get("start_line") or 0), str(x.get("normalized_path") or "")),
+            )
+
+        platform_ids = sorted({str(a.get("platform_project_id") or "") for a in audit_rows if a.get("platform_project_id")})
+        master_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        master_by_id: Dict[str, Dict[str, Any]] = {}
+        if platform_ids:
+            placeholders = ",".join("?" for _ in platform_ids)
+            for mr in conn.execute(
+                f"SELECT * FROM platform_master_files WHERE platform_project_id IN ({placeholders});",
+                tuple(platform_ids),
+            ).fetchall():
+                md = dict(mr)
+                norm = _normalize_platform_rel_path(str(md.get("normalized_path") or ""))
+                master_by_key[(str(md.get("platform_project_id") or ""), norm)] = md
+                master_by_id[str(md.get("master_file_id") or "")] = md
+
+    diff_files: List[Dict[str, Any]] = []
+    modified_files: List[Dict[str, Any]] = []
+    unch_cnt = 0
+    mod_cnt = 0
+    new_cnt = 0
+    unconf_cnt = 0
+    est_lines_saved = 0
+
+    for ar in audit_rows:
+        ppid = str(ar.get("platform_project_id") or "")
+        norm = _normalize_platform_rel_path(str(ar.get("normalized_path") or ""))
+        mfid = str(ar.get("master_file_id") or "").strip()
+        mr = master_by_key.get((ppid, norm)) or (master_by_id.get(mfid) if mfid else None)
+
+        scan_lines = int(ar.get("scan_lines") or 0)
+        scan_bytes = int(ar.get("scan_bytes") or 0)
+        scan_chars = int(ar.get("scan_chars") or 0)
+        start_line = int(ar.get("start_line") or 0)
+        end_line = int(ar.get("end_line") or 0)
+        change_status = str(ar.get("change_status") or "new")
+        auto_skipped = bool(int(ar.get("auto_skipped") or 0) == 1)
+
+        if "/" in norm:
+            derived_dir, derived_name = norm.rsplit("/", 1)
+        else:
+            derived_dir, derived_name = ".", norm
+        ext = str(ar.get("scan_type") or (mr or {}).get("file_type") or Path(derived_name).suffix or "").strip().lower()
+        if ext and not ext.startswith("."):
+            ext = "." + ext
+
+        changed_attributes: List[str] = []
+        if mr is not None:
+            master_lines = int(mr.get("verified_lines") or mr.get("declared_lines") or 0)
+            master_bytes = int(mr.get("verified_bytes") or mr.get("declared_bytes") or 0)
+            master_chars = int(mr.get("verified_chars") or mr.get("declared_chars") or 0)
+            lines_delta = scan_lines - master_lines
+            bytes_delta = scan_bytes - master_bytes
+            chars_delta = (scan_chars - master_chars) if (scan_chars > 0 or master_chars > 0) else 0
+            if lines_delta != 0:
+                changed_attributes.append("lines")
+            if bytes_delta != 0:
+                changed_attributes.append("bytes")
+            if scan_chars > 0 and master_chars > 0 and chars_delta != 0:
+                changed_attributes.append("chars")
+            is_confirmed = bool(
+                int(mr.get("is_100pct_confirmed") or 0) == 1
+                or int(mr.get("verified_100pct") or 0) == 1
+            )
+            confirmed_at = mr.get("confirmed_at") if is_confirmed else None
+            resolved_mfid = mr.get("master_file_id")
+        else:
+            master_lines = None
+            master_bytes = None
+            master_chars = None
+            lines_delta = scan_lines
+            bytes_delta = scan_bytes
+            chars_delta = scan_chars
+            is_confirmed = False
+            confirmed_at = None
+            resolved_mfid = mfid or None
+
+        if change_status in ("unchanged_master_match", "unchanged_skip"):
+            unch_cnt += 1
+            est_lines_saved += max((end_line - start_line + 1) if (start_line > 0 and end_line >= start_line) else 0, scan_lines)
+        elif change_status == "modified":
+            mod_cnt += 1
+        elif change_status == "unconfirmed_master":
+            unconf_cnt += 1
+        else:
+            new_cnt += 1
+
+        entry = {
+            "audit_id": ar.get("audit_id"),
+            "platform_project_id": ppid,
+            "normalized_path": norm,
+            "dir_path": derived_dir,
+            "file_name": derived_name,
+            "ext": ext,
+            "project_id": ar.get("project_id"),
+            "part_number": ar.get("part_number"),
+            "start_line": start_line,
+            "end_line": end_line,
+            "change_status": change_status,
+            "auto_skipped": auto_skipped,
+            "master_file_id": resolved_mfid,
+            "is_100pct_confirmed": is_confirmed,
+            "confirmed_at": confirmed_at,
+            "scan_lines": scan_lines,
+            "scan_bytes": scan_bytes,
+            "scan_chars": scan_chars,
+            "master_lines": master_lines,
+            "master_bytes": master_bytes,
+            "master_chars": master_chars,
+            "lines_delta": lines_delta,
+            "bytes_delta": bytes_delta,
+            "chars_delta": chars_delta,
+            "changed_attributes": changed_attributes,
+        }
+        diff_files.append(entry)
+        if change_status == "modified":
+            modified_files.append(entry)
+
+    return {
+        "scan_id": scan["scan_id"],
+        "bundle_id": scan["bundle_id"],
+        "bundle_name": scan["bundle_name"],
+        "map_file_name": scan["map_file_name"],
+        "created_at": scan["created_at"],
+        "total_parts": int(scan.get("total_parts") or len(part_rows)),
+        "total_files": len(diff_files) or int(scan.get("total_files") or 0),
+        "summary": {
+            "total_files": len(diff_files) or int(scan.get("total_files") or 0),
+            "unchanged_skipped": unch_cnt if diff_files else int(scan.get("unchanged_skipped") or 0),
+            "modified": mod_cnt if diff_files else int(scan.get("modified_count") or 0),
+            "new": new_cnt if diff_files else int(scan.get("new_count") or 0),
+            "unconfirmed_master": unconf_cnt if diff_files else int(scan.get("unconfirmed_master_count") or 0),
+            "estimated_lines_saved": est_lines_saved if diff_files else int(scan.get("estimated_lines_saved") or 0),
+        },
+        "parts": part_rows,
+        "files": diff_files,
+        "modified_files": modified_files,
+    }
+
+
+def update_scan_audit_auto_skip(
+    platform_project_id: str,
+    normalized_path: str,
+    auto_skipped: bool,
+    *,
+    project_id: str = "",
+) -> int:
+    """
+    Updates `auto_skipped` on matching `platform_scan_file_audits` rows (scoped to
+    `project_id` when supplied, otherwise the latest row for `(platform_project_id, normalized_path)`).
+    """
+    ppid = str(platform_project_id or "").strip()
+    norm = _normalize_platform_rel_path(normalized_path)
+    if not ppid or not norm:
+        return 0
+    val = 1 if auto_skipped else 0
+    with get_connection() as conn:
+        _ensure_platform_master_store_tables(conn)
+        if project_id:
+            cur = conn.execute(
+                """
+                UPDATE platform_scan_file_audits
+                SET auto_skipped = ?
+                WHERE platform_project_id = ? AND normalized_path = ? AND project_id = ?;
+                """,
+                (val, ppid, norm, str(project_id).strip()),
+            )
+        else:
+            row = conn.execute(
+                """
+                SELECT audit_id
+                FROM platform_scan_file_audits
+                WHERE platform_project_id = ? AND normalized_path = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1;
+                """,
+                (ppid, norm),
+            ).fetchone()
+            if row is None:
+                return 0
+            cur = conn.execute(
+                "UPDATE platform_scan_file_audits SET auto_skipped = ? WHERE audit_id = ?;",
+                (val, row["audit_id"]),
+            )
+        conn.commit()
+        return int(cur.rowcount or 0)
 
 
 

@@ -115,6 +115,14 @@ export interface CodescanIndexEntry {
   chars?: number;
   skipped?: boolean;
   skip_reason?: string;
+  auto_skipped?: boolean;
+  auto_skipped_master?: boolean;
+  master_file_id?: string | null;
+  master_disk_path?: string;
+  platform_project_id?: string;
+  platform_normalized_path?: string;
+  change_status?: 'unchanged_master_match' | 'unchanged_skip' | 'modified' | 'new' | 'unconfirmed_master' | string;
+  force_recapture?: boolean;
   verification_status: 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error' | 'skipped';
   p0_verification_status?: P0VerificationStatus;
   p0_match_pct?: number;
@@ -149,6 +157,113 @@ export interface CodescanIndexSummary {
   skipped?: number;
   pending: number;
   has_index: boolean;
+}
+
+export interface PlatformLatestScanSummary {
+  scan_id: string | null;
+  bundle_id: string | null;
+  bundle_name: string | null;
+  map_file_name?: string | null;
+  unchanged_skipped: number;
+  modified: number;
+  new: number;
+  unconfirmed_master?: number;
+  total_files?: number;
+  estimated_lines_saved?: number;
+  created_at?: string | null;
+}
+
+export interface PlatformProjectDashboardItem {
+  platform_project_id: string;
+  slug: string;
+  display_name: string;
+  path_aliases: string[];
+  total_master_files: number;
+  confirmed_100pct_count: number;
+  total_lines: number;
+  total_bytes: number;
+  total_chars?: number;
+  last_confirmed_at?: string | null;
+  last_scan_at?: string | null;
+  latest_scan_summary: PlatformLatestScanSummary;
+}
+
+export interface PlatformProjectFileItem {
+  master_file_id?: string | null;
+  platform_project_id: string;
+  normalized_path: string;
+  full_path?: string;
+  dir_path: string;
+  file_name?: string;
+  ext: string;
+  verified_lines: number;
+  verified_bytes: number;
+  verified_chars: number;
+  scan_lines?: number;
+  scan_bytes?: number;
+  scan_chars?: number;
+  is_100pct_confirmed: boolean;
+  last_change_status: string;
+  auto_skipped: boolean;
+  confirmed_at?: string | null;
+  master_disk_path?: string;
+  content_sha256?: string;
+  source_bundle_id?: string | null;
+  source_project_id?: string | null;
+  last_verified_scan_id?: string | null;
+  scan_id?: string | null;
+  part_number?: number | null;
+  start_line?: number | null;
+  end_line?: number | null;
+}
+
+export interface PlatformScanDiffFileItem {
+  audit_id?: string;
+  platform_project_id: string;
+  normalized_path: string;
+  dir_path: string;
+  file_name: string;
+  ext: string;
+  project_id?: string | null;
+  part_number?: number | null;
+  start_line: number;
+  end_line: number;
+  change_status: string;
+  auto_skipped: boolean;
+  master_file_id?: string | null;
+  is_100pct_confirmed: boolean;
+  confirmed_at?: string | null;
+  scan_lines: number;
+  scan_bytes: number;
+  scan_chars: number;
+  master_lines: number | null;
+  master_bytes: number | null;
+  master_chars: number | null;
+  lines_delta: number;
+  bytes_delta: number;
+  chars_delta: number;
+  changed_attributes: string[];
+}
+
+export interface PlatformScanDiffResponse {
+  status: string;
+  scan_id: string;
+  bundle_id: string;
+  bundle_name: string;
+  map_file_name: string;
+  created_at: string;
+  total_parts: number;
+  total_files: number;
+  summary: {
+    total_files: number;
+    unchanged_skipped: number;
+    modified: number;
+    new: number;
+    unconfirmed_master: number;
+    estimated_lines_saved: number;
+  };
+  files: PlatformScanDiffFileItem[];
+  modified_files: PlatformScanDiffFileItem[];
 }
 
 export interface ProjectData {

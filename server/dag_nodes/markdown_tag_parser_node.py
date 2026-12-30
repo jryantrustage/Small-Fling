@@ -3004,6 +3004,10 @@ def verify_codescan_file_markers_and_metrics(
     # still detects corrupted START tags and re-OCRs them from source PNGs first.
     if fallback_stitch_from_map_bounds and merged_index_entries and total_md_lines > 0 and (not part_segments or len(part_segments) <= 1):
         for ie in merged_index_entries:
+            # Never synthesize blank OCR slices for skipped or auto-skipped master files;
+            # auto-skipped master files are read-through hydrated from `master_disk_path` in G5.
+            if ie.get("skipped") or ie.get("auto_skipped_master"):
+                continue
             ie_path = str(ie.get("path") or ie.get("normalized_path") or "").strip()
             ie_norm = normalize_vfs_path(str(ie.get("normalized_path") or ie_path))
             ie_start = int(ie.get("start_line") or ie.get("startLine") or 0)
@@ -4294,6 +4298,21 @@ class MarkdownTagParserNode(BaseDagNode):
         ocr_and_correction_scores = post_res["ocr_and_correction_scores"]
         bundle_attribute_audit = post_res["bundle_attribute_audit"]
 
+        # Two-way master sync (G5 read-through hydration): inject auto-skipped master files
+        # directly from `master_disk_path` AFTER OCR post-processing so verified master files
+        # are never altered by OCR auto-fixers and are present in the combined VFS for AST/Sandbox.
+        master_hydration_summary: Dict[str, Any] = {"hydrated_count": 0, "total_master_hydrated_in_vfs": 0, "hydrated_files": []}
+        try:
+            from services.master_registry_service import hydrate_master_files_into_vfs
+            vfs_files, master_hydration_summary = await asyncio.to_thread(
+                hydrate_master_files_into_vfs,
+                vfs_files,
+                project_id=project_id,
+                part_project_ids=part_project_ids,
+            )
+        except Exception as mh_err:
+            print(f"[MarkdownTagParserNode] master hydration note: {mh_err}")
+
         if repaired_tags:
             try:
                 await asyncio.to_thread(state.save_persisted_state)
@@ -4301,6 +4320,7 @@ class MarkdownTagParserNode(BaseDagNode):
                 pass
 
         blackboard.metadata["vfs_files"] = vfs_files
+        blackboard.metadata["master_hydration_summary"] = master_hydration_summary
         blackboard.metadata["directory_tree"] = dir_tree
         blackboard.metadata["repaired_tags"] = repaired_tags
         blackboard.metadata["line_count_mismatches"] = line_count_mismatches
@@ -4345,6 +4365,7 @@ class MarkdownTagParserNode(BaseDagNode):
             state.latest_telemetry["codescan_hierarchy"] = hierarchical_progress
             state.latest_telemetry["process_accuracy"] = process_accuracy
             state.latest_telemetry["ocr_and_correction_scores"] = slim_scores
+            state.latest_telemetry["master_hydration_summary"] = master_hydration_summary
             if is_multipart_stitched_parse:
                 state.latest_telemetry["bundle_part_header_metadata"] = part_header_metadata
                 state.latest_telemetry["bundle_ocr_steering_guide"] = ocr_steering_guide
@@ -4394,6 +4415,7 @@ class MarkdownTagParserNode(BaseDagNode):
             "structural_anomalies": structural_anomalies,
             "ocr_and_correction_scores": ocr_and_correction_scores,
             "bundle_attribute_audit": bundle_attribute_audit,
+            "master_hydration_summary": master_hydration_summary,
             "_frames_by_part": frames_by_part,
             "_part_project_ids": part_project_ids,
             "_stitched_md_lines": md_lines,
@@ -4430,6 +4452,7 @@ class MarkdownTagParserNode(BaseDagNode):
             "chars_mismatches": chars_mismatches,
             "metric_mismatches": metric_mismatches,
             "vfs_files": vfs_files,
+            "master_hydration_summary": master_hydration_summary,
             "pre_compile_report": public_pre_compile,
             "filename_repairs": filename_repairs,
             "structural_anomalies": structural_anomalies,
@@ -4458,6 +4481,7 @@ class MarkdownTagParserNode(BaseDagNode):
                 "part_header_metadata": part_header_metadata,
                 "hierarchical_progress": hierarchical_progress,
                 "ocr_steering_guide": ocr_steering_guide,
+                "master_hydration_summary": master_hydration_summary,
                 "evaluator": "VFS Tag, Hierarchical Lineage & Pre-Compile OCR Auto-Resolver",
                 "healing_step": (
                     f"Auto-fixed {fixes_applied} OCR issue(s)"
@@ -4465,8 +4489,13 @@ class MarkdownTagParserNode(BaseDagNode):
                     + (f" · {len(repaired_tags)} tag(s)" if repaired_tags else "")
                 ) if (fixes_applied or filename_repairs or repaired_tags) else None,
                 "telemetry_insight": (
-                    f"{len(vfs_files)} files (START {markers_summary['total_start_markers']}/END {markers_summary['total_end_markers']}) · "
-                    f"{fixes_applied} fixes · OCR {raw_ocr_pct:.1f}% / Fix {fix_score_pct:.1f}%"
+                    f"{len(vfs_files)} files (START {markers_summary['total_start_markers']}/END {markers_summary['total_end_markers']}"
+                    + (
+                        f" · {master_hydration_summary['hydrated_count']} master reused"
+                        if master_hydration_summary.get("hydrated_count", 0) > 0
+                        else ""
+                    )
+                    + f") · {fixes_applied} fixes · OCR {raw_ocr_pct:.1f}% / Fix {fix_score_pct:.1f}%"
                 ),
                 "error": None,
             })

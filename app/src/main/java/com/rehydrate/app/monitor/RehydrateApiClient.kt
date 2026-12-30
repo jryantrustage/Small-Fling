@@ -789,6 +789,8 @@ class RehydrateApiClient {
             val idxVal = f.optInt("index", i + 1)
             val fSkipped = f.optBoolean("skipped", false) ||
                 f.optString("verification_status", "").equals("skipped", ignoreCase = true)
+            val fAutoMaster = f.optBoolean("auto_skipped_master", false) ||
+                f.optString("change_status", "").equals("unchanged_master_match", ignoreCase = true)
             MappedPartFile(
                 index = idxVal,
                 fileNumber = f.optInt("file_number", idxVal),
@@ -804,6 +806,7 @@ class RehydrateApiClient {
                 declaredBytes = f.optInt("declared_bytes", 0),
                 declaredChars = f.optInt("declared_chars", 0),
                 skipped = fSkipped,
+                autoSkippedMaster = fAutoMaster,
                 skipReason = f.optString("skip_reason", ""),
                 verificationStatus = f.optString("verification_status", if (fSkipped) "skipped" else "pending"),
                 isActive = f.optBoolean("is_active", false)
@@ -1047,6 +1050,8 @@ class RehydrateApiClient {
                     val idxVal = fo.optInt("index", fi + 1)
                     val fSkipped = fo.optBoolean("skipped", false) ||
                         fo.optString("verification_status", "").equals("skipped", ignoreCase = true)
+                    val fAutoMaster = fo.optBoolean("auto_skipped_master", false) ||
+                        fo.optString("change_status", "").equals("unchanged_master_match", ignoreCase = true)
                     val synValid = if (fo.has("syntax_valid") && !fo.isNull("syntax_valid")) {
                         fo.optBoolean("syntax_valid")
                     } else null
@@ -1076,6 +1081,7 @@ class RehydrateApiClient {
                         syntaxValid = synValid,
                         accuracyPct = fo.optDouble("accuracy_pct", 0.0),
                         skipped = fSkipped,
+                        autoSkippedMaster = fAutoMaster,
                         skipReason = fo.optString("skip_reason", ""),
                         verificationStatus = verSt,
                         swarmStatus = fo.optString("swarm_status", verSt),
@@ -1231,6 +1237,8 @@ class RehydrateApiClient {
                     val idxVal = fo.optInt("index", fo.optInt("#", fi + 1))
                     val fSkipped = fo.optBoolean("skipped", false) ||
                         fo.optString("verification_status", "").equals("skipped", ignoreCase = true)
+                    val fAutoMaster = fo.optBoolean("auto_skipped_master", false) ||
+                        fo.optString("change_status", "").equals("unchanged_master_match", ignoreCase = true)
                     MappedPartFile(
                         index = idxVal,
                         fileNumber = fo.optInt("file_number", idxVal),
@@ -1246,6 +1254,7 @@ class RehydrateApiClient {
                         declaredBytes = fo.optInt("bytes", fo.optInt("size_bytes", fo.optInt("size", 0))),
                         declaredChars = fo.optInt("chars", 0),
                         skipped = fSkipped,
+                        autoSkippedMaster = fAutoMaster,
                         skipReason = fo.optString("skip_reason", ""),
                         verificationStatus = fo.optString("verification_status", if (fSkipped) "skipped" else "pending"),
                         isActive = false

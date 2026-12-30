@@ -1174,7 +1174,11 @@ async def run_decoupled_part_capture_group(
             "chars": int(ent.get("chars") or 0),
             "type": str(ent.get("type") or ""),
             "current_line": int(line_num or 0),
-            "skipped": bool(ent.get("skipped", False)),
+            "skipped": bool(ent.get("skipped", False) or ent.get("auto_skipped", False) or ent.get("auto_skipped_master", False)),
+            "auto_skipped_master": bool(ent.get("auto_skipped_master", False)),
+            "master_file_id": ent.get("master_file_id"),
+            "skip_reason": str(ent.get("skip_reason") or ""),
+            "change_status": str(ent.get("change_status") or ""),
             "project_id": pid,
             "part_number": int(proj.get("part_number") or 0),
         }

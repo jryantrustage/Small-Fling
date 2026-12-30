@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Code2,
+  Database,
   FileCheck2,
   FolderKanban,
   FolderOpen,
@@ -21,8 +22,6 @@ import {
 import type { VisiblePanesMap, WorkbenchPaneId } from '../../hooks/useWorkspaceLayout';
 import type { ConnectionSyncState } from '../../hooks/useBackendPolling';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
-import { SessionManagerPopover } from '../session/SessionManagerPopover';
-import type { SessionProjectSummary } from '../../utils/sessionClient';
 import type { OcrAndCorrectionScores } from '../../types/dag';
 import type { ProjectBundleGroup, ProjectData } from '../../types';
 
@@ -62,9 +61,7 @@ export interface StudioNavbarProps {
   onChangePipelineActionMode?: (mode: 'resume' | 'run') => void;
   onAbortScan?: () => void;
   runningGroupCodes?: string[];
-  onSessionSwitched?: (sessionId: string) => void;
-  onSessionDataCleared?: (opts?: { deletedAllSessions?: boolean; sessionId?: string }) => void;
-  onSelectStageProject?: (sessionId: string, project: SessionProjectSummary) => Promise<void> | void;
+  platformMasterConfirmedCount?: number;
   framesCount: number;
   liveAnalyzerScores: OcrAndCorrectionScores | null;
   headlessMode: boolean;
@@ -100,9 +97,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onChangePipelineActionMode,
   onAbortScan,
   runningGroupCodes = [],
-  onSessionSwitched,
-  onSessionDataCleared,
-  onSelectStageProject,
+  platformMasterConfirmedCount = 0,
   framesCount,
   globalCurrentLine,
   globalTargetLines,
@@ -134,14 +129,23 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
         }}
       />
 
-      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-        <SessionManagerPopover
-          apiBase={apiBase}
-          onSessionSwitched={onSessionSwitched}
-          onSessionDataCleared={onSessionDataCleared}
-          onSelectStageProject={onSelectStageProject}
-        />
-      </div>
+      <button
+        type="button"
+        aria-pressed={Boolean(visiblePanes.platform_master)}
+        className={`navbar-platform-master-btn ${visiblePanes.platform_master ? 'is-active' : ''}`}
+        data-testid="navbar-platform-master-btn"
+        onClick={() => onTogglePane('platform_master')}
+        title="Platform Master Registry — Cumulative 100%-confirmed master files across all 7 platform repositories"
+      >
+        <span className="navbar-pm-dot" />
+        <Database size={12} />
+        <span>Platform Master</span>
+        {platformMasterConfirmedCount > 0 && (
+          <span className="navbar-pm-count-badge" data-testid="navbar-platform-master-count">
+            {platformMasterConfirmedCount.toLocaleString()} ✔
+          </span>
+        )}
+      </button>
 
       {activeProjectName && (
         <div

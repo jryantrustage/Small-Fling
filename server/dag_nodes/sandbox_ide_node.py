@@ -235,6 +235,10 @@ def build_vfs_hierarchy_tree(
                     "end_md_line": f.get("end_md_line", 1),
                     "source_frame_ids": f.get("source_frame_ids", []),
                     "tag_status": f.get("tag_status", "verified"),
+                    "hydrated_from_master": bool(f.get("hydrated_from_master", False)),
+                    "auto_skipped_master": bool(f.get("auto_skipped_master", False)),
+                    "master_file_id": f.get("master_file_id"),
+                    "promoted_to_master": bool(f.get("promoted_to_master", False)),
                     "diagnostics_count": len(file_diags),
                     "diagnostics": file_diags,
                 }
@@ -392,11 +396,51 @@ class SandboxIdeNode(BaseDagNode):
             validator_node = AstCompilerValidatorNode()
             await validator_node.execute_core(blackboard)
             compilation_summary = blackboard.metadata.get("compilation_summary") or {}
+            vfs_files = blackboard.metadata.get("vfs_files") or vfs_files
+
+        # Two-way master sync (G5 read-through safety net): ensure every auto-skipped master file
+        # is hydrated into `vfs_files` so Sandbox IDE writes the complete cumulative workspace to disk.
+        existing_ws_pre = (getattr(state, "analyzer_workspaces", {}) or {}).get(project_id) or {}
+        part_project_ids: List[str] = list(
+            blackboard.metadata.get("part_project_ids")
+            or existing_ws_pre.get("_part_project_ids")
+            or []
+        )
+        master_hydration_summary: Dict[str, Any] = (
+            blackboard.metadata.get("master_hydration_summary")
+            or existing_ws_pre.get("master_hydration_summary")
+            or {"hydrated_count": 0, "total_master_hydrated_in_vfs": 0, "hydrated_files": []}
+        )
+        master_promotion_summary: Dict[str, Any] = (
+            blackboard.metadata.get("master_promotion")
+            or existing_ws_pre.get("master_promotion")
+            or {}
+        )
+        try:
+            from services.master_registry_service import hydrate_master_files_into_vfs
+            vfs_files, newly_hydrated = await asyncio.to_thread(
+                hydrate_master_files_into_vfs,
+                vfs_files,
+                project_id=project_id,
+                part_project_ids=part_project_ids,
+            )
+            if newly_hydrated.get("hydrated_count", 0) > 0:
+                master_hydration_summary = newly_hydrated
+                blackboard.metadata["vfs_files"] = vfs_files
+                blackboard.metadata["master_hydration_summary"] = master_hydration_summary
+        except Exception as mh_err:
+            print(f"[SandboxIdeNode] master hydration note: {mh_err}")
 
         project_root = Path(__file__).resolve().parent.parent.parent
-        storage_root = project_root / "server" / "storage"
+        default_storage_root = (project_root / "server" / "storage").resolve()
+        try:
+            import db as _db_sb
+            db_storage_root = Path(_db_sb.DB_PATH).resolve().parent
+            storage_root = db_storage_root if db_storage_root != default_storage_root else default_storage_root
+        except Exception:
+            storage_root = default_storage_root
         sandbox_dir = storage_root / "sandbox" / safe_project_id
-        shared_nm_dir = storage_root / "shared_node_modules"
+        shared_nm_dir = default_storage_root / "shared_node_modules"
 
         def _materialize_sandbox_sync() -> Dict[str, Any]:
             sandbox_dir.mkdir(parents=True, exist_ok=True)
@@ -608,6 +652,8 @@ class SandboxIdeNode(BaseDagNode):
             "ocr_and_correction_scores": dual_scores,
             "bundle_attribute_audit": bundle_attr_audit,
             "root_cause_analyses": root_cause_analyses,
+            "master_hydration_summary": master_hydration_summary,
+            "master_promotion": master_promotion_summary,
             "preview_server": preview_server_info,
             "workspace_endpoint": workspace_endpoint,
         }
@@ -659,6 +705,8 @@ class SandboxIdeNode(BaseDagNode):
                 "workspace_endpoint": workspace_endpoint,
                 "preview_server": preview_server_info,
                 "vfs_tree": vfs_tree,
+                "master_hydration_summary": master_hydration_summary,
+                "master_promotion": master_promotion_summary,
                 "line_to_frame_map_count": len(source_map.get("by_md_line", {})),
             },
         )

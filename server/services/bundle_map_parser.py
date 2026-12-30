@@ -2244,6 +2244,7 @@ def resolve_bundle_map_artifact(
         "map_size_bytes": map_size_bytes,
         "map_size_kb": round(map_size_bytes / 1024.0, 1) if map_size_bytes > 0 else 0.0,
         "audit": audit_report,
+        "master_diff_summary": (snap_data or {}).get("master_diff_summary") or None,
         "totals": {
             "total_parts": tot_parts,
             "total_project_files": tot_files,

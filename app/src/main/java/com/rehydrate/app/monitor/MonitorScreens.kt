@@ -3562,8 +3562,14 @@ private fun FineGrainedFileCard(
     onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit
 ) {
-    val typeColor = if (file.skipped) MonitorPalette.Amber else fileCategoryColor(file.category)
+    val isMasterAutoSkip = file.skipped && file.autoSkippedMaster
+    val typeColor = when {
+        isMasterAutoSkip -> MonitorPalette.Cyan
+        file.skipped -> MonitorPalette.Amber
+        else -> fileCategoryColor(file.category)
+    }
     val statusBadge = when {
+        isMasterAutoSkip -> "MASTER ✔" to MonitorPalette.Cyan
         file.skipped -> "SKIPPED" to MonitorPalette.Amber
         file.isActive -> (if (activeLine > 0) "LIVE L${fmtNum(activeLine)}" else "LIVE") to MonitorPalette.Emerald
         file.verificationStatus in setOf("matched", "verified") -> "MATCHED" to MonitorPalette.Emerald
@@ -3571,12 +3577,14 @@ private fun FineGrainedFileCard(
         else -> "PENDING" to MonitorPalette.TextMuted
     }
     val cardBg = when {
+        isMasterAutoSkip -> Color(0xFF0A1F24)
         file.skipped -> Color(0xFF221A0E)
         file.isActive -> MonitorPalette.EmeraldSoft.copy(alpha = 0.36f)
         statusBadge.first == "MISMATCH" -> MonitorPalette.CrimsonSurface.copy(alpha = 0.55f)
         else -> MonitorPalette.Surface
     }
     val cardBorder = when {
+        isMasterAutoSkip -> MonitorPalette.Cyan.copy(alpha = 0.62f)
         file.skipped -> MonitorPalette.Amber.copy(alpha = 0.70f)
         file.isActive -> MonitorPalette.Emerald
         statusBadge.first == "MISMATCH" -> MonitorPalette.Crimson.copy(alpha = 0.72f)
@@ -3616,11 +3624,15 @@ private fun FineGrainedFileCard(
                     )
                     Text(
                         file.fileName,
-                        color = if (file.skipped) Color(0xFFFDE68A) else MonitorPalette.TextPrimary,
+                        color = when {
+                            isMasterAutoSkip -> Color(0xFFA7F3D0)
+                            file.skipped -> Color(0xFFFDE68A)
+                            else -> MonitorPalette.TextPrimary
+                        },
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = FontFamily.Monospace,
-                        textDecoration = if (file.skipped) TextDecoration.LineThrough else TextDecoration.None,
+                        textDecoration = if (file.skipped && !isMasterAutoSkip) TextDecoration.LineThrough else TextDecoration.None,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)

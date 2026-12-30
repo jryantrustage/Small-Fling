@@ -150,6 +150,18 @@ export function resolveEntryChipStatus(
   return 'pending';
 }
 
+export function isEntryAutoSkippedMaster(entry: CodescanIndexEntry): boolean {
+  const isSkipped = Boolean(entry.skipped || String(entry.verification_status || '').toLowerCase() === 'skipped');
+  if (!isSkipped) return false;
+  const cs = String(entry.change_status || '').toLowerCase();
+  return Boolean(
+    entry.auto_skipped_master ||
+    cs === 'unchanged_master_match' ||
+    cs === 'unchanged_skip' ||
+    (entry.auto_skipped && Boolean(entry.master_file_id))
+  );
+}
+
 function statusStateLabel(state: ValidationChipColorState): string {
   if (state === 'pass') return 'PASS';
   if (state === 'fail') return 'FAIL (Mismatch)';
@@ -717,9 +729,12 @@ function buildEntryTooltip(
       `Type: ${entry.type || '—'}${entry.chars ? ` | Chars: ${entry.chars.toLocaleString()}` : ''}`
     );
   }
+  const isAutoMaster = isEntryAutoSkippedMaster(entry);
   const statusLabel =
     resolvedStatus === 'skipped'
-      ? `SKIPPED (${entry.skip_reason || 'Flagged to skip — capture jumps to next file start'})`
+      ? isAutoMaster
+        ? `MASTER ✔ AUTO-SKIPPED (${entry.skip_reason || 'Unchanged — reusing 100% verified master file'})`
+        : `SKIPPED (${entry.skip_reason || 'Flagged to skip — capture jumps to next file start'})`
       : resolvedStatus === 'matched'
       ? 'MATCHED (100% verified)'
       : resolvedStatus === 'partial'
@@ -1566,6 +1581,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
             const renderFileRow = (entry: CodescanIndexEntry, idx: number) => {
               const status = resolveEntryChipStatus(entry);
               const isSkipped = status === 'skipped';
+              const isAutoSkippedMaster = isEntryAutoSkippedMaster(entry);
               const attrChips = buildValidationAttributeChips(entry, status);
               const tooltip = buildEntryTooltip(entry, status, attrChips);
               const stableNodeKey = `${projectId || 'part'}_${partNumber}_${(
@@ -1614,7 +1630,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                 <div
                   key={stableNodeKey}
                   ref={isCapturingThisFile ? capturingRowRef : undefined}
-                  className={`sidebar-map-file-row status-${status} ${isSelected ? 'selected expanded' : ''} ${isCapturingThisFile ? 'is-capturing' : ''} ${isPausedCurrentFile ? 'is-current-file' : ''}`}
+                  className={`sidebar-map-file-row status-${status} ${isAutoSkippedMaster ? 'is-master-skipped' : ''} ${isSelected ? 'selected expanded' : ''} ${isCapturingThisFile ? 'is-capturing' : ''} ${isPausedCurrentFile ? 'is-current-file' : ''}`}
                   data-testid="codescan-file-chip"
                   data-part-number={partNumber}
                   data-file-number={entry.file_number}
@@ -1623,6 +1639,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                   data-verification-status={status}
                   data-capturing={isCapturingThisFile ? 'true' : 'false'}
                   data-skipped={isSkipped ? 'true' : 'false'}
+                  data-auto-skipped-master={isAutoSkippedMaster ? 'true' : 'false'}
                   data-expanded={isSelected ? 'true' : 'false'}
                   data-full-path={entry.path}
                   title={tooltip}
@@ -1647,7 +1664,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                     )}
                     {renderFileTypeIcon(shortName, entry.type)}
                     <span
-                      className={`sidebar-map-file-name ${isSkipped ? 'is-skipped-text' : ''}`}
+                      className={`sidebar-map-file-name ${isSkipped && !isAutoSkippedMaster ? 'is-skipped-text' : ''} ${isAutoSkippedMaster ? 'is-master-skipped-text' : ''}`}
                       data-testid="codescan-file-name"
                       data-full-path={entry.path}
                       title={entry.path || entry.normalized_path || shortName}
@@ -1659,7 +1676,16 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                         CAPTURING{activeCaptureLine > 0 ? ` · L${activeCaptureLine.toLocaleString()}` : ''}
                       </span>
                     )}
-                    {isSkipped && (
+                    {isSkipped && isAutoSkippedMaster && (
+                      <span
+                        className="codescan-master-skipped-pill"
+                        data-testid="codescan-file-master-badge"
+                        title={entry.skip_reason || 'Unchanged — reusing 100% verified master file'}
+                      >
+                        MASTER ✔
+                      </span>
+                    )}
+                    {isSkipped && !isAutoSkippedMaster && (
                       <span className="codescan-skipped-pill" data-testid="codescan-file-skipped-badge" title={entry.skip_reason || 'Flagged to skip during capture'}>
                         SKIPPED
                       </span>
@@ -1728,11 +1754,13 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                         data-skipped={isSkipped ? 'true' : 'false'}
                         onClick={triggerSkipToggle}
                         title={
-                          isSkipped
+                          isAutoSkippedMaster
+                            ? `Force recapture ${shortName} (override Master ✔ auto-skip)`
+                            : isSkipped
                             ? `Unskip ${shortName} (restore to capture pipeline)`
                             : `Flag ${shortName} (L${entry.start_line}–L${entry.end_line}) to SKIP and jump to next file start`
                         }
-                        aria-label={isSkipped ? `Unskip ${shortName}` : `Skip ${shortName}`}
+                        aria-label={isAutoSkippedMaster ? `Force recapture ${shortName}` : isSkipped ? `Unskip ${shortName}` : `Skip ${shortName}`}
                       >
                         {isSkipped ? <RotateCcw size={10} /> : <SkipForward size={10} />}
                       </button>
@@ -1756,7 +1784,9 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                           className="codescan-validation-summary"
                           title={`Validation attribute breakdown: ${passCnt} pass, ${failCnt} fail, ${warnCnt} other issue, ${unvCnt} unverified`}
                         >
-                          {isSkipped
+                          {isAutoSkippedMaster
+                            ? `Master ✔ Reused · L${entry.start_line}–L${entry.end_line} (auto-skipped; hydrated from master)`
+                            : isSkipped
                             ? `Skipped · L${entry.start_line}–L${entry.end_line} (capture jumps to next file)`
                             : isLoadingValidation || isVerifying
                             ? 'Loading validation…'
@@ -1770,9 +1800,21 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                               type="button"
                               className={`codescan-validation-skip-pill ${isSkipped ? 'is-unskip' : ''}`}
                               onClick={triggerSkipToggle}
-                              title={isSkipped ? 'Restore file to capture pipeline' : 'Flag file to skip & jump to next file start'}
+                              title={
+                                isAutoSkippedMaster
+                                  ? 'Force G3 to recapture this master-matched file'
+                                  : isSkipped
+                                  ? 'Restore file to capture pipeline'
+                                  : 'Flag file to skip & jump to next file start'
+                              }
                             >
-                              {isSkipped ? <><RotateCcw size={9} /><span>Unskip</span></> : <><SkipForward size={9} /><span>Skip file</span></>}
+                              {isAutoSkippedMaster ? (
+                                <><RotateCcw size={9} /><span>Force Recapture</span></>
+                              ) : isSkipped ? (
+                                <><RotateCcw size={9} /><span>Unskip</span></>
+                              ) : (
+                                <><SkipForward size={9} /><span>Skip file</span></>
+                              )}
                             </button>
                           )}
                           <span

@@ -59,6 +59,7 @@ from routers import (
     kiosk,
     analyzer_sandbox,
     sessions,
+    platform_registry,
 )
 from services.session_manager import (
     reset_current_session_id,
@@ -517,6 +518,7 @@ app.include_router(classifiers.router)
 app.include_router(kiosk.router)
 app.include_router(analyzer_sandbox.router)
 app.include_router(sessions.router)
+app.include_router(platform_registry.router)
 
 if __name__ == "__main__":
     import os

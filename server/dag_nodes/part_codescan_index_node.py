@@ -60,6 +60,7 @@ class PartCodescanIndexNode(BaseDagNode):
         idx_node = state.dag_state.get("nodes", {}).setdefault(self.id, {})
 
         bundle_id = str(payload.get("bundle_id") or state.multipart_bundle_state.get("bundle_id") or "")
+        bundle_name = str(payload.get("bundle_name") or state.multipart_bundle_state.get("base_prefix") or "")
         map_file_name = str(payload.get("map_file_name") or state.multipart_bundle_state.get("map_file_name") or "")
         map_frames_captured = int(payload.get("map_frames_captured") or 0)
         map_start_line = int(payload.get("map_start_line") or payload.get("codescan_index_start_line") or 0)
@@ -67,6 +68,15 @@ class PartCodescanIndexNode(BaseDagNode):
         stop_gate_triggered = bool(payload.get("stop_gate_triggered") or map_end_line > 0)
         stop_gate_reason = str(payload.get("stop_gate_reason") or "")
         reset_parts = bool(payload.get("reset_parts_list", True if payload.get("parts_codescan_indexes") else False))
+        bundle_master_diff_summary: Optional[Dict[str, Any]] = (
+            dict(payload["master_diff_summary"])
+            if isinstance(payload.get("master_diff_summary"), dict)
+            else (
+                dict(state.multipart_bundle_state["master_diff_summary"])
+                if isinstance(state.multipart_bundle_state.get("master_diff_summary"), dict)
+                else None
+            )
+        )
 
         # Build batch of part items (supports batch `_map.md` payload, standalone `map_markdown`, or single-part payload)
         batch_items: List[Dict[str, Any]] = []
@@ -75,11 +85,31 @@ class PartCodescanIndexNode(BaseDagNode):
         elif payload.get("map_markdown"):
             parsed_map = parse_bundle_map_markdown(payload["map_markdown"], map_file_name=map_file_name)
             map_file_name = map_file_name or str(parsed_map.get("map_file_name") or "")
+            bundle_name = bundle_name or str(parsed_map.get("project_name") or "")
             map_start_line = map_start_line or int(parsed_map.get("map_start_line") or 0)
             map_end_line = map_end_line or int(parsed_map.get("map_end_line") or 0)
             stop_gate_triggered = bool(stop_gate_triggered or parsed_map.get("has_map_end"))
-            tot_p = max(1, int(parsed_map.get("total_parts") or len(parsed_map.get("parts") or []) or 1))
-            for mp_pt in (parsed_map.get("parts") or []):
+            parsed_parts_list = [dict(mp_pt) for mp_pt in (parsed_map.get("parts") or []) if isinstance(mp_pt, dict)]
+            if parsed_parts_list and bundle_master_diff_summary is None:
+                try:
+                    from services import master_registry_service
+                    mr_res = master_registry_service.ingest_map_scan_and_classify(
+                        bundle_id=bundle_id or f"bundle_{(bundle_name or 'map').lower()}",
+                        bundle_name=bundle_name,
+                        map_file_name=map_file_name,
+                        hydrated_parts=parsed_parts_list,
+                        raw_schema=parsed_map.get("schema"),
+                        map_end_line=map_end_line,
+                        map_frames_captured=map_frames_captured,
+                        persist_to_sqlite=True,
+                        sync_state=True,
+                    )
+                    if isinstance(mr_res, dict) and isinstance(mr_res.get("master_diff_summary"), dict):
+                        bundle_master_diff_summary = mr_res["master_diff_summary"]
+                except Exception:
+                    pass
+            tot_p = max(1, int(parsed_map.get("total_parts") or len(parsed_parts_list) or 1))
+            for mp_pt in parsed_parts_list:
                 batch_items.append({
                     "part_number": int(mp_pt.get("part_number") or 1),
                     "total_parts": tot_p,
@@ -89,6 +119,7 @@ class PartCodescanIndexNode(BaseDagNode):
                     "part_header": mp_pt,
                     "directory_structure": dict(mp_pt.get("directory_structure") or {}),
                     "codescan_index": list(mp_pt.get("codescan_index") or []),
+                    "master_diff_summary": mp_pt.get("master_diff_summary") or bundle_master_diff_summary,
                     "map_file_name": map_file_name,
                     "map_frames_captured": map_frames_captured,
                     "map_end_line": map_end_line,
@@ -187,13 +218,21 @@ class PartCodescanIndexNode(BaseDagNode):
                     pass
 
             # Keep multipart_bundle_state synced for this part
+            from services.part_skip_service import is_file_entry_skipped
+            skipped_cnt = sum(1 for e in correlated_entries if is_file_entry_skipped(e))
+            auto_skip_master_cnt = sum(1 for e in correlated_entries if bool(e.get("auto_skipped_master")))
             idx_summary = {
                 "total": len(correlated_entries),
-                "matched": sum(1 for e in correlated_entries if e.get("verification_status") == "matched"),
-                "mismatch": sum(1 for e in correlated_entries if e.get("verification_status") == "mismatch"),
-                "pending": sum(1 for e in correlated_entries if e.get("verification_status", "pending") == "pending"),
+                "matched": sum(1 for e in correlated_entries if not is_file_entry_skipped(e) and e.get("verification_status") == "matched"),
+                "mismatch": sum(1 for e in correlated_entries if not is_file_entry_skipped(e) and e.get("verification_status") == "mismatch"),
+                "skipped": skipped_cnt,
+                "auto_skipped_master": auto_skip_master_cnt,
+                "pending": sum(1 for e in correlated_entries if not is_file_entry_skipped(e) and e.get("verification_status", "pending") == "pending"),
                 "has_index": len(correlated_entries) > 0,
             }
+            eff_master_diff = bundle_master_diff_summary or (
+                dict(item["master_diff_summary"]) if isinstance(item.get("master_diff_summary"), dict) else None
+            )
             try:
                 for pp in (state.multipart_bundle_state.get("predetermined_parts") or []):
                     if int(pp.get("part_number") or 0) == part_number:
@@ -207,6 +246,8 @@ class PartCodescanIndexNode(BaseDagNode):
                         pp["map_file_name"] = item_map_name
                         pp["map_frames_captured"] = item_map_frames
                         pp["source"] = "bundle_map"
+                        if eff_master_diff is not None:
+                            pp["master_diff_summary"] = item.get("master_diff_summary") or eff_master_diff
                         break
             except Exception:
                 pass
@@ -223,6 +264,7 @@ class PartCodescanIndexNode(BaseDagNode):
                         "map_file_name": item_map_name,
                         "codescan_index": correlated_entries,
                         "codescan_index_summary": idx_summary,
+                        "master_diff_summary": eff_master_diff,
                         "p0_verification": p0_verification_obj,
                         "directory_structure": (updated_proj_row or {}).get("directory_structure") or dir_struct,
                         "frame_count": int((updated_proj_row or {}).get("frame_count") or 0),
@@ -315,6 +357,7 @@ class PartCodescanIndexNode(BaseDagNode):
             "has_next_part": False,
             "next_part_number": None,
             "parts_index_summary": sorted_parts,
+            "master_diff_summary": bundle_master_diff_summary,
             "telemetry_insight": insight,
             "error": None,
             "duration_ms": dur_ms,
@@ -357,6 +400,7 @@ class PartCodescanIndexNode(BaseDagNode):
                 "indexed_parts_count": indexed_parts_cnt,
                 "total_indexed_files": total_indexed_files,
                 "parts_index_summary": sorted_parts,
+                "master_diff_summary": bundle_master_diff_summary,
                 "project_id": last_row.get("project_id", ""),
                 "codescan_index": last_correlated_entries,
                 "codescan_index_count": len(last_correlated_entries),

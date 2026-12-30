@@ -229,6 +229,7 @@ class AstCompilerValidatorNode(BaseDagNode):
         "max_image_reocr_lines_total": 40,
         "max_heal_wall_seconds": 12.0,
         "validate_css_and_json": True,
+        "check_cross_file_imports": True,
     }
     config = default_config.copy()
 
@@ -256,6 +257,33 @@ class AstCompilerValidatorNode(BaseDagNode):
 
         hier_map = blackboard.metadata.get("hierarchical_line_map") or existing_ws.get("hierarchical_line_map") or {}
         by_file_hmap = hier_map.get("by_file") or {}
+        part_project_ids: List[str] = list(
+            blackboard.metadata.get("part_project_ids")
+            or existing_ws.get("_part_project_ids")
+            or []
+        )
+
+        # Two-way master sync (idempotent G5 safety net): ensure any auto-skipped master files
+        # are hydrated into the combined VFS before compiling cross-file TypeScript imports.
+        master_hydration_summary: Dict[str, Any] = (
+            blackboard.metadata.get("master_hydration_summary")
+            or existing_ws.get("master_hydration_summary")
+            or {"hydrated_count": 0, "total_master_hydrated_in_vfs": 0, "hydrated_files": []}
+        )
+        try:
+            from services.master_registry_service import hydrate_master_files_into_vfs
+            vfs_files, newly_hydrated = await asyncio.to_thread(
+                hydrate_master_files_into_vfs,
+                vfs_files,
+                project_id=project_id,
+                part_project_ids=part_project_ids,
+            )
+            if newly_hydrated.get("hydrated_count", 0) > 0:
+                master_hydration_summary = newly_hydrated
+                blackboard.metadata["vfs_files"] = vfs_files
+                blackboard.metadata["master_hydration_summary"] = master_hydration_summary
+        except Exception as mh_err:
+            print(f"[AstCompilerValidatorNode] master hydration note: {mh_err}")
 
         # 1. Run fast syntactic-only compilation pass across ALL VFS files (< 0.3s for 100+ files!)
         initial_res = await asyncio.to_thread(
@@ -300,6 +328,8 @@ class AstCompilerValidatorNode(BaseDagNode):
                 if (time.perf_counter() - t_heal_start) >= max_heal_wall_s:
                     break
                 file_entry = files_by_norm[norm_path]
+                if file_entry.get("hydrated_from_master") or str(file_entry.get("tag_status") or "").lower() == "master_reused":
+                    continue
                 file_ext = str(file_entry.get("ext") or Path(norm_path).suffix or ".ts")
                 file_raw_content = file_entry.get("content") or ""
                 is_oversized_file = len(file_raw_content) > 120_000
@@ -495,6 +525,41 @@ class AstCompilerValidatorNode(BaseDagNode):
                         })
 
         if auto_healed_lines_count > 0:
+            # Refresh attribute parity metrics for healed VFS entries so post-heal content is audited accurately
+            healed_norm_paths = {str(h.get("normalized_path") or "") for h in healed_lines_details if h.get("normalized_path")}
+            for h_np in healed_norm_paths:
+                f_ent = files_by_norm.get(h_np)
+                if not isinstance(f_ent, dict):
+                    continue
+                h_content = str(f_ent.get("content") or "")
+                h_lines_list = h_content.split("\n") if h_content else []
+                h_content_crlf = "\r\n".join(h_lines_list)
+                exp_l = int(f_ent.get("expected_lines") or 0)
+                exp_s = int(f_ent.get("expected_size") or 0)
+                exp_c = int(f_ent.get("expected_chars") or 0)
+                act_l = len(h_lines_list)
+                act_s_lf = len(h_content.encode("utf-8"))
+                act_s_crlf = len(h_content_crlf.encode("utf-8"))
+                act_s = act_s_crlf if (exp_s > 0 and act_s_crlf == exp_s and act_s_lf != exp_s) else act_s_lf
+                act_c_lf = len(h_content)
+                act_c_crlf = len(h_content_crlf)
+                act_c = act_c_crlf if (exp_c > 0 and act_c_crlf == exp_c and act_c_lf != exp_c) else act_c_lf
+                f_ent["actual_lines"] = act_l
+                f_ent["line_count_delta"] = (act_l - exp_l) if exp_l > 0 else 0
+                f_ent["lines_matches"] = (act_l == exp_l) if exp_l > 0 else (act_l > 0)
+                f_ent["actual_size"] = act_s
+                f_ent["size_delta"] = (act_s - exp_s) if exp_s > 0 else 0
+                f_ent["size_matches"] = (act_s == exp_s) if exp_s > 0 else True
+                f_ent["actual_chars"] = act_c
+                f_ent["chars_delta"] = (act_c - exp_c) if exp_c > 0 else 0
+                f_ent["chars_matches"] = (act_c == exp_c) if exp_c > 0 else True
+                f_ent["all_metrics_match"] = bool(
+                    f_ent.get("markers_paired", False)
+                    and f_ent["lines_matches"]
+                    and f_ent["size_matches"]
+                    and f_ent["chars_matches"]
+                )
+
             # Propagate AST-healed lines back to `state.document_lines`, SQLite `document_lines`,
             # and SQLite `vfs_files` so OCR Line Inspector, Reproduced Markdown, and Sandbox IDE stay 100% synced!
             # CRITICAL: Always persist using the single-part `part_line` (NEVER the multi-part stitched
@@ -578,6 +643,25 @@ class AstCompilerValidatorNode(BaseDagNode):
                 except Exception:
                     pass
 
+        # Run full combined-VFS TypeScript Program check (newly captured + master-hydrated files)
+        # so cross-file TypeScript imports resolve cleanly in memfs with zero missing-module errors.
+        has_ts_or_js_files = any(
+            str(f.get("ext") or Path(str(f.get("normalized_path") or f.get("path") or "")).suffix).lower()
+            in (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
+            for f in vfs_files
+            if isinstance(f, dict)
+        )
+        run_cross_file_program = bool(cfg.get("check_cross_file_imports", True)) and has_ts_or_js_files
+        if run_cross_file_program:
+            final_res = await asyncio.to_thread(
+                _ts_worker_client.validate_files_sync,
+                vfs_files,
+                None,
+                False,
+                hier_map,
+                project_id,
+            )
+        elif auto_healed_lines_count > 0:
             final_res = await asyncio.to_thread(
                 _ts_worker_client.validate_files_sync,
                 vfs_files,
@@ -589,9 +673,53 @@ class AstCompilerValidatorNode(BaseDagNode):
         else:
             final_res = initial_res
 
-        final_diagnostics: List[Dict[str, Any]] = list(final_res.get("diagnostics") or [])
+        final_syntactic_diags: List[Dict[str, Any]] = list(
+            final_res.get("syntactic_diagnostics")
+            if final_res.get("syntactic_diagnostics") is not None
+            else (final_res.get("diagnostics") or [])
+        )
+        final_semantic_diags: List[Dict[str, Any]] = list(final_res.get("semantic_diagnostics") or [])
+        missing_local_module_diags: List[Dict[str, Any]] = [
+            d for d in final_semantic_diags
+            if isinstance(d, dict)
+            and str(d.get("code") or "") == "TS2307"
+            and any(tok in str(d.get("message") or "") for tok in ("'./", "'../", '"./', '"../'))
+        ]
+        final_diagnostics: List[Dict[str, Any]] = final_syntactic_diags
 
         raw_file_statuses = final_res.get("file_statuses") or {}
+
+        # Two-way master sync (G5 write-back promotion): promote every non-skipped file that
+        # passed paired markers + lines/size/chars match + zero AST errors into `platform_master_files`
+        # and materialize it to `server/storage/master_repo/<platform_id>/<normalized_path>`.
+        master_promotion_summary: Dict[str, Any] = {
+            "promoted_count": 0,
+            "promoted_files": [],
+        }
+        try:
+            from services.master_registry_service import promote_verified_files_to_master
+            master_promotion_summary = await asyncio.to_thread(
+                promote_verified_files_to_master,
+                vfs_files,
+                project_id=project_id,
+                diagnostics=final_syntactic_diags,
+                file_statuses=raw_file_statuses,
+                require_ast_checked=True,
+                part_project_ids=part_project_ids,
+            )
+        except Exception as mp_err:
+            print(f"[AstCompilerValidatorNode] master promotion note: {mp_err}")
+
+        if project_id and (
+            master_promotion_summary.get("promoted_count", 0) > 0
+            or master_hydration_summary.get("hydrated_count", 0) > 0
+        ):
+            try:
+                import db as _db_ast_save
+                await asyncio.to_thread(_db_ast_save.save_vfs_files, project_id, vfs_files)
+            except Exception:
+                pass
+
         slim_file_statuses = {}
         for fp_k, st_v in raw_file_statuses.items():
             if isinstance(st_v, dict):
@@ -606,12 +734,22 @@ class AstCompilerValidatorNode(BaseDagNode):
             {k: v for k, v in d.items() if k != "frame_ids"} if isinstance(d, dict) else d
             for d in final_diagnostics[:1500]
         ]
+        slim_semantic_diags = [
+            {k: v for k, v in d.items() if k != "frame_ids"} if isinstance(d, dict) else d
+            for d in final_semantic_diags[:1500]
+        ]
+        master_hydrated_count = sum(
+            1 for f in vfs_files if isinstance(f, dict) and f.get("hydrated_from_master")
+        )
 
         compilation_summary = {
             "total_files": int(final_res.get("total_files", len(vfs_files))),
             "compilable_files": int(final_res.get("compilable_files", 0)),
             "syntax_errors_count": len(final_diagnostics),
-            "semantic_errors_count": int(final_res.get("semantic_errors_count", 0)),
+            "semantic_errors_count": len(final_semantic_diags),
+            "missing_local_module_errors_count": len(missing_local_module_diags),
+            "master_hydrated_files_count": master_hydrated_count,
+            "master_promoted_files_count": int(master_promotion_summary.get("promoted_count", 0)),
             "initial_syntax_errors_count": len(initial_diagnostics),
             "auto_healed_lines_count": auto_healed_lines_count,
             "image_reocr_attempts": image_reocr_attempts,
@@ -623,12 +761,15 @@ class AstCompilerValidatorNode(BaseDagNode):
             "diagnostics_truncated": len(final_diagnostics) > 1500,
             "diagnostics": slim_final_diags,
             "syntactic_diagnostics": slim_final_diags,
-            "semantic_diagnostics": [],
+            "semantic_diagnostics": slim_semantic_diags,
+            "missing_local_module_diagnostics": missing_local_module_diags[:200],
             "file_statuses": slim_file_statuses,
         }
 
         blackboard.metadata["compilation_summary"] = compilation_summary
         blackboard.metadata["root_cause_analyses"] = root_cause_analyses
+        blackboard.metadata["master_promotion"] = master_promotion_summary
+        blackboard.metadata["master_hydration_summary"] = master_hydration_summary
 
         if not hasattr(state, "analyzer_workspaces"):
             state.analyzer_workspaces = {}
@@ -636,6 +777,8 @@ class AstCompilerValidatorNode(BaseDagNode):
         ws_entry["compilation_summary"] = compilation_summary
         ws_entry["root_cause_analyses"] = root_cause_analyses
         ws_entry["vfs_files"] = vfs_files
+        ws_entry["master_promotion"] = master_promotion_summary
+        ws_entry["master_hydration_summary"] = master_hydration_summary
         ws_entry["validated_at"] = datetime.now().isoformat()
 
         # Merge AST compiler auto-heals into unified diff view, refresh attribute audit, and recompute Dual Scores
@@ -673,6 +816,9 @@ class AstCompilerValidatorNode(BaseDagNode):
             "compilable_files": compilation_summary["compilable_files"],
             "syntax_errors_count": compilation_summary["syntax_errors_count"],
             "semantic_errors_count": compilation_summary["semantic_errors_count"],
+            "missing_local_module_errors_count": compilation_summary["missing_local_module_errors_count"],
+            "master_hydrated_files_count": compilation_summary["master_hydrated_files_count"],
+            "master_promoted_files_count": compilation_summary["master_promoted_files_count"],
             "initial_syntax_errors_count": compilation_summary["initial_syntax_errors_count"],
             "auto_healed_lines_count": auto_healed_lines_count,
             "image_reocr_attempts": image_reocr_attempts,
@@ -685,6 +831,7 @@ class AstCompilerValidatorNode(BaseDagNode):
         fix_score_pct = float(dual_scores.get("correction_score_pct", 100.0) or 0.0)
         if hasattr(state, "latest_telemetry"):
             state.latest_telemetry["ocr_and_correction_scores"] = slim_scores
+            state.latest_telemetry["master_promotion"] = master_promotion_summary
 
         if self.id in state.dag_state.get("nodes", {}):
             state.dag_state["nodes"][self.id].update({
@@ -695,12 +842,16 @@ class AstCompilerValidatorNode(BaseDagNode):
                 "auto_healed_lines_count": auto_healed_lines_count,
                 "compilation_summary": compact_comp_summary,
                 "ocr_and_correction_scores": slim_scores,
+                "master_promotion": master_promotion_summary,
+                "master_hydration_summary": master_hydration_summary,
                 "evaluator": "TypeScript AST & VFS Compiler Validator",
                 "healing_step": f"Auto-healed {auto_healed_lines_count} syntax error line(s)" if auto_healed_lines_count else None,
                 "telemetry_insight": (
                     f"{compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable · "
-                    f"{compilation_summary['syntax_errors_count']} err ({auto_healed_lines_count} healed) · "
-                    f"OCR {raw_ocr_pct:.1f}% / Fix {fix_score_pct:.1f}%"
+                    f"{compilation_summary['syntax_errors_count']} err ({auto_healed_lines_count} healed)"
+                    + (f" · {master_promotion_summary['promoted_count']} promoted" if master_promotion_summary.get("promoted_count", 0) > 0 else "")
+                    + (f" · {master_hydrated_count} master" if master_hydrated_count > 0 else "")
+                    + f" · OCR {raw_ocr_pct:.1f}% / Fix {fix_score_pct:.1f}%"
                 ),
                 "error": None,
             })
@@ -711,12 +862,15 @@ class AstCompilerValidatorNode(BaseDagNode):
             message=(
                 f"{compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable · "
                 f"{auto_healed_lines_count} AST-healed · {compilation_summary['syntax_errors_count']} remaining · "
+                f"{master_promotion_summary['promoted_count']} master-promoted · "
                 f"OCR {raw_ocr_pct:.1f}% / Correction {fix_score_pct:.1f}%"
             ),
             data={
                 "project_id": project_id,
                 "compilation_summary": compact_comp_summary,
                 "ocr_and_correction_scores": slim_scores,
+                "master_promotion": master_promotion_summary,
+                "master_hydration_summary": master_hydration_summary,
                 **compact_comp_summary,
             },
         )

@@ -1668,6 +1668,23 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
         }
       }
 
+      // When unskipping an auto-skipped master file from the sidebar, also mirror the
+      // force_recapture override to the Platform Master Registry so scan audits stay synced.
+      if (!skipped && entry.auto_skipped_master && entry.platform_project_id) {
+        void api(
+          `/api/platform/projects/${encodeURIComponent(entry.platform_project_id)}/files/override-skip`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              normalized_path: entry.platform_normalized_path || entry.normalized_path || entry.path,
+              project_id: effPid || projectId,
+              force_recapture: true,
+            }),
+          }
+        ).catch(() => {});
+      }
+
       const nextPlan = data.skip_plan;
       const planNote = skipped
         ? nextPlan?.action === 'jump_to_next_file' && nextPlan?.next_start_line

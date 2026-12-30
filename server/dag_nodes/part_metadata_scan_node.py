@@ -1495,6 +1495,101 @@ class PartMetadataScanNode(BaseDagNode):
                 except Exception:
                     pass
 
+            # Compute authoritative bundle totals & evaluate the HARD 100% `_map.md` INTEGRITY GATE
+            # BEFORE chaining 0c -> 0d so that passing maps immediately run `master_registry_service`
+            # diffing and auto-skip unchanged 100%-confirmed master files before `codescan_index_updated`!
+            sum_files = sum(int(p.get("files_in_part") or 0) for p in hydrated_parts)
+            resolved_proj_files = max(int(merged_map.get("total_project_files") or 0), sum_files)
+            sum_size_kb = round(sum(float(p.get("part_size_kb") or 0.0) for p in hydrated_parts), 2)
+            sum_size_bytes = sum(int(p.get("part_size_bytes") or 0) for p in hydrated_parts)
+            sum_lines = sum(int(p.get("declared_lines") or 0) for p in hydrated_parts)
+            sum_chars = sum(int(p.get("declared_chars") or 0) for p in hydrated_parts)
+            verified_cnt = sum(1 for p in hydrated_parts if p.get("header_verified"))
+            failed_cnt = max(0, total_parts - verified_cnt)
+
+            final_gap_cnt = int((audit_report or {}).get("gap_count") or capture_gap_count)
+            final_miss_cnt = int((audit_report or {}).get("missing_lines_count") or capture_missing_lines)
+            final_gap_ranges = list((audit_report or {}).get("missing_line_ranges") or capture_gap_ranges)[:40]
+            final_gate_passed = bool(pre_ocr_gate_passed and final_gap_cnt == 0)
+
+            if eff_parse_mode == "schema_direct":
+                map_integrity_gate = {
+                    "passed": bool(verified_cnt > 0 and failed_cnt == 0),
+                    "reason": "",
+                    "reasons": [],
+                }
+            elif evaluate_map_integrity_gate is not None:
+                map_integrity_gate = evaluate_map_integrity_gate(
+                    audit_report,
+                    gap_count=final_gap_cnt,
+                    missing_lines_count=final_miss_cnt,
+                    pre_ocr_gate_passed=final_gate_passed,
+                    ocr_blocked_by_gaps=bool(ocr_blocked_by_gaps),
+                    stop_gate_triggered=bool(stop_gate_triggered),
+                    parse_mode=eff_parse_mode,
+                    verified_parts_count=verified_cnt,
+                    total_parts=total_parts,
+                    map_file_name=primary_map_file_name,
+                )
+            else:
+                map_integrity_gate = {
+                    "passed": bool(verified_cnt > 0 and failed_cnt == 0 and final_gate_passed and stop_gate_triggered),
+                    "reason": "",
+                    "reasons": [],
+                }
+            map_integrity_passed = bool(map_integrity_gate.get("passed"))
+
+            # Immediately diff parsed `_map.md` (`map.json`) against the persistent master file registry
+            # whenever G1 passes the 100% map integrity gate!
+            master_diff_summary: Dict[str, Any] = {
+                "unchanged_skipped": 0,
+                "modified": 0,
+                "new": resolved_proj_files,
+                "unconfirmed_master": 0,
+                "total_files": resolved_proj_files,
+                "estimated_lines_saved": 0,
+                "estimated_bytes_saved": 0,
+                "platform_project_ids": [],
+                "per_part": {},
+            }
+            if map_integrity_passed:
+                try:
+                    from services import master_registry_service
+                    diff_res = master_registry_service.ingest_map_scan_and_classify(
+                        bundle_id=bundle_id,
+                        bundle_name=bundle_name,
+                        map_file_name=primary_map_file_name,
+                        hydrated_parts=hydrated_parts,
+                        raw_schema=recreated_map_json,
+                        map_end_line=map_end_line,
+                        map_frames_captured=max(total_map_frames_captured, len(all_map_frames)),
+                        persist_to_sqlite=True,
+                        sync_state=True,
+                    )
+                    if isinstance(diff_res, dict) and isinstance(diff_res.get("master_diff_summary"), dict):
+                        master_diff_summary = diff_res["master_diff_summary"]
+                    actions_log.append(
+                        f"[Master Registry] Diffed {master_diff_summary.get('total_files', 0)} file(s): "
+                        f"{master_diff_summary.get('unchanged_skipped', 0)} unchanged auto-skipped "
+                        f"(~{master_diff_summary.get('estimated_lines_saved', 0):,} lines saved), "
+                        f"{master_diff_summary.get('modified', 0)} modified, "
+                        f"{master_diff_summary.get('new', 0)} new"
+                    )
+                    # Refresh on-disk snapshot with classified parts & master_diff_summary
+                    if map_snapshot_path and Path(map_snapshot_path).exists():
+                        try:
+                            snap_cur = json.loads(Path(map_snapshot_path).read_text(encoding="utf-8"))
+                            if isinstance(snap_cur, dict):
+                                snap_cur["parts"] = hydrated_parts
+                                snap_cur["master_diff_summary"] = master_diff_summary
+                                Path(map_snapshot_path).write_text(json.dumps(snap_cur, indent=2), encoding="utf-8")
+                                from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                                invalidate_bundle_map_summaries_cache()
+                        except Exception:
+                            pass
+                except Exception as mr_err:
+                    actions_log.append(f"[Master Registry] Map diff note: {mr_err}")
+
             # Sync multipart_bundle_state BEFORE chaining 0c -> 0d so live WS events have full context
             available_parts = [int(p["part_number"]) for p in hydrated_parts]
             target_part = current_part if current_part in available_parts else available_parts[0]
@@ -1516,6 +1611,7 @@ class PartMetadataScanNode(BaseDagNode):
                 "map_file": discovered_maps[0] if discovered_maps else {"file_name": primary_map_file_name, "is_map_file": True},
                 "map_files": discovered_maps or [{"file_name": mfn, "is_map_file": True} for mfn in (merged_map.get("map_files") or [primary_map_file_name])],
                 "bundle_map_schema": merged_map,
+                "master_diff_summary": master_diff_summary,
                 "tech_stack_folders": tech_stack_folders,
                 "active_tech_stack_folder": str(target_entry.get("tech_stack_folder") or ""),
                 "current_part": target_part,
@@ -1634,6 +1730,7 @@ class PartMetadataScanNode(BaseDagNode):
                     project_id=str(target_entry.get("project_id") or ""),
                     payload={
                         "bundle_id": bundle_id,
+                        "bundle_name": bundle_name,
                         "total_parts": total_parts,
                         "map_file_name": primary_map_file_name,
                         "map_frames_captured": total_map_frames_captured,
@@ -1641,6 +1738,7 @@ class PartMetadataScanNode(BaseDagNode):
                         "map_end_line": map_end_line,
                         "stop_gate_triggered": stop_gate_triggered,
                         "stop_gate_reason": stop_gate_reason,
+                        "master_diff_summary": master_diff_summary,
                         "reset_parts_list": True,
                         "parts_codescan_indexes": [
                             {
@@ -1652,6 +1750,7 @@ class PartMetadataScanNode(BaseDagNode):
                                 "part_header": pt,
                                 "directory_structure": dict(pt.get("directory_structure") or {}),
                                 "codescan_index": list(pt.get("codescan_index") or []),
+                                "master_diff_summary": pt.get("master_diff_summary") or master_diff_summary,
                                 "map_file_name": str(pt.get("map_file_name") or primary_map_file_name),
                                 "map_frames_captured": total_map_frames_captured,
                                 "map_start_line": map_start_line,
@@ -1679,52 +1778,6 @@ class PartMetadataScanNode(BaseDagNode):
                             pt["p0_verification"] = dict(r0d.get("p0_verification") or {})
                             pt["correlation_status"] = str(r0d.get("correlation_status") or "")
                             pt["correlation_summary"] = str(r0d.get("correlation_summary") or "")
-
-            # Compute authoritative bundle totals
-            sum_files = sum(int(p.get("files_in_part") or 0) for p in hydrated_parts)
-            resolved_proj_files = max(int(merged_map.get("total_project_files") or 0), sum_files)
-            sum_size_kb = round(sum(float(p.get("part_size_kb") or 0.0) for p in hydrated_parts), 2)
-            sum_size_bytes = sum(int(p.get("part_size_bytes") or 0) for p in hydrated_parts)
-            sum_lines = sum(int(p.get("declared_lines") or 0) for p in hydrated_parts)
-            sum_chars = sum(int(p.get("declared_chars") or 0) for p in hydrated_parts)
-            verified_cnt = sum(1 for p in hydrated_parts if p.get("header_verified"))
-            failed_cnt = max(0, total_parts - verified_cnt)
-
-            final_gap_cnt = int((audit_report or {}).get("gap_count") or capture_gap_count)
-            final_miss_cnt = int((audit_report or {}).get("missing_lines_count") or capture_missing_lines)
-            final_gap_ranges = list((audit_report or {}).get("missing_line_ranges") or capture_gap_ranges)[:40]
-            final_gate_passed = bool(pre_ocr_gate_passed and final_gap_cnt == 0)
-
-            # HARD 100% `_map.md` INTEGRITY GATE:
-            # Never mark G1 complete or allow G2/G3 to run unless 100% of _map.md lines were captured
-            # (0 gaps, CODESCAN_MAP_END reached) AND OCR/JSON mathematical self-audit passed 100% (8/8)!
-            # (Pre-parsed `schema_direct` payloads bypass OCR capture checks since no OCR ran.)
-            if eff_parse_mode == "schema_direct":
-                map_integrity_gate = {
-                    "passed": bool(verified_cnt > 0 and failed_cnt == 0),
-                    "reason": "",
-                    "reasons": [],
-                }
-            elif evaluate_map_integrity_gate is not None:
-                map_integrity_gate = evaluate_map_integrity_gate(
-                    audit_report,
-                    gap_count=final_gap_cnt,
-                    missing_lines_count=final_miss_cnt,
-                    pre_ocr_gate_passed=final_gate_passed,
-                    ocr_blocked_by_gaps=bool(ocr_blocked_by_gaps),
-                    stop_gate_triggered=bool(stop_gate_triggered),
-                    parse_mode=eff_parse_mode,
-                    verified_parts_count=verified_cnt,
-                    total_parts=total_parts,
-                    map_file_name=primary_map_file_name,
-                )
-            else:
-                map_integrity_gate = {
-                    "passed": bool(verified_cnt > 0 and failed_cnt == 0 and final_gate_passed and stop_gate_triggered),
-                    "reason": "",
-                    "reasons": [],
-                }
-            map_integrity_passed = bool(map_integrity_gate.get("passed"))
 
             pos_node_state.update({
                 "status": "completed" if final_gate_passed else "warning",
@@ -1789,6 +1842,7 @@ class PartMetadataScanNode(BaseDagNode):
                 "audit": audit_report,
                 "map_integrity_passed": map_integrity_passed,
                 "map_integrity_gate": map_integrity_gate,
+                "master_diff_summary": master_diff_summary,
                 "captured_at": datetime.now().isoformat(),
             }
 
@@ -1817,14 +1871,17 @@ class PartMetadataScanNode(BaseDagNode):
                 "total_bundle_chars": sum_chars,
                 "verified_headers_count": verified_cnt,
                 "all_parts_headers_read": bool(verified_cnt >= total_parts and total_parts > 0),
+                "master_diff_summary": master_diff_summary,
                 "parts": hydrated_parts,
             }
 
             state.multipart_bundle_state.update({
                 "bundle_totals": bundle_totals,
                 "bundle_map_summary": bundle_map_summary,
+                "master_diff_summary": master_diff_summary,
                 "predetermined_parts": hydrated_parts,
             })
+            state.latest_telemetry["master_diff_summary"] = master_diff_summary
 
             # Re-activate target_part (e.g. Part 1) as the active SQLite project & sync live telemetry/trace drivers
             try:
@@ -1916,6 +1973,7 @@ class PartMetadataScanNode(BaseDagNode):
                 "audit": audit_report,
                 "map_integrity_passed": map_integrity_passed,
                 "map_integrity_gate": map_integrity_gate,
+                "master_diff_summary": master_diff_summary,
                 "bundle_map_summary": bundle_map_summary,
                 "current_scanning_part": target_part,
                 "total_parts": total_parts,

@@ -81,7 +81,12 @@ def get_effective_codescan_index(
                         "lines": int(fr.get("lines") or 0),
                         "size": int(fr.get("size") or 0),
                         "chars": int(fr.get("chars") or 0),
-                        "skipped": bool(fr.get("skipped", False)),
+                        "skipped": bool(fr.get("skipped", False) or fr.get("auto_skipped", False) or fr.get("auto_skipped_master", False)),
+                        "auto_skipped": bool(fr.get("auto_skipped", False)),
+                        "auto_skipped_master": bool(fr.get("auto_skipped_master", False)),
+                        "master_file_id": fr.get("master_file_id"),
+                        "skip_reason": str(fr.get("skip_reason") or ""),
+                        "change_status": str(fr.get("change_status") or ""),
                     })
 
     return sorted(
@@ -106,7 +111,12 @@ def _entry_bounds(entry: Dict[str, Any]) -> Tuple[int, int]:
 def is_file_entry_skipped(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
-    return bool(entry.get("skipped")) or str(entry.get("verification_status") or "").lower() == "skipped"
+    return (
+        bool(entry.get("skipped"))
+        or bool(entry.get("auto_skipped"))
+        or bool(entry.get("auto_skipped_master"))
+        or str(entry.get("verification_status") or "").lower() == "skipped"
+    )
 
 
 def is_entire_part_skipped(

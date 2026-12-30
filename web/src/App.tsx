@@ -3,6 +3,7 @@ import {
   Camera,
   CheckCircle2,
   Code2,
+  Database,
   FileBarChart2,
   FileCheck2,
   GitBranch,
@@ -64,13 +65,8 @@ import { discernNodePerformance } from './utils/dagDiagnostics';
 import { HeadlessTelemetryModal, type HeadlessTelemetryData } from './components/HeadlessTelemetryModal';
 import { OcrLineInspectorWorkspace } from './components/ocr/OcrLineInspectorWorkspace';
 import { AnalyzerSandboxWorkspace } from './components/analyzer/AnalyzerSandboxWorkspace';
+import { PlatformMasterView } from './components/PlatformMasterView';
 import { api, apiJson } from './utils/apiClient';
-import {
-  getCurrentSessionId,
-  SESSION_CHANGED_EVENT,
-  setCurrentSessionId,
-  type SessionProjectSummary,
-} from './utils/sessionClient';
 import {
   saveOcrInspectorState,
   saveProjectSelectionChain,
@@ -221,6 +217,8 @@ function AppContent() {
   const [serverDiagnosisCache, setServerDiagnosisCache] = useState<Record<string, PerformanceDiagnosis>>({});
   const [isTelemetryExpanded, setIsTelemetryExpanded] = useState(false);
   const [telemetryActiveTab, setTelemetryActiveTab] = useState<'overview' | 'pacer' | 'tokens' | 'events'>('events');
+  const [platformMasterConfirmedCount, setPlatformMasterConfirmedCount] = useState(0);
+  const [platformRefreshSignal, setPlatformRefreshSignal] = useState(0);
 
   // Shared refs
   const isDocVisibleRef = useRef(true);
@@ -635,8 +633,7 @@ function AppContent() {
     [projects, activeProject?.id, multipartState]
   );
 
-  const { autoExpandBundleOnce, resetTransientPipelineUiState, clearActiveWorkspaceState, setSelectedBundleMap, handleDagStatusChange, setAnalyzingProjectId } = lifecycle;
-  const { fetchData } = polling;
+  const { autoExpandBundleOnce, handleDagStatusChange } = lifecycle;
 
   const handleDagStatusChangeWithSnapshot = useCallback((st: DagStatusData) => {
     setLatestDagStatus(st);
@@ -701,39 +698,18 @@ function AppContent() {
     }
   }, [multipartState.predetermined_parts, projectGroups, autoExpandBundleOnce]);
 
-  const handleSessionSwitched = useCallback(() => {
-    setAnalyzingProjectId(null);
-    setSelectedBundleMap(null);
-    setMapSlideoutState(null);
-    setMapArtifactsByBundle({});
-    setSelectedSidebarFileKey(null);
-    resetTransientPipelineUiState();
-    clearActiveWorkspaceState({ clearMultipart: true, clearTelemetry: true, clearAlignment: false });
-    deletedProjectIdsRef.current.clear();
-    void fetchData();
-  }, [clearActiveWorkspaceState, fetchData, resetTransientPipelineUiState, setAnalyzingProjectId, setSelectedBundleMap]);
-
-  const handleSelectStageProject = useCallback(async (sessionId: string, proj: SessionProjectSummary) => {
-    const curSid = getCurrentSessionId();
-    if (sessionId && sessionId !== curSid) {
-      setCurrentSessionId(sessionId);
-      handleSessionSwitched();
-      // Give session switch a tick to connect, then safely inspect/switch to the requested project
-      window.setTimeout(() => {
-        void lifecycle.handleSwitchProject(proj.project_id);
-      }, 120);
-      return;
-    }
-    await lifecycle.handleSwitchProject(proj.project_id);
-  }, [handleSessionSwitched, lifecycle]);
-
+  // Keep top-level Platform Master badge count synced with cumulative master store
   useEffect(() => {
-    const onSessChanged = () => {
-      handleSessionSwitched();
-    };
-    window.addEventListener(SESSION_CHANGED_EVENT, onSessChanged);
-    return () => window.removeEventListener(SESSION_CHANGED_EVENT, onSessChanged);
-  }, [handleSessionSwitched]);
+    let cancelled = false;
+    apiJson<{ totals?: { confirmed_100pct_count?: number } }>('/api/platform/projects')
+      .then((res) => {
+        if (!cancelled && res?.totals && typeof res.totals.confirmed_100pct_count === 'number') {
+          setPlatformMasterConfirmedCount(res.totals.confirmed_100pct_count);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [platformRefreshSignal, projects.length, activeProject?.id]);
 
   const isAnyPipelineRunning = Boolean(
     isCaptureLoopRunning ||
@@ -1265,6 +1241,25 @@ function AppContent() {
 
   const workbenchTiles: WorkbenchTileSpec[] = [
     {
+      id: 'platform_master',
+      row: 'top',
+      title: 'Platform Master Registry',
+      accent: '#2dd4bf',
+      icon: <Database size={12} />,
+      badge: platformMasterConfirmedCount > 0 ? `${platformMasterConfirmedCount.toLocaleString()} ✔` : '7 REPOS',
+      content: (
+        <PlatformMasterView
+          activeProjectId={activeProject?.id}
+          activeBundleName={activeProject?.bundle_name || activeProject?.name}
+          refreshSignal={platformRefreshSignal}
+          onMasterOverrideApplied={() => {
+            setPlatformRefreshSignal((n) => n + 1);
+            void polling.fetchData();
+          }}
+        />
+      ),
+    },
+    {
       id: 'dag',
       row: 'top',
       title: 'Comprehensive DAG Flow',
@@ -1681,16 +1676,7 @@ function AppContent() {
         onChangePipelineActionMode={setPipelineActionMode}
         onAbortScan={() => { void lifecycle.handleAbortScan({ detachProject: true }); }}
         runningGroupCodes={lifecycle.runningDagGroupCodes}
-        onSessionSwitched={handleSessionSwitched}
-        onSessionDataCleared={(opts) => {
-          if (opts?.deletedAllSessions) {
-            setProjects([]);
-            setActiveProject(null);
-            setBundleMapSummaries({});
-          }
-          handleSessionSwitched();
-        }}
-        onSelectStageProject={handleSelectStageProject}
+        platformMasterConfirmedCount={platformMasterConfirmedCount}
         framesCount={frames.length}
         liveAnalyzerScores={liveAnalyzerScores}
         headlessMode={headlessMode}

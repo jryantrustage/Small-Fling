@@ -9,6 +9,7 @@ export type WorkbenchPaneId =
   | 'live_cam'
   | 'ocr_inspector'
   | 'analyzer_sandbox'
+  | 'platform_master'
   | 'verified_lines'
   | 'bundle_map'
   | 'file_audit'
@@ -23,6 +24,7 @@ export const DEFAULT_VISIBLE_PANES: VisiblePanesMap = {
   live_cam: true,
   ocr_inspector: true,
   analyzer_sandbox: true,
+  platform_master: false,
   verified_lines: false,
   bundle_map: false,
   file_audit: false,
@@ -49,7 +51,7 @@ function loadInitialVisiblePanes(): VisiblePanesMap {
         // Map inspection now lives in the consolidated Map Chip + Left Sidebar Map OCR Slide-Out Drawer
         merged.bundle_map = false;
         // Always ensure at least one main canvas pane is visible on startup
-        if (!merged.dag && !merged.live_cam && !merged.ocr_inspector && !merged.analyzer_sandbox && !merged.verified_lines && !merged.bundle_map && !merged.file_audit) {
+        if (!merged.dag && !merged.live_cam && !merged.ocr_inspector && !merged.analyzer_sandbox && !merged.platform_master && !merged.verified_lines && !merged.bundle_map && !merged.file_audit) {
           return { ...DEFAULT_VISIBLE_PANES };
         }
         return merged;

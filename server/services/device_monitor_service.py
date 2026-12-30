@@ -523,6 +523,10 @@ def resolve_mapped_file_details(
             "declared_bytes": dec_bytes,
             "declared_chars": dec_chars,
             "skipped": f_skipped,
+            "auto_skipped_master": bool(
+                entry.get("auto_skipped_master")
+                or str(entry.get("change_status") or "").lower() in ("unchanged_master_match", "unchanged_skip")
+            ),
             "skip_reason": f_skip_reason,
             "verification_status": f_ver_status,
             "is_active": False,
@@ -4284,6 +4288,10 @@ def _compute_monitor_projects_tree_uncached(selected_session_id: Optional[str] =
                     "syntax_valid": pf_match.get("syntax_valid"),
                     "accuracy_pct": float(pf_match.get("accuracy_pct") or (100.0 if f_ver_status == "matched" else 0.0)),
                     "skipped": f_skipped,
+                    "auto_skipped_master": bool(
+                        entry.get("auto_skipped_master")
+                        or str(entry.get("change_status") or "").lower() in ("unchanged_master_match", "unchanged_skip")
+                    ),
                     "skip_reason": f_skip_reason,
                     "verification_status": f_ver_status,
                     "swarm_status": f_ver_status,
@@ -4400,6 +4408,10 @@ def _compute_monitor_projects_tree_uncached(selected_session_id: Optional[str] =
                     "syntax_valid": None,
                     "accuracy_pct": 0.0,
                     "skipped": f_skipped,
+                    "auto_skipped_master": bool(
+                        entry.get("auto_skipped_master")
+                        or str(entry.get("change_status") or "").lower() in ("unchanged_master_match", "unchanged_skip")
+                    ),
                     "skip_reason": str(entry.get("skip_reason") or "").strip(),
                     "verification_status": "skipped" if f_skipped else "pending",
                     "swarm_status": "skipped" if f_skipped else "pending",
