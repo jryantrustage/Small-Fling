@@ -19001,3 +19001,154 @@ button.pm-kpi-card:hover {
   padding-top: 6px;
   border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
+
+/* ============================================================================
+   Page Unload Guard Banner & URI Desktop Teams Resume Alignment Modal
+   ============================================================================ */
+.uri-resume-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 14px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.94);
+  color: #e2e8f0;
+  z-index: 45;
+}
+
+.uri-resume-status-banner.success {
+  background: rgba(6, 78, 59, 0.35);
+  border-bottom-color: rgba(52, 211, 153, 0.35);
+  color: #a7f3d0;
+}
+
+.uri-resume-status-banner.warning {
+  background: rgba(120, 53, 15, 0.38);
+  border-bottom-color: rgba(251, 191, 36, 0.35);
+  color: #fde68a;
+}
+
+.uri-resume-status-banner.info {
+  background: rgba(12, 74, 110, 0.35);
+  border-bottom-color: rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+}
+
+.uri-resume-banner-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.uri-resume-banner-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.uri-resume-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.uri-resume-modal-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.uri-resume-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.uri-resume-compare-card {
+  border-radius: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.78);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.uri-resume-compare-card.desktop-side {
+  border-color: rgba(45, 212, 191, 0.42);
+  background: rgba(13, 148, 136, 0.1);
+}
+
+.uri-resume-card-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+.uri-resume-compare-card.desktop-side .uri-resume-card-eyebrow {
+  color: #5eead4;
+}
+
+.uri-resume-card-title {
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  word-break: break-word;
+}
+
+.uri-resume-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #94a3b8;
+  font-family: var(--font-mono, monospace);
+}
+
+.uri-resume-card-badge-row {
+  margin-top: 2px;
+}
+
+.uri-resume-match-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.uri-resume-match-pill.matched {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #6ee7b7;
+}
+
+.uri-resume-match-pill.new-part {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.uri-resume-modal-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: #94a3b8;
+  line-height: 1.45;
+}

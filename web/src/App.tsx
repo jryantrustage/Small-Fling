@@ -86,6 +86,7 @@ import { useStudioWebSocket } from './hooks/useStudioWebSocket';
 import { useProjectLifecycle } from './hooks/useProjectLifecycle';
 import { useWorkspaceLayout } from './hooks/useWorkspaceLayout';
 import { useFrameAndLineActions } from './hooks/useFrameAndLineActions';
+import { useUnloadAndUriResume } from './hooks/useUnloadAndUriResume';
 import { StudioSettingsModal, type StudioSettingsTab } from './components/settings/StudioSettingsModal';
 import { HeadlessConsoleView } from './components/workspace/HeadlessConsoleView';
 import { StartupLivePreviewWorkspace } from './components/workspace/StartupLivePreviewWorkspace';
@@ -738,6 +739,29 @@ function AppContent() {
       globalCurrentLine > 0 &&
       (lifecycle.isScanHaltedOrPaused || globalTargetLines <= 0 || globalCurrentLine < globalTargetLines)
   );
+
+  // Page-unload protection, live URI state sync (?project=...&part=...&line=...), and
+  // startup Desktop Teams editor alignment check (auto-resume on match vs. switch-and-continue prompt).
+  const effectiveUriLine = isCaptureLoopRunning
+    ? Math.max(telemetry?.current_bottom_line || 0, globalCurrentLine)
+    : (syncedLineSelection?.gutterLine || globalCurrentLine);
+
+  const uriResume = useUnloadAndUriResume({
+    backendConnected: Boolean(polling.backendConnected && polling.connectionSync.hasEverConnected),
+    projects,
+    activeProject,
+    currentLine: effectiveUriLine,
+    workspaceView: layout.soloPaneId || 'workbench',
+    isCaptureLoopRunning,
+    isAnyPipelineRunning,
+    deviceSerial: deviceInfo?.active_serial || deviceInfo?.target_serial || null,
+    scrollToLineRef,
+    onSwitchToProject: lifecycle.handleSwitchProject,
+    onCaptureStarted: () => setIsCaptureLoopRunning(true),
+    onRefreshData: polling.fetchData,
+    onFetchLazyLines: frameActions.fetchLazyLines,
+    addTelemetryEvent,
+  });
 
   // Compact top-level UI callbacks
   const handleSwitchLiveMode = (mode: 'desktop' | 'phone') => {
@@ -1710,6 +1734,27 @@ function AppContent() {
         onRetryNow={() => { polling.triggerRetryNow(); }}
       />
 
+      {uriResume.resumeStatusBanner && (
+        <div
+          className={`uri-resume-status-banner ${uriResume.resumeStatusBanner.kind}`}
+          data-testid="uri-resume-status-banner"
+          role="status"
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            <Link2 size={13} />
+            <span>{uriResume.resumeStatusBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            className="uri-resume-banner-close"
+            onClick={uriResume.dismissResumeStatusBanner}
+            aria-label="Dismiss resume notification"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
       {lifecycle.isAnalyzingDuringCapture && (
         <div
           className="analyzing-during-capture-banner"
@@ -2070,6 +2115,99 @@ function AppContent() {
       <CapturedFramesReportModal isOpen={isFramesReportOpen} onClose={() => setIsFramesReportOpen(false)} frames={frames} totalVerifiedLines={documentData.total_lines} />
       <OcrDiagnosticsReportModal isOpen={isOcrReportOpen} onClose={() => setIsOcrReportOpen(false)} documentData={documentData} frames={frames} />
       <HeadlessTelemetryModal isOpen={isHeadlessTelemetryOpen} onClose={() => setIsHeadlessTelemetryOpen(false)} telemetry={headlessTelemetry} apiBase={API_BASE} onInspectLines={() => setInspectorMode('ocr_inspect')} onOpenOcrReport={() => setIsOcrReportOpen(true)} />
+
+      {uriResume.resumePrompt && (
+        <Modal
+          isOpen={true}
+          variant="warning"
+          width="580px"
+          title={
+            uriResume.resumePrompt.mismatch_reason === 'different_line'
+              ? 'Continue from Teams Editor Position?'
+              : 'Switch to Opened Teams Markdown File?'
+          }
+          subtitle="Desktop Teams Markdown editor differs from the URL resume position"
+          confirmText={
+            uriResume.resumePrompt.desktop_detected?.is_map_file
+              ? 'Switch to Opened Map File'
+              : `Switch & Continue at Line ${(uriResume.resumePrompt.recommended_resume_line || uriResume.resumePrompt.desktop_detected?.first_line || 1).toLocaleString()}`
+          }
+          cancelText="Keep URL Project (View Only)"
+          loading={uriResume.isResolvingResumeAction}
+          autoFocus="confirm"
+          onConfirm={() => { void uriResume.handleConfirmSwitchToDesktop(); }}
+          onClose={() => { void uriResume.handleKeepUriProjectOnly(); }}
+        >
+          <div className="uri-resume-modal-body" data-testid="uri-resume-mismatch-modal">
+            <p className="uri-resume-modal-summary">{uriResume.resumePrompt.mismatch_summary}</p>
+            <div className="uri-resume-compare-grid">
+              <div className="uri-resume-compare-card url-side">
+                <div className="uri-resume-card-eyebrow">
+                  <Link2 size={11} />
+                  <span>URL / Left-Off Position</span>
+                </div>
+                <div className="uri-resume-card-title">
+                  {uriResume.resumePrompt.uri_target?.part_file_name ||
+                    uriResume.resumePrompt.uri_target?.project_name ||
+                    'Current URL Project'}
+                </div>
+                <div className="uri-resume-card-meta">
+                  <span>
+                    Part {uriResume.resumePrompt.uri_target?.part_number || 1}
+                    {uriResume.resumePrompt.uri_target?.total_parts
+                      ? ` / ${uriResume.resumePrompt.uri_target.total_parts}`
+                      : ''}
+                  </span>
+                  <span>
+                    Line {(uriResume.resumePrompt.uri_target?.line_number || 0).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="uri-resume-compare-card desktop-side">
+                <div className="uri-resume-card-eyebrow">
+                  <Monitor size={11} />
+                  <span>Desktop Teams Editor (Live)</span>
+                </div>
+                <div className="uri-resume-card-title">
+                  {uriResume.resumePrompt.desktop_detected?.file_name ||
+                    uriResume.resumePrompt.desktop_detected?.project_name ||
+                    'Opened Markdown File'}
+                </div>
+                <div className="uri-resume-card-meta">
+                  <span>
+                    Part {uriResume.resumePrompt.desktop_detected?.part_number || 1}
+                    {uriResume.resumePrompt.desktop_detected?.total_parts
+                      ? ` / ${uriResume.resumePrompt.desktop_detected.total_parts}`
+                      : ''}
+                  </span>
+                  <span>
+                    Lines {(uriResume.resumePrompt.desktop_detected?.first_line || 0).toLocaleString()}–
+                    {(uriResume.resumePrompt.desktop_detected?.last_line || 0).toLocaleString()}
+                  </span>
+                </div>
+                <div className="uri-resume-card-badge-row">
+                  <span
+                    className={`uri-resume-match-pill ${
+                      uriResume.resumePrompt.desktop_detected?.matched_existing_project ? 'matched' : 'new-part'
+                    }`}
+                  >
+                    {uriResume.resumePrompt.desktop_detected?.matched_existing_project
+                      ? 'Matched Existing Project'
+                      : uriResume.resumePrompt.desktop_detected?.matched_existing_bundle
+                        ? 'Will Activate Bundle Part'
+                        : 'New Markdown Document'}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <p className="uri-resume-modal-hint">
+              Choosing <strong>Switch &amp; Continue</strong> activates the opened project/part and aligns capture directly
+              with the Teams Markdown editor viewport without scrolling away.
+            </p>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

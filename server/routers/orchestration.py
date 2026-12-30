@@ -1290,3 +1290,76 @@ async def api_get_dag_trace(limit: int = 120, event: Optional[str] = None, node_
         "count": len(entries),
         "entries": entries,
     }
+
+
+class WorkspaceResumeCheckPayload(BaseModel):
+    project_id: Optional[str] = None
+    bundle_id: Optional[str] = None
+    part_number: Optional[int] = None
+    line_number: Optional[int] = None
+    file_name: Optional[str] = None
+    serial: Optional[str] = None
+
+
+class WorkspaceResumeContinuePayload(BaseModel):
+    action: str = "keep_uri_view_only"
+    project_id: Optional[str] = None
+    bundle_id: Optional[str] = None
+    bundle_name: Optional[str] = None
+    part_number: Optional[int] = None
+    total_parts: Optional[int] = None
+    file_name: Optional[str] = None
+    desktop_first_line: Optional[int] = None
+    desktop_last_line: Optional[int] = None
+    target_line: Optional[int] = None
+    start_capture: bool = True
+    serial: Optional[str] = None
+
+
+@router.post("/api/workspace/resume-check")
+async def api_workspace_resume_check(payload: Optional[WorkspaceResumeCheckPayload] = None):
+    """
+    Compares the Web Studio's URI target (`project_id`, `bundle_id`, `part_number`, `line_number`)
+    against the live Android Desktop Mode Teams Markdown editor content and gutter position.
+    Returns `exact_match_resume` when aligned where capture left off, or `prompt_switch_to_desktop`
+    when Teams is open on a different project, part, or line.
+    """
+    from services.workspace_resume_service import evaluate_uri_resume_alignment
+    req = payload or WorkspaceResumeCheckPayload()
+    return await evaluate_uri_resume_alignment(
+        project_id=req.project_id,
+        bundle_id=req.bundle_id,
+        part_number=req.part_number,
+        line_number=req.line_number,
+        file_name=req.file_name,
+        serial=req.serial,
+    )
+
+
+@router.post("/api/workspace/resume-align-and-continue")
+async def api_workspace_resume_align_and_continue(payload: WorkspaceResumeContinuePayload):
+    """
+    Executes the chosen workspace resume action:
+      - `resume_uri`: restores and resumes the URI project/part at the left-off line.
+      - `switch_to_desktop`: switches to (or activates) the project/part open in Teams and
+        continues capture aligned with the currently displayed Teams markdown editor line.
+      - `keep_uri_view_only`: keeps the URL project open in view-only mode without modifying Teams.
+    """
+    from services.workspace_resume_service import execute_resume_align_and_continue
+    try:
+        return await execute_resume_align_and_continue(
+            action=payload.action,
+            project_id=payload.project_id,
+            bundle_id=payload.bundle_id,
+            bundle_name=payload.bundle_name,
+            part_number=payload.part_number,
+            total_parts=payload.total_parts,
+            file_name=payload.file_name,
+            desktop_first_line=payload.desktop_first_line,
+            desktop_last_line=payload.desktop_last_line,
+            target_line=payload.target_line,
+            start_capture=payload.start_capture,
+            serial=payload.serial,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
