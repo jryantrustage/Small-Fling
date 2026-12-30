@@ -78,6 +78,12 @@ class DiscoverHierarchyRequest(BaseModel):
     source_file_path: str = "package.json"
 
 
+class SyncPlatformRegistryRequest(BaseModel):
+    bundle_ids: Optional[List[str]] = None
+    run_ast_validation: bool = True
+    run_hierarchy_discovery: bool = True
+
+
 def _canonicalize_path_for_platform(platform_project_id: str, raw_path: str) -> str:
     """
     Normalizes an incoming `normalized_path` so both platform-relative paths
@@ -354,6 +360,31 @@ async def discover_platform_hierarchy_endpoint(
     return {
         "status": "ok",
         **report,
+    }
+
+
+@router.post("/api/platform/registry/sync")
+async def sync_platform_registry_endpoint(
+    req: Optional[SyncPlatformRegistryRequest] = None,
+):
+    """
+    Synchronizes existing captured bundles (their `_map.md` / `map.json` content and
+    all 100%-attribute-verified + AST-clean files) into the Platform Master Registry
+    so `platform_map_scans`, `platform_scan_file_audits`, `platform_master_files`,
+    and the downloadable Analyzer manifest JSON are completely up to date.
+    """
+    payload = req or SyncPlatformRegistryRequest()
+    report = await asyncio.to_thread(
+        mrs.sync_existing_bundles_to_master_registry,
+        bundle_ids=payload.bundle_ids,
+        run_ast_validation=payload.run_ast_validation,
+        run_hierarchy_discovery=payload.run_hierarchy_discovery,
+    )
+    hier = await asyncio.to_thread(db.get_platform_hierarchy_tree)
+    return {
+        "status": "ok",
+        **report,
+        "hierarchy": hier,
     }
 
 

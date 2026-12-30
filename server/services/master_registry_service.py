@@ -26,6 +26,7 @@ Diffs every parsed `_map.md` (`map.json`) against the persistent cumulative
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -324,6 +325,7 @@ def ingest_map_scan_and_classify(
     map_frames_captured: int = 0,
     persist_to_sqlite: bool = True,
     sync_state: bool = True,
+    update_project_skip_flags: bool = True,
 ) -> Dict[str, Any]:
     """
     Ingests a G1-verified `_map.md` (`map.json`) scan into the persistent master registry,
@@ -433,7 +435,7 @@ def ingest_map_scan_and_classify(
         per_part_summary[pno] = part_diff_obj
 
         if persist_to_sqlite:
-            if part_pid and updated_idx:
+            if update_project_skip_flags and part_pid and updated_idx:
                 try:
                     db.update_project_codescan_index(part_pid, updated_idx, merge=False)
                 except Exception:
@@ -1261,6 +1263,67 @@ def export_acquired_manifest(
                 if pid in rows_by_platform:
                     rows_by_platform[pid].append(rd)
 
+        # Also compute latest ingested `_map.md` scan coverage per platform project (additive `mapSummary`)
+        map_summary_by_platform: Dict[str, Dict[str, Any]] = {}
+        if selected_ids:
+            dash_rows = db.get_platform_projects_dashboard()
+            dash_by_pid = {str(d.get("platform_project_id") or ""): d for d in dash_rows}
+            scan_rows_map: Dict[str, Dict[str, Any]] = {
+                str(r["scan_id"]): dict(r)
+                for r in conn.execute("SELECT * FROM platform_map_scans ORDER BY created_at DESC, rowid DESC;").fetchall()
+            }
+            audit_stats_by_scan: Dict[Tuple[str, str], Dict[str, int]] = {}
+            for ar in conn.execute(
+                f"""
+                SELECT platform_project_id, scan_id, normalized_path, scan_lines, scan_bytes, scan_chars
+                FROM platform_scan_file_audits
+                WHERE platform_project_id IN ({placeholders})
+                  AND scan_id IS NOT NULL AND scan_id != ''
+                ORDER BY created_at DESC, rowid DESC;
+                """,
+                tuple(selected_ids),
+            ).fetchall():
+                ap_pid = str(ar["platform_project_id"] or "")
+                ap_sid = str(ar["scan_id"] or "")
+                np_low = str(ar["normalized_path"] or "").lower()
+                st_bucket = audit_stats_by_scan.setdefault((ap_pid, ap_sid), {"_seen": set(), "files": 0, "lines": 0, "bytes": 0, "chars": 0})
+                if np_low in st_bucket["_seen"]:
+                    continue
+                st_bucket["_seen"].add(np_low)
+                st_bucket["files"] += 1
+                st_bucket["lines"] += _safe_int(ar["scan_lines"], 0)
+                st_bucket["bytes"] += _safe_int(ar["scan_bytes"], 0)
+                st_bucket["chars"] += _safe_int(ar["scan_chars"], 0)
+
+            for pid in selected_ids:
+                d_row = dash_by_pid.get(pid) or {}
+                ls = d_row.get("latest_scan_summary") or {}
+                sid = str(ls.get("scan_id") or "").strip()
+                if not sid:
+                    continue
+                sc_rec = scan_rows_map.get(sid) or {}
+                a_stat = audit_stats_by_scan.get((pid, sid)) or {}
+                map_total_files = _safe_int(ls.get("total_files"), 0) or _safe_int(a_stat.get("files"), 0)
+                unch_skipped = _safe_int(ls.get("unchanged_skipped"), 0)
+                map_summary_by_platform[pid] = {
+                    "scanId": sid,
+                    "bundleId": ls.get("bundle_id") or sc_rec.get("bundle_id"),
+                    "bundleName": ls.get("bundle_name") or sc_rec.get("bundle_name"),
+                    "mapFileName": ls.get("map_file_name") or sc_rec.get("map_file_name"),
+                    "totalParts": _safe_int(sc_rec.get("total_parts"), 0),
+                    "mapTotalFiles": map_total_files,
+                    "mapTotalLines": _safe_int(a_stat.get("lines"), 0),
+                    "mapTotalBytes": _safe_int(a_stat.get("bytes"), 0),
+                    "mapTotalChars": _safe_int(a_stat.get("chars"), 0),
+                    "confirmedFiles": _safe_int(d_row.get("confirmed_100pct_count"), 0),
+                    "remainingFiles": max(0, map_total_files - unch_skipped),
+                    "unchangedSkipped": unch_skipped,
+                    "modifiedFiles": _safe_int(ls.get("modified"), 0),
+                    "newFiles": _safe_int(ls.get("new"), 0),
+                    "estimatedLinesSaved": _safe_int(ls.get("estimated_lines_saved"), 0),
+                    "lastScanAt": ls.get("created_at") or d_row.get("last_scan_at"),
+                }
+
     exported_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     projects_out: Dict[str, Dict[str, Any]] = {}
     total_files = 0
@@ -1313,7 +1376,7 @@ def export_acquired_manifest(
             total_lines += int(entry_obj.get("lines") or 0)
             total_bytes += int(entry_obj.get("bytes") or 0)
 
-        projects_out[pid] = {
+        proj_payload: Dict[str, Any] = {
             "platformId": pid,
             "displayName": str(proj.get("display_name") or pid),
             "parentProjectId": proj.get("parent_project_id"),
@@ -1324,6 +1387,9 @@ def export_acquired_manifest(
             "fileCount": len(sorted_files),
             "files": sorted_files,
         }
+        if pid in map_summary_by_platform:
+            proj_payload["mapSummary"] = map_summary_by_platform[pid]
+        projects_out[pid] = proj_payload
 
     return {
         "schemaVersion": "1.0",
@@ -1335,4 +1401,503 @@ def export_acquired_manifest(
         "totalLines": total_lines,
         "totalBytes": total_bytes,
         "projects": projects_out,
+    }
+
+
+def _dedupe_codescan_entries(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Deduplicates `codescan_index` entries by normalized path while preserving file order."""
+    out: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for e in entries or []:
+        if not isinstance(e, dict):
+            continue
+        raw_p = str(e.get("path") or e.get("normalized_path") or "").strip()
+        if not raw_p:
+            continue
+        key = _norm_vfs_key(raw_p)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(dict(e))
+    return out
+
+
+def _recover_missing_part_entries_from_bundle_md(
+    bundle_id: str,
+    bundle_name: str,
+    existing_part_numbers: Set[int],
+    total_parts: int,
+) -> List[Dict[str, Any]]:
+    """
+    Recovers metadata for any missing part number (e.g. a skipped large single-file part
+    whose `projects` row was removed) from exported bundle markdown files under
+    `<repo_root>/storage/bundles/<bundle_id>/*_part<N>.md`.
+    """
+    if total_parts <= 1 or len(existing_part_numbers) >= total_parts:
+        return []
+
+    from dag_nodes.markdown_tag_parser_node import (
+        CODESCAN_START_RESILIENT_RE,
+        parse_codescan_start_attributes,
+    )
+
+    repo_root = Path(__file__).resolve().parents[2]
+    candidate_dirs = [
+        repo_root / "storage" / "bundles" / bundle_id,
+        Path(__file__).resolve().parents[1] / "storage" / "bundles" / bundle_id,
+    ]
+    recovered_parts: List[Dict[str, Any]] = []
+
+    for pno in range(1, total_parts + 1):
+        if pno in existing_part_numbers:
+            continue
+        found_md: Optional[Path] = None
+        for cdir in candidate_dirs:
+            if not cdir.is_dir():
+                continue
+            matches = sorted(cdir.glob(f"*_part{pno}.md"))
+            if matches:
+                found_md = matches[0]
+                break
+        if found_md is None:
+            continue
+
+        entries: List[Dict[str, Any]] = []
+        try:
+            text = found_md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        fnum = 0
+        for raw_ln in text.splitlines():
+            if not CODESCAN_START_RESILIENT_RE.match(raw_ln):
+                continue
+            attrs = parse_codescan_start_attributes(raw_ln)
+            fp = str(attrs.get("path") or "").strip()
+            if not fp:
+                continue
+            fnum += 1
+            ext = str(attrs.get("type") or Path(fp.replace("\\", "/")).suffix or "").strip().lower()
+            if ext and not ext.startswith("."):
+                ext = "." + ext
+            decl_lines = _safe_int(attrs.get("lines"), 0)
+            decl_bytes = _safe_int(attrs.get("size"), 0)
+            decl_chars = _safe_int(attrs.get("chars"), 0)
+            s_ln = _safe_int(attrs.get("start_line") or attrs.get("startLine"), 0)
+            e_ln = _safe_int(attrs.get("end_line") or attrs.get("endLine"), 0)
+            entries.append({
+                "file_number": fnum,
+                "path": fp,
+                "normalized_path": db._normalize_platform_rel_path(fp),
+                "short_name": Path(fp.replace("\\", "/")).name,
+                "start_line": s_ln,
+                "end_line": e_ln,
+                "lines": decl_lines,
+                "size": decl_bytes,
+                "bytes": decl_bytes,
+                "chars": decl_chars,
+                "type": ext,
+                "source": "recovered_bundle_md",
+            })
+
+        if entries:
+            recovered_parts.append({
+                "part_number": pno,
+                "project_id": "",
+                "file_name": found_md.name,
+                "files_in_part": len(entries),
+                "declared_lines": sum(_safe_int(e.get("lines"), 0) for e in entries),
+                "declared_bytes": sum(_safe_int(e.get("bytes") or e.get("size"), 0) for e in entries),
+                "declared_chars": sum(_safe_int(e.get("chars"), 0) for e in entries),
+                "codescan_index": _dedupe_codescan_entries(entries),
+            })
+
+    return recovered_parts
+
+
+def _extract_ast_error_keys(ast_result: Dict[str, Any]) -> Set[str]:
+    err_keys: Set[str] = set()
+    for d in (ast_result.get("diagnostics") or []):
+        if not isinstance(d, dict):
+            continue
+        if str(d.get("diagnostic_type") or "syntactic").lower() == "semantic":
+            continue
+        if str(d.get("category") or "error").lower() in ("warning", "suggestion", "message"):
+            continue
+        p = _norm_vfs_key(str(d.get("normalized_path") or d.get("file") or d.get("file_path") or ""))
+        if p:
+            err_keys.add(p)
+    for fp, st in (ast_result.get("file_statuses") or {}).items():
+        if isinstance(st, dict) and (_safe_int(st.get("errors_count"), 0) > 0 or st.get("compilable") is False):
+            p = _norm_vfs_key(str(fp))
+            if p:
+                err_keys.add(p)
+    return err_keys
+
+
+def sync_existing_bundles_to_master_registry(
+    bundle_ids: Optional[List[str]] = None,
+    *,
+    run_ast_validation: bool = True,
+    run_hierarchy_discovery: bool = True,
+) -> Dict[str, Any]:
+    """
+    Backfills & synchronizes existing captured bundles (their `_map.md` / `map.json` content,
+    deduplicated `codescan_index`, and 100%-attribute-verified + AST-clean files from
+    `document_lines` and `vfs_files`) into the persistent Platform Master Registry:
+      1. Promotes every 100%-confirmed, AST-clean file into `platform_master_files` and
+         materializes its verified copy to `server/storage/data/master_repo/<platform_id>/...`.
+      2. Ingests each bundle's full map inventory into `platform_map_scans`,
+         `platform_map_scan_parts`, and `platform_scan_file_audits` (classifying confirmed
+         files as `unchanged_master_match` / `auto_skipped=1` and unconfirmed files as `new`
+         without clobbering `verification_status` on already-captured part rows).
+      3. Repairs stale `projects` part counts (`declared_files_in_part`, `total_project_files`),
+         cleans duplicate `codescan_index` entries, and refreshes `bundle_maps/*_map.json`
+         `project_id` links + `master_diff_summary`.
+      4. Optionally runs `platform_hierarchy_service.discover_platform_hierarchy_from_sources()`
+         so the `DIXUI`-rooted architecture tree reflects newly confirmed repositories.
+    """
+    from dag_nodes.markdown_tag_parser_node import verify_codescan_file_markers_and_metrics
+    from services.bundle_map_parser import get_bundle_maps_dir
+
+    requested_bids: Optional[Set[str]] = None
+    if bundle_ids:
+        requested_bids = {str(b).strip().lower() for b in bundle_ids if str(b or "").strip()}
+
+    with db.get_connection() as conn:
+        db._ensure_platform_master_store_tables(conn)
+        proj_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT *
+                FROM projects
+                WHERE bundle_id IS NOT NULL AND bundle_id != ''
+                ORDER BY bundle_id ASC, part_number ASC, id ASC;
+                """
+            ).fetchall()
+        ]
+
+    bundles_map: Dict[str, List[Dict[str, Any]]] = {}
+    for pr in proj_rows:
+        bid = str(pr.get("bundle_id") or "").strip()
+        if not bid:
+            continue
+        if requested_bids is not None and bid.lower() not in requested_bids:
+            continue
+        bundles_map.setdefault(bid, []).append(pr)
+
+    maps_dir = get_bundle_maps_dir()
+    bundle_reports: List[Dict[str, Any]] = []
+    total_promoted = 0
+    total_map_files_ingested = 0
+
+    for bid in sorted(bundles_map.keys()):
+        part_rows = bundles_map[bid]
+        bundle_name = str(
+            next((r.get("bundle_name") for r in part_rows if r.get("bundle_name")), "")
+            or next((r.get("name") for r in part_rows if r.get("name")), bid)
+        ).strip()
+
+        # Load persisted `bundle_maps/<bundle_id>_map.json` if available
+        snap_path = maps_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bid)}_map.json"
+        snap_data: Optional[Dict[str, Any]] = None
+        if snap_path.is_file():
+            try:
+                loaded = json.loads(snap_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    snap_data = loaded
+            except Exception:
+                snap_data = None
+
+        snap_parts_by_pno: Dict[int, Dict[str, Any]] = {}
+        if isinstance(snap_data, dict):
+            for sp in (snap_data.get("parts") or []):
+                if isinstance(sp, dict):
+                    pno_s = _safe_int(sp.get("part_number"), 0)
+                    if pno_s > 0:
+                        snap_parts_by_pno[pno_s] = sp
+
+        map_file_name = str((snap_data or {}).get("map_file_name") or "").strip()
+        map_end_line = _safe_int((snap_data or {}).get("map_end_line"), 0)
+        map_frames_captured = _safe_int((snap_data or {}).get("map_frames_captured"), 0)
+        declared_total_parts = max(
+            _safe_int((snap_data or {}).get("total_parts"), 0),
+            max((_safe_int(r.get("total_parts"), 1) for r in part_rows), default=1),
+            len(part_rows),
+        )
+
+        # Build clean per-part map records + link snapshot parts to SQLite project IDs
+        hydrated_parts_by_pno: Dict[int, Dict[str, Any]] = {}
+        part_project_ids: List[str] = []
+        stored_candidates_100: Dict[str, Dict[str, Any]] = {}
+        fresh_candidates_100: Dict[str, Dict[str, Any]] = {}
+
+        with db.get_connection() as conn:
+            for pr in part_rows:
+                pid = str(pr["id"])
+                part_project_ids.append(pid)
+                pno = _safe_int(pr.get("part_number"), 1)
+                sp = snap_parts_by_pno.get(pno) or {}
+
+                # Prefer snapshot codescan_index when complete; fall back to deduplicated DB index
+                snap_ci = _dedupe_codescan_entries(sp.get("codescan_index") or [])
+                db_ci_raw = db._safe_json_loads(pr.get("codescan_index_json"), [])
+                db_ci = _dedupe_codescan_entries(db_ci_raw if isinstance(db_ci_raw, list) else [])
+                eff_ci = snap_ci if (snap_ci and len(snap_ci) >= len(db_ci)) else (db_ci or snap_ci)
+
+                # Clean duplicate codescan_index entries on SQLite project row if DB had dupes
+                if isinstance(db_ci_raw, list) and len(db_ci_raw) > len(eff_ci) and eff_ci:
+                    try:
+                        db.update_project_codescan_index(pid, eff_ci, merge=False)
+                    except Exception:
+                        pass
+
+                part_hdr = db._safe_json_loads(pr.get("part_header_json"), {})
+                if not map_file_name and isinstance(part_hdr, dict) and part_hdr.get("map_file_name"):
+                    map_file_name = str(part_hdr["map_file_name"]).strip()
+                if map_frames_captured <= 0 and isinstance(part_hdr, dict) and part_hdr.get("map_frames_captured"):
+                    map_frames_captured = _safe_int(part_hdr.get("map_frames_captured"), 0)
+
+                decl_lines = _safe_int(sp.get("declared_lines") or pr.get("declared_part_lines"), 0) or sum(
+                    _safe_int(e.get("lines"), 0) for e in eff_ci
+                )
+                decl_bytes = _safe_int(sp.get("declared_bytes") or sp.get("part_file_bytes") or pr.get("declared_part_size_bytes"), 0) or sum(
+                    _safe_int(e.get("bytes") or e.get("size"), 0) for e in eff_ci
+                )
+                decl_chars = _safe_int(sp.get("declared_chars") or pr.get("declared_part_chars"), 0) or sum(
+                    _safe_int(e.get("chars"), 0) for e in eff_ci
+                )
+                part_file_name = str(pr.get("part_file_name") or sp.get("file_name") or f"{bundle_name}_part{pno}.md")
+
+                hydrated_parts_by_pno[pno] = {
+                    "part_number": pno,
+                    "project_id": pid,
+                    "file_name": part_file_name,
+                    "files_in_part": len(eff_ci),
+                    "declared_lines": decl_lines,
+                    "declared_bytes": decl_bytes,
+                    "declared_chars": decl_chars,
+                    "codescan_index": eff_ci,
+                }
+
+                # Collect stored 100%-attribute-verified VFS candidates
+                for vr in conn.execute("SELECT * FROM vfs_files WHERE project_id = ?;", (pid,)).fetchall():
+                    meta = db._safe_json_loads(vr["metadata_json"], {})
+                    vf = dict(meta) if isinstance(meta, dict) else {}
+                    vf.update({
+                        "project_id": pid,
+                        "part_project_id": pid,
+                        "part_number": pno,
+                        "path": vr["path"],
+                        "normalized_path": vr["normalized_path"],
+                        "ext": vr["ext"],
+                        "content": vr["content"],
+                        "tag_status": vr["tag_status"],
+                        "expected_lines": vr["expected_lines"] or vf.get("expected_lines") or 0,
+                        "actual_lines": vr["actual_lines"] or vf.get("actual_lines") or 0,
+                        "expected_chars": vr["expected_chars"] or vf.get("expected_chars") or 0,
+                        "actual_chars": vr["actual_chars"] or vf.get("actual_chars") or 0,
+                    })
+                    if (
+                        vf.get("markers_paired")
+                        and vf.get("lines_matches")
+                        and vf.get("size_matches")
+                        and vf.get("chars_matches")
+                    ):
+                        nk = _norm_vfs_key(str(vf.get("normalized_path") or vf.get("path") or ""))
+                        if nk:
+                            stored_candidates_100[nk] = vf
+
+                # Also freshly parse `document_lines` against the deduplicated `codescan_index`
+                dl_rows = conn.execute(
+                    "SELECT line_number, line_text FROM document_lines WHERE project_id = ? ORDER BY line_number ASC;",
+                    (pid,),
+                ).fetchall()
+                if dl_rows and eff_ci:
+                    dl_map = {int(r["line_number"]): str(r["line_text"] or "") for r in dl_rows}
+                    max_ln = max(dl_map.keys())
+                    md_lines = [dl_map.get(i, "") for i in range(1, max_ln + 1)]
+                    try:
+                        parsed = verify_codescan_file_markers_and_metrics(md_lines, eff_ci)
+                        for vf in (parsed.get("vfs_files") or []):
+                            if (
+                                isinstance(vf, dict)
+                                and vf.get("markers_paired")
+                                and vf.get("lines_matches")
+                                and vf.get("size_matches")
+                                and vf.get("chars_matches")
+                            ):
+                                vf_cp = dict(vf)
+                                vf_cp["project_id"] = pid
+                                vf_cp["part_project_id"] = pid
+                                vf_cp["part_number"] = pno
+                                nk = _norm_vfs_key(str(vf_cp.get("normalized_path") or vf_cp.get("path") or ""))
+                                if nk:
+                                    fresh_candidates_100[nk] = vf_cp
+                    except Exception:
+                        pass
+
+        # Include any parts present in snapshot or recovered bundle markdown that are missing from `projects`
+        for pno_s, sp in snap_parts_by_pno.items():
+            if pno_s not in hydrated_parts_by_pno:
+                s_ci = _dedupe_codescan_entries(sp.get("codescan_index") or [])
+                hydrated_parts_by_pno[pno_s] = {
+                    "part_number": pno_s,
+                    "project_id": str(sp.get("project_id") or ""),
+                    "file_name": str(sp.get("file_name") or f"{bundle_name}_part{pno_s}.md"),
+                    "files_in_part": len(s_ci),
+                    "declared_lines": _safe_int(sp.get("declared_lines"), 0) or sum(_safe_int(e.get("lines"), 0) for e in s_ci),
+                    "declared_bytes": _safe_int(sp.get("declared_bytes"), 0) or sum(_safe_int(e.get("bytes") or e.get("size"), 0) for e in s_ci),
+                    "declared_chars": _safe_int(sp.get("declared_chars"), 0) or sum(_safe_int(e.get("chars"), 0) for e in s_ci),
+                    "codescan_index": s_ci,
+                }
+
+        for rec_pt in _recover_missing_part_entries_from_bundle_md(
+            bid,
+            bundle_name,
+            set(hydrated_parts_by_pno.keys()),
+            declared_total_parts,
+        ):
+            pno_r = _safe_int(rec_pt.get("part_number"), 0)
+            if pno_r > 0 and pno_r not in hydrated_parts_by_pno:
+                hydrated_parts_by_pno[pno_r] = rec_pt
+
+        hydrated_parts = [hydrated_parts_by_pno[k] for k in sorted(hydrated_parts_by_pno.keys())]
+        bundle_total_files = sum(len(pt.get("codescan_index") or []) for pt in hydrated_parts)
+        if not map_file_name:
+            map_file_name = f"{bundle_name}_map.md"
+
+        # Repair stale `declared_files_in_part=0` or `total_project_files=0` on SQLite `projects`
+        with db.get_connection() as conn:
+            for pt in hydrated_parts:
+                p_pid = str(pt.get("project_id") or "").strip()
+                if not p_pid:
+                    continue
+                f_cnt = len(pt.get("codescan_index") or [])
+                if f_cnt > 0:
+                    conn.execute(
+                        """
+                        UPDATE projects
+                        SET declared_files_in_part = CASE WHEN COALESCE(declared_files_in_part, 0) = 0 THEN ? ELSE declared_files_in_part END,
+                            total_project_files = CASE WHEN COALESCE(total_project_files, 0) = 0 THEN ? ELSE total_project_files END
+                        WHERE id = ?;
+                        """,
+                        (f_cnt, bundle_total_files, p_pid),
+                    )
+            conn.commit()
+
+        # AST-validate both fresh and stored 100%-attribute candidates and pick the AST-clean winner per file
+        fresh_errs: Set[str] = set()
+        stored_errs: Set[str] = set()
+        if run_ast_validation:
+            try:
+                from dag_nodes.ast_compiler_validator_node import _ts_worker_client
+                if fresh_candidates_100:
+                    fresh_errs = _extract_ast_error_keys(
+                        _ts_worker_client.validate_files_sync(list(fresh_candidates_100.values()), syntactic_only=True)
+                    )
+                if stored_candidates_100:
+                    stored_errs = _extract_ast_error_keys(
+                        _ts_worker_client.validate_files_sync(list(stored_candidates_100.values()), syntactic_only=True)
+                    )
+            except Exception:
+                pass
+
+        selected_clean_vfs: List[Dict[str, Any]] = []
+        chosen_keys: Set[str] = set()
+        for nk, vf in fresh_candidates_100.items():
+            if nk not in fresh_errs:
+                selected_clean_vfs.append(vf)
+                chosen_keys.add(nk)
+        for nk, vf in stored_candidates_100.items():
+            if nk not in chosen_keys and nk not in stored_errs:
+                selected_clean_vfs.append(vf)
+                chosen_keys.add(nk)
+
+        # Promote all 100%-confirmed, AST-clean files into `platform_master_files` & `master_repo/`
+        promo_res = promote_verified_files_to_master(
+            selected_clean_vfs,
+            project_id=part_project_ids[-1] if part_project_ids else "",
+            bundle_id=bid,
+            bundle_name=bundle_name,
+            diagnostics=[],
+            file_statuses={},
+            require_ast_checked=True,
+            part_project_ids=part_project_ids,
+        )
+        total_promoted += int(promo_res.get("promoted_count") or 0)
+
+        # Ingest the bundle's full map inventory & classify every map file against the updated master store
+        ingest_res = ingest_map_scan_and_classify(
+            bundle_id=bid,
+            bundle_name=bundle_name,
+            map_file_name=map_file_name,
+            hydrated_parts=hydrated_parts,
+            map_end_line=map_end_line,
+            map_frames_captured=map_frames_captured,
+            persist_to_sqlite=True,
+            sync_state=False,
+            update_project_skip_flags=False,
+        )
+        mds = ingest_res.get("master_diff_summary") or {}
+        total_map_files_ingested += int(mds.get("total_files") or 0)
+
+        # Keep existing `bundle_maps/<bundle_id>_map.json` snapshot in sync with `project_id`s and `master_diff_summary`
+        if isinstance(snap_data, dict) and snap_path.is_file():
+            try:
+                pid_by_pno = {
+                    _safe_int(pt.get("part_number"), 0): str(pt.get("project_id") or "")
+                    for pt in hydrated_parts
+                }
+                for sp in (snap_data.get("parts") or []):
+                    if isinstance(sp, dict):
+                        pno_s = _safe_int(sp.get("part_number"), 0)
+                        if pno_s in pid_by_pno and pid_by_pno[pno_s] and not sp.get("project_id"):
+                            sp["project_id"] = pid_by_pno[pno_s]
+                snap_data["master_diff_summary"] = mds
+                snap_path.write_text(json.dumps(snap_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+
+        bundle_reports.append({
+            "bundle_id": bid,
+            "bundle_name": bundle_name,
+            "map_file_name": map_file_name,
+            "scan_id": ingest_res.get("scan_id"),
+            "parts_count": len(hydrated_parts),
+            "map_total_files": int(mds.get("total_files") or 0),
+            "promoted_count": int(promo_res.get("promoted_count") or 0),
+            "unchanged_master_matched": int(mds.get("unchanged_skipped") or 0),
+            "modified_count": int(mds.get("modified") or 0),
+            "remaining_new_count": int(mds.get("new") or 0),
+            "unconfirmed_master_count": int(mds.get("unconfirmed_master") or 0),
+            "estimated_lines_saved": int(mds.get("estimated_lines_saved") or 0),
+            "platform_project_ids": list(mds.get("platform_project_ids") or []),
+            "audit_rows_written": int(ingest_res.get("audit_rows_written") or 0),
+        })
+
+    hierarchy_discovery: Optional[Dict[str, Any]] = None
+    if run_hierarchy_discovery:
+        try:
+            from services import platform_hierarchy_service as phs
+            hierarchy_discovery = phs.discover_platform_hierarchy_from_sources()
+        except Exception:
+            hierarchy_discovery = None
+
+    manifest_preview = export_acquired_manifest(confirmed_only=True, include_sha256=False)
+
+    return {
+        "bundles_synced": len(bundle_reports),
+        "total_promoted": total_promoted,
+        "total_map_files_ingested": total_map_files_ingested,
+        "bundles": bundle_reports,
+        "manifest_summary": {
+            "totalProjects": manifest_preview["totalProjects"],
+            "totalFiles": manifest_preview["totalFiles"],
+            "totalLines": manifest_preview["totalLines"],
+            "totalBytes": manifest_preview["totalBytes"],
+            "exportedAt": manifest_preview["exportedAt"],
+        },
+        "hierarchy_discovered_count": int((hierarchy_discovery or {}).get("created_count") or 0),
     }

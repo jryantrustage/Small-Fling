@@ -2598,6 +2598,7 @@ def _migrate_dixui_rows_from_insurance_app(conn: sqlite3.Connection) -> int:
                             pass
                     if p_new.exists():
                         new_disk = str(p_new)
+            new_mf_id = f"mf_{hashlib.sha256(f'dixui:{np_val}'.encode('utf-8')).hexdigest()[:16]}"
             conflict = conn.execute(
                 """
                 SELECT 1 FROM platform_master_files
@@ -2608,17 +2609,54 @@ def _migrate_dixui_rows_from_insurance_app(conn: sqlite3.Connection) -> int:
             if conflict:
                 conn.execute("DELETE FROM platform_master_files WHERE master_file_id = ?;", (mf_id,))
             else:
+                id_taken = conn.execute(
+                    "SELECT 1 FROM platform_master_files WHERE master_file_id = ? AND master_file_id != ?;",
+                    (new_mf_id, mf_id),
+                ).fetchone()
+                target_id = mf_id if id_taken else new_mf_id
                 conn.execute(
                     """
                     UPDATE platform_master_files
-                    SET platform_project_id = 'dixui',
+                    SET master_file_id = ?,
+                        platform_project_id = 'dixui',
                         master_disk_path = ?,
                         updated_at = ?
                     WHERE master_file_id = ?;
                     """,
-                    (new_disk, datetime.now().isoformat(), mf_id),
+                    (target_id, new_disk, datetime.now().isoformat(), mf_id),
                 )
+                if target_id != mf_id:
+                    conn.execute(
+                        "UPDATE platform_scan_file_audits SET master_file_id = ? WHERE master_file_id = ?;",
+                        (target_id, mf_id),
+                    )
             migrated += 1
+
+        # 1b. Re-key any previously migrated `dixui` rows that still hold legacy `insurance-app:<path>` PKs
+        #     so `insurance-app` can insert matching relative paths (e.g. `Root/package.json`) without PK collision.
+        rekeyed = 0
+        for dr in conn.execute(
+            "SELECT master_file_id, normalized_path FROM platform_master_files WHERE platform_project_id = 'dixui';"
+        ).fetchall():
+            cur_id = str(dr["master_file_id"])
+            np_val = str(dr["normalized_path"] or "")
+            legacy_ins_id = f"mf_{hashlib.sha256(f'insurance-app:{np_val}'.encode('utf-8')).hexdigest()[:16]}"
+            canon_dix_id = f"mf_{hashlib.sha256(f'dixui:{np_val}'.encode('utf-8')).hexdigest()[:16]}"
+            if cur_id == legacy_ins_id and cur_id != canon_dix_id:
+                taken = conn.execute(
+                    "SELECT 1 FROM platform_master_files WHERE master_file_id = ?;",
+                    (canon_dix_id,),
+                ).fetchone()
+                if not taken:
+                    conn.execute(
+                        "UPDATE platform_master_files SET master_file_id = ? WHERE master_file_id = ?;",
+                        (canon_dix_id, cur_id),
+                    )
+                    conn.execute(
+                        "UPDATE platform_scan_file_audits SET master_file_id = ? WHERE master_file_id = ?;",
+                        (canon_dix_id, cur_id),
+                    )
+                    rekeyed += 1
 
         # 2. Migrate `platform_scan_file_audits` belonging to DIXUI bundles
         conn.execute(
@@ -2629,7 +2667,7 @@ def _migrate_dixui_rows_from_insurance_app(conn: sqlite3.Connection) -> int:
               AND (lower(bundle_id) LIKE '%dixui%' OR lower(normalized_path) LIKE 'dixui/%');
             """
         )
-        if migrated > 0:
+        if migrated > 0 or rekeyed > 0:
             conn.commit()
     except sqlite3.Error:
         pass
@@ -3344,6 +3382,11 @@ def upsert_confirmed_master_file(
             master_file_id
             or f"mf_{hashlib.sha256(f'{pid}:{norm}'.encode('utf-8')).hexdigest()[:16]}"
         )
+        if conn.execute(
+            "SELECT 1 FROM platform_master_files WHERE master_file_id = ?;",
+            (eff_master_id,),
+        ).fetchone() is not None:
+            eff_master_id = f"mf_{hashlib.sha256(f'{pid}:{norm}:{uuid.uuid4().hex}'.encode('utf-8')).hexdigest()[:16]}"
         conn.execute(
             """
             INSERT INTO platform_master_files (

@@ -287,6 +287,7 @@ export const PlatformMasterView: React.FC<PlatformMasterViewProps> = ({
   const [isLoadingProjects, setIsLoadingProjects] = useState(false);
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
   const [isDiscovering, setIsDiscovering] = useState(false);
+  const [isSyncingRegistry, setIsSyncingRegistry] = useState(false);
   const [isUpdatingHierarchy, setIsUpdatingHierarchy] = useState(false);
   const [overridingPaths, setOverridingPaths] = useState<Record<string, boolean>>({});
   const [feedbackBanner, setFeedbackBanner] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
@@ -691,6 +692,41 @@ export const PlatformMasterView: React.FC<PlatformMasterViewProps> = ({
     await fetchPlatformProjects();
     await fetchPlatformFilesAndDiff();
   }, [fetchPlatformProjects, fetchPlatformFilesAndDiff]);
+
+  const handleSyncRegistry = useCallback(async () => {
+    setIsSyncingRegistry(true);
+    setFeedbackBanner(null);
+    try {
+      const res = await api('/api/platform/registry/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ run_ast_validation: true, run_hierarchy_discovery: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedbackBanner({
+          kind: 'error',
+          message: data.detail || `Registry sync failed (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      if (data.hierarchy) {
+        applyHierarchyPayload(data.hierarchy);
+      } else {
+        await fetchPlatformProjects();
+      }
+      await fetchPlatformFilesAndDiff();
+      const bCount = Number(data.bundles_synced || 0);
+      const mapCount = Number(data.total_map_files_ingested || 0);
+      const confTotal = Number(data.manifest_summary?.totalFiles || 0);
+      setFeedbackBanner({
+        kind: 'success',
+        message: `Synced ${bCount} bundle map${bCount === 1 ? '' : 's'} (${mapCount.toLocaleString()} mapped files) — ${confTotal.toLocaleString()} confirmed files ready for Analyzer manifest export.`,
+      });
+    } finally {
+      setIsSyncingRegistry(false);
+    }
+  }, [applyHierarchyPayload, fetchPlatformProjects, fetchPlatformFilesAndDiff]);
 
   const handleDiscoverDependencies = useCallback(async () => {
     setIsDiscovering(true);
@@ -1251,9 +1287,22 @@ export const PlatformMasterView: React.FC<PlatformMasterViewProps> = ({
             <div className="pm-hierarchy-actions">
               <button
                 type="button"
+                className="pm-tree-action-btn"
+                data-testid="platform-sync-maps-btn"
+                disabled={isSyncingRegistry || isDiscovering}
+                onClick={() => {
+                  void handleSyncRegistry();
+                }}
+                title="Sync all captured bundle _map.md files and 100%-verified AST-clean files into the Platform Master Registry & Analyzer manifest"
+              >
+                {isSyncingRegistry ? <Loader2 size={10} className="spin" /> : <Database size={10} />}
+                <span>Sync</span>
+              </button>
+              <button
+                type="button"
                 className="pm-tree-action-btn discover"
                 data-testid="platform-discover-btn"
-                disabled={isDiscovering}
+                disabled={isDiscovering || isSyncingRegistry}
                 onClick={() => {
                   void handleDiscoverDependencies();
                 }}

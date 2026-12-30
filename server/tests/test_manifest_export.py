@@ -369,3 +369,157 @@ def test_export_manifest_query_variants_platform_filter_sha256_and_download(seed
 
     # 5. Unknown platform_id returns 404
     assert client.get("/api/platform/export-manifest?platform_id=unknown-platform").status_code == 404
+
+
+def test_registry_sync_updates_maps_promotes_verified_files_and_manifest_map_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """
+    Verifies `POST /api/platform/registry/sync`:
+      - Re-keys legacy migrated `dixui` master PKs cleanly so `insurance-app` can
+        promote the same relative path (`Root/package.json`) without PK collision.
+      - Promotes 100%-attribute-verified + AST-clean files from captured bundles into
+        `platform_master_files` and `master_repo/`.
+      - Ingests full `_map.md` entries into `platform_map_scans` & `platform_scan_file_audits`
+        without clobbering `verification_status="matched"` on already-captured projects.
+      - Reflects accurate `mapSummary` and `files` in downloadable `/api/platform/export-manifest`.
+    """
+    test_db_path = tmp_path / "sync_manifest_test.db"
+    monkeypatch.setattr(db, "DB_PATH", test_db_path)
+    db.close_thread_connection()
+    db.init_db()
+
+    # 1. Simulate a migrated `dixui` row holding legacy `insurance-app:Root/package.json` PK
+    dix_pkg_txt = '{\n  "name": "dix-ui"\n}'
+    legacy_pk = f"mf_{hashlib.sha256(b'insurance-app:Root/package.json').hexdigest()[:16]}"
+    _insert_master_row(
+        master_file_id=legacy_pk,
+        platform_project_id="dixui",
+        normalized_path="Root/package.json",
+        content=dix_pkg_txt,
+        is_confirmed=True,
+    )
+
+    # 2. Seed an already-captured `InsuranceApp` bundle with 2 mapped files:
+    #    - `Root/package.json` (100% verified, AST-clean in document_lines)
+    #    - `src/pending.ts` (mapped but not yet captured -> remains `new`)
+    ins_pkg_txt = '{\n  "name": "cmfg.dlx.insurance-app-service"\n}'
+    ins_pkg_lines = len(ins_pkg_txt.splitlines())
+    ins_pkg_bytes = len(ins_pkg_txt.encode("utf-8"))
+    ins_pkg_chars = len(ins_pkg_txt)
+
+    pid = "proj_ins_sync_p1"
+    codescan_index = [
+        {
+            "file_number": 1,
+            "path": "InsuranceApp/Root/package.json",
+            "normalized_path": "InsuranceApp/Root/package.json",
+            "short_name": "package.json",
+            "start_line": 1,
+            "end_line": 7,
+            "lines": ins_pkg_lines,
+            "size": ins_pkg_bytes,
+            "bytes": ins_pkg_bytes,
+            "chars": ins_pkg_chars,
+            "type": ".json",
+            "verification_status": "matched",
+        },
+        {
+            "file_number": 2,
+            "path": "InsuranceApp/src/pending.ts",
+            "normalized_path": "InsuranceApp/src/pending.ts",
+            "short_name": "pending.ts",
+            "start_line": 10,
+            "end_line": 20,
+            "lines": 5,
+            "size": 120,
+            "bytes": 120,
+            "chars": 120,
+            "type": ".ts",
+            "verification_status": "pending",
+        },
+    ]
+
+    with db.get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO projects (
+                id, name, bundle_id, bundle_name, part_number, total_parts,
+                part_file_name, declared_files_in_part, total_project_files,
+                codescan_index_json, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 1, 1, ?, 0, 0, ?, 'active', '2026-12-30T12:00:00Z', '2026-12-30T12:00:00Z');
+            """,
+            (
+                pid,
+                "InsuranceApp_impact_part1",
+                "bundle_insuranceapp_sync_test",
+                "InsuranceApp",
+                "InsuranceApp_impact_part1.md",
+                json.dumps(codescan_index),
+            ),
+        )
+        doc_lines = [
+            (1, f'<!-- CODESCAN_FILE_START path="InsuranceApp/Root/package.json" type=".json" size="{ins_pkg_bytes}" lines="{ins_pkg_lines}" chars="{ins_pkg_chars}" startLine="1" endLine="7" -->'),
+            (2, "```json"),
+            (3, "{"),
+            (4, '  "name": "cmfg.dlx.insurance-app-service"'),
+            (5, "}"),
+            (6, "```"),
+            (7, "<!-- CODESCAN_FILE_END -->"),
+        ]
+        for ln_no, ln_txt in doc_lines:
+            conn.execute(
+                "INSERT INTO document_lines (project_id, line_number, line_text, updated_at) VALUES (?, ?, ?, '2026-12-30T12:00:00Z');",
+                (pid, ln_no, ln_txt),
+            )
+        conn.commit()
+        # Re-run migration re-key pass (also happens automatically inside init_db / _ensure_platform_master_store_tables)
+        db._migrate_dixui_rows_from_insurance_app(conn)
+
+    app = FastAPI()
+    app.include_router(platform_registry.router)
+    with TestClient(app) as client:
+        r_sync = client.post(
+            "/api/platform/registry/sync",
+            json={
+                "bundle_ids": ["bundle_insuranceapp_sync_test"],
+                "run_ast_validation": True,
+                "run_hierarchy_discovery": False,
+            },
+        )
+        assert r_sync.status_code == 200
+        sync_body = r_sync.json()
+        assert sync_body["bundles_synced"] == 1
+        assert sync_body["total_promoted"] == 1
+        assert sync_body["total_map_files_ingested"] == 2
+
+        b_rep = sync_body["bundles"][0]
+        assert b_rep["map_total_files"] == 2
+        assert b_rep["unchanged_master_matched"] == 1
+        assert b_rep["remaining_new_count"] == 1
+
+        # Existing project's `verification_status="matched"` must NOT be clobbered to "skipped"
+        proj_after = db.get_project(pid)
+        assert proj_after is not None
+        assert proj_after["declared_files_in_part"] == 2
+        assert proj_after["total_project_files"] == 2
+        assert proj_after["codescan_index"][0]["verification_status"] == "matched"
+
+        # Downloadable manifest for `insurance-app` now has the newly promoted file + accurate `mapSummary`
+        r_mf = client.get("/api/platform/export-manifest?platform_id=insurance-app&confirmed_only=true&download=true")
+        assert r_mf.status_code == 200
+        mf = r_mf.json()
+        assert mf["totalFiles"] == 1
+        ia_proj = mf["projects"]["insurance-app"]
+        assert list(ia_proj["files"].keys()) == ["Root/package.json"]
+        assert ia_proj["files"]["Root/package.json"]["bytes"] == ins_pkg_bytes
+        assert ia_proj["files"]["Root/package.json"]["lines"] == ins_pkg_lines
+        assert len(ia_proj["files"]["Root/package.json"]["sha256"]) == 64
+        ms = ia_proj["mapSummary"]
+        assert ms["mapTotalFiles"] == 2
+        assert ms["confirmedFiles"] == 1
+        assert ms["remainingFiles"] == 1
+        assert ms["unchangedSkipped"] == 1
+
+    db.close_thread_connection()
