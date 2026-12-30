@@ -77,6 +77,9 @@ server/storage/data/*
 !server/storage/logs/
 server/storage/logs/*
 !server/storage/logs/.gitkeep
+!server/storage/master_repo/
+server/storage/master_repo/*
+!server/storage/master_repo/.gitkeep
 
 # Legacy runtime storage, caches, exports & scratch directories
 /server/data/
@@ -86,6 +89,8 @@ server/storage/logs/*
 scripts/.devices_cache.json
 project_diagnostics_trace.json
 **/project_diagnostics_trace.json
+rehydrate_acquired_manifest*.json
+**/rehydrate_acquired_manifest*.json
 
 # Ad-hoc device/UI debug dumps & OCR training datasets (not required to run app)
 /dump.md

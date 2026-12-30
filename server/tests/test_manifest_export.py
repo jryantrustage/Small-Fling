@@ -1,0 +1,370 @@
+"""
+Automated Pytest Suite for the Acquired Files Attribute Manifest Export Pipeline
+(`server/tests/test_manifest_export.py`)
+
+Verifies `export_acquired_manifest(...)` and `GET /api/platform/export-manifest`
+across multiple platform repositories (`Common UI`, `Insurance App`, `Mock IPA`)
+with realistic Windows/prefixed paths, confirmed vs. unconfirmed filtering,
+deterministic alphabetical sorting, and all query parameter variants.
+"""
+
+import hashlib
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+SERVER_DIR = Path(__file__).resolve().parent.parent
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+import db  # noqa: E402
+from routers import platform_registry  # noqa: E402
+
+
+def _insert_master_row(
+    *,
+    master_file_id: str,
+    platform_project_id: str,
+    normalized_path: str,
+    content: str,
+    is_confirmed: bool,
+    confirmed_at: str = "2026-12-29T18:00:00Z",
+    verified_lines: int | None = None,
+    verified_bytes: int | None = None,
+    verified_chars: int | None = None,
+) -> dict:
+    """Inserts a raw `platform_master_files` row preserving exact Windows/prefixed paths."""
+    norm_slash = normalized_path.replace("\\", "/")
+    file_name = norm_slash.rsplit("/", 1)[-1]
+    dir_path = norm_slash.rsplit("/", 1)[0] if "/" in norm_slash else "."
+    ext = Path(file_name).suffix.lower()
+
+    calc_lines = len(content.splitlines())
+    calc_bytes = len(content.encode("utf-8"))
+    calc_chars = len(content)
+    v_lines = calc_lines if verified_lines is None else verified_lines
+    v_bytes = calc_bytes if verified_bytes is None else verified_bytes
+    v_chars = calc_chars if verified_chars is None else verified_chars
+    sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    conf_int = 1 if is_confirmed else 0
+
+    with db.get_connection() as conn:
+        db._ensure_platform_master_store_tables(conn)
+        conn.execute(
+            """
+            INSERT INTO platform_master_files (
+                master_file_id,
+                platform_project_id,
+                normalized_path,
+                full_path,
+                file_name,
+                dir_path,
+                file_type,
+                declared_lines,
+                declared_bytes,
+                declared_chars,
+                verified_lines,
+                verified_bytes,
+                verified_chars,
+                content,
+                content_sha256,
+                master_disk_path,
+                verified_100pct,
+                is_100pct_confirmed,
+                confirmed_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                master_file_id,
+                platform_project_id,
+                normalized_path,
+                normalized_path,
+                file_name,
+                dir_path,
+                ext,
+                calc_lines,
+                calc_bytes,
+                calc_chars,
+                v_lines if is_confirmed else 0,
+                v_bytes if is_confirmed else 0,
+                v_chars if is_confirmed else 0,
+                content,
+                sha,
+                "",
+                conf_int,
+                conf_int,
+                confirmed_at,
+                confirmed_at,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "master_file_id": master_file_id,
+        "platform_project_id": platform_project_id,
+        "normalized_path": normalized_path,
+        "lines": v_lines if is_confirmed else calc_lines,
+        "bytes": v_bytes if is_confirmed else calc_bytes,
+        "chars": v_chars if is_confirmed else calc_chars,
+        "sha256": sha,
+        "confirmed_at": confirmed_at,
+        "is_confirmed": is_confirmed,
+    }
+
+
+@pytest.fixture
+def seeded_manifest_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    test_db_path = tmp_path / "rehydrate_manifest_export_test.db"
+    monkeypatch.setattr(db, "DB_PATH", test_db_path)
+    db.close_thread_connection()
+    db.init_db()
+
+    # Seed realistic mix of confirmed (is_100pct_confirmed=1) and unconfirmed (is_100pct_confirmed=0)
+    # files across Common UI, Insurance App, and Mock IPA.
+    seeded: dict[str, dict] = {}
+
+    # Common UI: 2 confirmed (out-of-order insertion to verify alphabetical sort) + 1 unconfirmed
+    seeded["cui_button"] = _insert_master_row(
+        master_file_id="mf_cui_button",
+        platform_project_id="common-ui",
+        normalized_path=r"C:\DevCode\CommonUI\src\components\Button.tsx",
+        content=(
+            "import React from 'react';\n"
+            "export const Button: React.FC<{ label: string }> = ({ label }) => (\n"
+            "  <button type=\"button\">{label}</button>\n"
+            ");\n"
+        ),
+        is_confirmed=True,
+        confirmed_at="2026-12-29T18:10:00Z",
+    )
+    seeded["cui_alert"] = _insert_master_row(
+        master_file_id="mf_cui_alert",
+        platform_project_id="common-ui",
+        normalized_path="CommonUI/src/components/Alert.tsx",
+        content="export const Alert = ({ msg }: { msg: string }) => <div>{msg}</div>;\n",
+        is_confirmed=True,
+        confirmed_at="2026-12-29T18:05:00Z",
+    )
+    seeded["cui_wip"] = _insert_master_row(
+        master_file_id="mf_cui_wip",
+        platform_project_id="common-ui",
+        normalized_path=r"C:\DevCode\CommonUI\src\components\DraftModal.tsx",
+        content="export const DraftModal = () => null;\n",
+        is_confirmed=False,
+        confirmed_at="2026-12-29T18:12:00Z",
+    )
+
+    # Insurance App: 2 confirmed (Windows Projects prefix + clean relative path) + 1 unconfirmed
+    seeded["ia_quote"] = _insert_master_row(
+        master_file_id="mf_ia_quote",
+        platform_project_id="insurance-app",
+        normalized_path=r"C:\Projects\InsuranceApp\src\hooks\useQuote.ts",
+        content="export function useQuote(id: string) {\n  return { id, status: 'ready' };\n}\n",
+        is_confirmed=True,
+        confirmed_at="2026-12-29T18:20:00Z",
+    )
+    seeded["ia_api"] = _insert_master_row(
+        master_file_id="mf_ia_api",
+        platform_project_id="insurance-app",
+        normalized_path="src/api/client.ts",
+        content="export const API_BASE = '/api';\n",
+        is_confirmed=True,
+        confirmed_at="2026-12-29T18:15:00Z",
+    )
+    seeded["ia_unconfirmed"] = _insert_master_row(
+        master_file_id="mf_ia_unconfirmed",
+        platform_project_id="insurance-app",
+        normalized_path="InsuranceApp/src/pages/InProgress.tsx",
+        content="export const InProgress = () => <main />;\n",
+        is_confirmed=False,
+        confirmed_at="2026-12-29T18:22:00Z",
+    )
+
+    # Mock IPA: 1 confirmed (D:\DevCode\MockInsuranceProviderAdapter\...) + 1 unconfirmed
+    seeded["mipa_route"] = _insert_master_row(
+        master_file_id="mf_mipa_route",
+        platform_project_id="mock-ipa",
+        normalized_path=r"D:\DevCode\MockInsuranceProviderAdapter\src\routes\quote.ts",
+        content=(
+            "export function handleQuote() {\n"
+            "  return { ok: true, premium: 4200 };\n"
+            "}\n"
+        ),
+        is_confirmed=True,
+        confirmed_at="2026-12-29T18:30:00Z",
+    )
+    seeded["mipa_wip"] = _insert_master_row(
+        master_file_id="mf_mipa_wip",
+        platform_project_id="mock-ipa",
+        normalized_path="mock-ipa/src/routes/pending.ts",
+        content="export const pending = true;\n",
+        is_confirmed=False,
+        confirmed_at="2026-12-29T18:31:00Z",
+    )
+
+    app = FastAPI()
+    app.include_router(platform_registry.router)
+
+    yield TestClient(app), seeded
+
+    db.close_thread_connection()
+
+
+def test_export_manifest_confirmed_only_schema_normalization_and_sorting(seeded_manifest_client):
+    client, seeded = seeded_manifest_client
+
+    resp = client.get("/api/platform/export-manifest?confirmed_only=true")
+    assert resp.status_code == 200
+    assert "content-disposition" not in {k.lower() for k in resp.headers.keys()}
+
+    manifest = resp.json()
+    assert manifest["schemaVersion"] == "1.0"
+    assert manifest["generatedBy"] == "Small-Fling (Rehydrate)"
+    assert manifest["confirmedOnly"] is True
+    assert manifest["exportedAt"].endswith("Z")
+    # Validate ISO-8601 UTC timestamp parses cleanly
+    datetime.fromisoformat(manifest["exportedAt"].replace("Z", "+00:00"))
+
+    # All 7 seeded platform projects are included and sorted alphabetically
+    project_keys = list(manifest["projects"].keys())
+    assert project_keys == sorted(project_keys)
+    assert manifest["totalProjects"] == 7
+    assert project_keys == [
+        "astro-ui",
+        "common-ui",
+        "entity-upgrader",
+        "insurance-app",
+        "insurance-provider-adapter",
+        "life-product-config",
+        "mock-ipa",
+    ]
+
+    # Confirmed-only totals strictly exclude all 3 unconfirmed rows
+    confirmed_items = [
+        seeded["cui_alert"],
+        seeded["cui_button"],
+        seeded["ia_api"],
+        seeded["ia_quote"],
+        seeded["mipa_route"],
+    ]
+    assert manifest["totalFiles"] == len(confirmed_items)
+    assert manifest["totalLines"] == sum(x["lines"] for x in confirmed_items)
+    assert manifest["totalBytes"] == sum(x["bytes"] for x in confirmed_items)
+
+    # Verify Common UI normalization, sorting, exact attributes, and exclusion of DraftModal.tsx
+    cui = manifest["projects"]["common-ui"]
+    assert cui["platformId"] == "common-ui"
+    assert cui["displayName"] == "Common UI"
+    assert "CommonUI" in cui["aliases"]
+    assert cui["fileCount"] == 2
+    assert list(cui["files"].keys()) == [
+        "src/components/Alert.tsx",
+        "src/components/Button.tsx",
+    ]
+    assert "src/components/DraftModal.tsx" not in cui["files"]
+
+    btn = cui["files"]["src/components/Button.tsx"]
+    assert btn["lines"] == seeded["cui_button"]["lines"]
+    assert btn["bytes"] == seeded["cui_button"]["bytes"]
+    assert btn["chars"] == seeded["cui_button"]["chars"]
+    assert btn["sha256"] == seeded["cui_button"]["sha256"]
+    assert btn["confirmedAt"] == "2026-12-29T18:10:00Z"
+    assert btn["normalized_path"] == r"C:\DevCode\CommonUI\src\components\Button.tsx"
+
+    # Verify Insurance App normalization, sorting, and exclusion of InProgress.tsx
+    ia = manifest["projects"]["insurance-app"]
+    assert ia["fileCount"] == 2
+    assert list(ia["files"].keys()) == [
+        "src/api/client.ts",
+        "src/hooks/useQuote.ts",
+    ]
+    assert "src/pages/InProgress.tsx" not in ia["files"]
+    # Already-clean relative path does not duplicate `normalized_path`; prefixed path retains it
+    assert "normalized_path" not in ia["files"]["src/api/client.ts"]
+    assert ia["files"]["src/hooks/useQuote.ts"]["normalized_path"] == r"C:\Projects\InsuranceApp\src\hooks\useQuote.ts"
+
+    # Verify Mock IPA normalization & exclusion of pending.ts
+    mipa = manifest["projects"]["mock-ipa"]
+    assert mipa["fileCount"] == 1
+    assert list(mipa["files"].keys()) == ["src/routes/quote.ts"]
+    assert mipa["files"]["src/routes/quote.ts"]["sha256"] == seeded["mipa_route"]["sha256"]
+    assert mipa["files"]["src/routes/quote.ts"]["confirmedAt"] == "2026-12-29T18:30:00Z"
+
+    # Global POSIX invariant across EVERY exported file key
+    for proj_obj in manifest["projects"].values():
+        keys = list(proj_obj["files"].keys())
+        assert keys == sorted(keys)
+        for rel_key in keys:
+            assert "\\" not in rel_key
+            assert not re.match(r"^[A-Za-z]:", rel_key)
+            assert not rel_key.startswith("/")
+            assert not rel_key.lower().startswith(("devcode/", "projects/", "commonui/", "insuranceapp/", "mockinsuranceprovideradapter/"))
+
+
+def test_export_manifest_query_variants_platform_filter_sha256_and_download(seeded_manifest_client):
+    client, seeded = seeded_manifest_client
+
+    # 1. Single platform filter: `platform_id=common-ui`
+    r_cui = client.get("/api/platform/export-manifest?platform_id=common-ui&confirmed_only=true")
+    assert r_cui.status_code == 200
+    m_cui = r_cui.json()
+    assert m_cui["totalProjects"] == 1
+    assert list(m_cui["projects"].keys()) == ["common-ui"]
+    assert m_cui["totalFiles"] == 2
+    assert m_cui["totalLines"] == seeded["cui_alert"]["lines"] + seeded["cui_button"]["lines"]
+    assert m_cui["totalBytes"] == seeded["cui_alert"]["bytes"] + seeded["cui_button"]["bytes"]
+    assert m_cui["projects"]["common-ui"]["displayName"] == "Common UI"
+
+    # 2. `include_sha256=false` omits `sha256` while preserving `lines`, `bytes`, `chars`, `confirmedAt`
+    r_no_sha = client.get("/api/platform/export-manifest?platform_id=common-ui&include_sha256=false")
+    assert r_no_sha.status_code == 200
+    btn_no_sha = r_no_sha.json()["projects"]["common-ui"]["files"]["src/components/Button.tsx"]
+    assert "sha256" not in btn_no_sha
+    assert btn_no_sha["lines"] == seeded["cui_button"]["lines"]
+    assert btn_no_sha["bytes"] == seeded["cui_button"]["bytes"]
+    assert btn_no_sha["chars"] == seeded["cui_button"]["chars"]
+    assert btn_no_sha["confirmedAt"] == "2026-12-29T18:10:00Z"
+
+    # 3. `confirmed_only=false` includes unconfirmed rows as well
+    r_inc_unconf = client.get("/api/platform/export-manifest?platform_id=common-ui&confirmed_only=false")
+    assert r_inc_unconf.status_code == 200
+    m_unconf = r_inc_unconf.json()
+    assert m_unconf["confirmedOnly"] is False
+    assert m_unconf["totalFiles"] == 3
+    assert list(m_unconf["projects"]["common-ui"]["files"].keys()) == [
+        "src/components/Alert.tsx",
+        "src/components/Button.tsx",
+        "src/components/DraftModal.tsx",
+    ]
+
+    # 4. `download=true` returns `application/json` + attachment Content-Disposition header
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    r_dl_all = client.get("/api/platform/export-manifest?confirmed_only=true&download=true")
+    assert r_dl_all.status_code == 200
+    assert r_dl_all.headers["content-type"].startswith("application/json")
+    cd_all = r_dl_all.headers.get("content-disposition", "")
+    assert cd_all == f'attachment; filename="rehydrate_acquired_manifest_all_{today_utc}.json"'
+    dl_payload = json.loads(r_dl_all.text)
+    assert dl_payload["schemaVersion"] == "1.0"
+    assert dl_payload["totalFiles"] == 5
+
+    r_dl_cui = client.get("/api/platform/export-manifest?platform_id=common-ui&confirmed_only=true&download=true")
+    assert r_dl_cui.status_code == 200
+    assert r_dl_cui.headers["content-type"].startswith("application/json")
+    cd_cui = r_dl_cui.headers.get("content-disposition", "")
+    assert re.match(
+        r'^attachment; filename="rehydrate_acquired_manifest_common-ui_\d{4}-\d{2}-\d{2}\.json"$',
+        cd_cui,
+    )
+    assert json.loads(r_dl_cui.text)["totalFiles"] == 2
+
+    # 5. Unknown platform_id returns 404
+    assert client.get("/api/platform/export-manifest?platform_id=unknown-platform").status_code == 404
