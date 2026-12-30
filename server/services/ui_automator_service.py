@@ -3112,7 +3112,9 @@ async def scan_bundle_map_pages(
             pass
         try:
             disp_w, disp_h = await get_display_dimensions(ser, disp_id)
-            fx = int(round(disp_w * 0.45))
+            # Park the Android desktop mouse pointer safely in the far-right interior canvas
+            # (away from the left line-number gutter AND separator channel, left of the scrollbar!)
+            fx = int(round(disp_w * 0.85))
             fy = int(round(disp_h * 0.48))
             await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id, focus_coords=[fx, fy])
             await run_adb_shell(f"input {disp_pfx}tap {fx} {fy}", ser, timeout=2.0)
@@ -3445,6 +3447,58 @@ async def scan_bundle_map_pages(
         cur_top = int(cur_probe.get("top_line") or 0)
         cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_probe.get("bottom_line") or 0)
         cur_bot = int(cur_probe.get("bottom_line") or cur_safe_bot)
+
+        # `_map.md` ALWAYS has visible line numbers (never a 0-gutter minified code page).
+        # If the fast probe returned `cur_top <= 0` (e.g. transient overlay or cursor occlusion),
+        # immediately fall back to full `scan_map_frame_fast` before refusing to record a phantom 0..0 page!
+        if cur_top <= 0:
+            try:
+                fb_full = await asyncio.to_thread(
+                    scan_map_frame_fast,
+                    frame_path_str or cur_img,
+                    1 if step_iter == 1 else 0,
+                    resolved_title_name,
+                    frame_id,
+                    cand_pg_num,
+                )
+                fb_rows = [r for r in (fb_full.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
+                fb_top = int(fb_full.get("top_line") or (fb_rows[0]["line_number"] if fb_rows else 0))
+                fb_bot = int(fb_full.get("bottom_line") or (fb_rows[-1]["line_number"] if fb_rows else 0))
+                if fb_top > 0 and fb_bot >= fb_top:
+                    cur_top = fb_top
+                    cur_bot = fb_bot
+                    cur_safe_bot = int(fb_full.get("safe_bottom_line") or fb_bot)
+                    cur_probe.update({
+                        "ok": True,
+                        "top_line": cur_top,
+                        "safe_bottom_line": cur_safe_bot,
+                        "bottom_line": cur_bot,
+                        "has_codescan_map_start": bool(fb_full.get("has_codescan_map_start")),
+                        "has_codescan_map_end": bool(fb_full.get("has_codescan_map_end")),
+                        "codescan_map_end_line": int(fb_full.get("codescan_map_end_line") or 0),
+                        "full_ocr_result": fb_full,
+                    })
+                    act_log.append(
+                        f"[Bundle Map] Fast gutter probe returned 0 on Pg {cand_pg_num}; recovered L{cur_top}..L{cur_bot} via full map scan fallback"
+                    )
+            except Exception as fb_err:
+                act_log.append(f"[Bundle Map] Full scan fallback note on Pg {cand_pg_num}: {fb_err}")
+
+        if cur_top <= 0 or cur_bot <= 0:
+            if saved_fp is not None:
+                try:
+                    saved_fp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            stalls += 1
+            act_log.append(
+                f"[Bundle Map] Refusing to record unreadable 0-gutter map page Pg {cand_pg_num} (stall {stalls}/3)"
+            )
+            if stalls >= 3:
+                stop_gate_reason = "gutter_unreadable_stall"
+                break
+            await _focus_editor_body()
+            continue
 
         # Observe flip error BEFORE rollback so map paging immediately calibrates `step_bias`
         if step_iter > 1 and planned_map_target_top > 0 and cur_top > 0:
@@ -4242,7 +4296,9 @@ async def inspect_bundle_map_with_retry(
             + (15 if res.get("parse_mode") in ("strict_json", "json_strict") else 0)
             + int(cov_pct * 0.2)
         )
-        if score > best_score:
+        # Use `>=` so tied failed attempts keep the latest attempt whose PNGs actually exist on disk
+        # (prevents returning Attempt 1's frame metadata after Attempt 2 cleared/overwrote `p0_map_*_pg*.png`!).
+        if score >= best_score:
             best_score = score
             best_res = res
 
@@ -4269,6 +4325,17 @@ async def inspect_bundle_map_with_retry(
             await asyncio.sleep(wait_s)
 
     if best_res:
+        # Filter out any ghost map_frames whose PNGs were deleted by a later retry so the UI never displays broken <img> icons
+        raw_mf = best_res.get("map_frames")
+        if isinstance(raw_mf, list) and raw_mf:
+            live_mf = [
+                mf for mf in raw_mf
+                if isinstance(mf, dict) and (not mf.get("file_path") or Path(str(mf["file_path"])).exists())
+            ]
+            if len(live_mf) != len(raw_mf):
+                best_res["map_frames"] = live_mf
+                best_res["map_frames_captured"] = len(live_mf)
+                best_res["pages_scanned"] = len(live_mf)
         best_res["attempts"] = eff_max
         return best_res
     return {

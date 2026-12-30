@@ -699,7 +699,7 @@ async def run_decoupled_part_capture_group(
             return False
         if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
             return False
-        if getattr(state, "capture_loop_running", True) is False:
+        if _should_stop_g3():
             return False
 
         inline_recovery_attempts += 1
@@ -1307,7 +1307,7 @@ async def run_decoupled_part_capture_group(
         if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
             stop_reason = "project_deleted"
             break
-        if getattr(state, "capture_loop_running", True) is False and step_iter > 1:
+        if _should_stop_g3() and step_iter > 1:
             stop_reason = "stopped_by_user"
             break
 
@@ -2789,10 +2789,14 @@ async def run_decoupled_part_capture_group(
             eof_reached = True
             stop_reason = "target_total_lines_eof_reached"
             break
+        # Do NOT break prematurely via offline-icon allowance while the final `_map.md` file's
+        # `CODESCAN_FILE_END` (`max_idx_end`) has not even scrolled into view yet (`cur_bot < max_idx_end`)!
+        eof_past_last_file_end = bool(max_idx_end <= 0 or cur_bot >= max_idx_end)
         if (
             not is_wrap_cont
             and has_valid_start_coverage
             and target_total_lines > 0
+            and eof_past_last_file_end
             and (cur_bot >= target_total_lines - 4 or (max_idx_end > 0 and cur_bot >= max_idx_end))
         ):
             off_chk2 = await asyncio.to_thread(detect_offline_editor_overlay, snap, False)
@@ -2814,6 +2818,35 @@ async def run_decoupled_part_capture_group(
                     max_index_end_line=max_idx_end,
                 )
                 if is_eof2:
+                    # Credit full `cur_bot` on the confirmed final EOF frame (instead of stopping at `cur_safe_bot` above the Cloud icon)
+                    if cur_bot > effective_bottom and cur_top > 0:
+                        effective_bottom = cur_bot
+                        frame_rec["bottom_line"] = cur_bot
+                        covered_lines.update(range(cur_top, cur_bot + 1))
+                        if cur_bot > frontier_line:
+                            frontier_line = cur_bot
+                        if pid:
+                            try:
+                                await asyncio.to_thread(
+                                    db.save_frame,
+                                    project_id=pid,
+                                    frame_id=fid,
+                                    filename=fn,
+                                    top_line=cur_top,
+                                    bottom_line=cur_bot,
+                                    page_index=page_idx,
+                                    file_size=len(snap),
+                                    status="captured",
+                                    extracted_line_count=0,
+                                    model_used="G3 Decoupled Fast Capture",
+                                    created_at=now_dt.isoformat(),
+                                    arrow_count=last_arrow_count,
+                                    viewport_hash=vp_hash,
+                                    content_hash=content_hash,
+                                    wrap_telemetry=wrap_tel,
+                                )
+                            except Exception:
+                                pass
                     eof_reached = True
                     stop_reason = eof_r2 or "offline_overlay_eof_reached"
                     break

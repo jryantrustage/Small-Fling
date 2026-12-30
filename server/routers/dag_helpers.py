@@ -975,9 +975,14 @@ def _save_dag2_loop_record(
 
 async def _call_run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     fn = _get_orch_attr("run_single_dag_node")
+    if fn is None:
+        try:
+            from routers.orchestration import run_single_dag_node as fn  # type: ignore
+        except Exception:
+            fn = None
     if fn is not None:
         return await fn(node_id, payload)
-    res = await graph_executor.run_single_node(node_id)
+    res = await graph_executor.run_single_node(node_id, payload=payload)
     return res.to_dict()
 
 

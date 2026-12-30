@@ -880,6 +880,71 @@ def compute_editor_code_x_end(img_w: int, x_code_start: int, scale_x: float = 1.
     return max(int(x_code_start) + 16, min(w, w - right_margin))
 
 
+def _detect_android_mouse_pointer_in_probe(
+    probe_strip: np.ndarray,
+    bg_gray: int,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> Tuple[Optional[np.ndarray], List[List[int]]]:
+    """
+    Fast (<1.5ms) detector for a parked Android Desktop monochrome mouse pointer arrow
+    inside the left gutter/separator probe strip (compact near-black core `lum <= max(14, bg-14),
+    sat <= 12` surrounded by a bright neutral-white outline `lum >= 115, sat <= 18`).
+    Returns `(erase_mask_bool_2d, rel_bboxes)` where each bbox is `[x1, y1, x2, y2]` relative to
+    `probe_strip`, so `detect_editor_gutter_geometry()` never lets a parked pointer bridge the
+    14px separator channel and falsely mark a normal dark editor screen as 0-gutter!
+    """
+    if probe_strip is None or probe_strip.size == 0 or probe_strip.ndim != 3:
+        return None, []
+    if bg_gray < 18 or bg_gray > 85:
+        return None, []
+    lum = probe_strip.mean(axis=2)
+    sat = probe_strip.max(axis=2).astype(np.int16) - probe_strip.min(axis=2).astype(np.int16)
+    black_core = ((lum <= max(14.0, float(bg_gray) - 14.0)) & (sat <= 12)).astype(np.uint8)
+    if int(np.count_nonzero(black_core)) < 20:
+        return None, []
+
+    nl, labels, stats, _ = cv2.connectedComponentsWithStats(black_core)
+    if nl <= 1:
+        return None, []
+
+    min_area = max(18, int(round(20 * scale_x * scale_y)))
+    max_w = max(24, int(round(44 * scale_x)))
+    max_h = max(26, int(round(50 * scale_y)))
+    k_sz = max(7, int(round(9 * max(scale_x, scale_y))) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sz, k_sz))
+    rim_kernel = np.ones((5, 5), dtype=np.uint8)
+
+    combined_mask = np.zeros(probe_strip.shape[:2], dtype=bool)
+    bboxes: List[List[int]] = []
+
+    for lbl in range(1, nl):
+        bx, by, bw, bh, area = stats[lbl]
+        if area < min_area or bw > max_w or bh > max_h:
+            continue
+        comp_mask = (labels == lbl).astype(np.uint8)
+        dil = cv2.dilate(comp_mask, kernel, iterations=1) > 0
+        white_rim = dil & (lum >= 115.0) & (sat <= 18)
+        if int(np.count_nonzero(white_rim)) < 16:
+            continue
+        rim_halo = cv2.dilate(white_rim.astype(np.uint8), rim_kernel, iterations=1) > 0
+        erase_mask = (
+            (comp_mask > 0)
+            | ((dil | rim_halo) & (sat <= 16) & (np.abs(lum - float(bg_gray)) >= 6.0))
+            | (dil & (sat <= 20) & ((lum >= 100.0) | (lum <= 22.0)))
+        )
+        combined_mask |= erase_mask
+        ys_m, xs_m = np.where(erase_mask)
+        if len(xs_m) > 0:
+            bboxes.append([int(xs_m.min()), int(ys_m.min()), int(xs_m.max()), int(ys_m.max())])
+        else:
+            bboxes.append([int(bx), int(by), int(bx + bw), int(by + bh)])
+
+    if not bboxes:
+        return None, []
+    return combined_mask, bboxes
+
+
 def detect_editor_gutter_geometry(
     img: np.ndarray,
     scale_x: float = 1.0,
@@ -897,13 +962,14 @@ def detect_editor_gutter_geometry(
          `code_left_x` is measured directly from the first code ink column (e.g. x=88 on 1280x1024),
          `x_code_start` is placed safely to the left of `code_left_x` (never clipping col-0 chars),
          and `gutter_right`/`gx_ink_x2` stay strictly left of `code_left_x` (never bleeding into code).
-      4. Saturated outer focus-ring borders (e.g. Teams' 2px orange container outline) are masked out
-         before evaluating gutter achromatic ratio and separator emptiness, and surfaced via
-         `has_outer_focus_ring`.
+      4. Saturated outer focus-ring borders (e.g. Teams' 2px orange container outline) AND parked
+         Android desktop mouse pointer arrows are masked out before evaluating gutter achromatic ratio
+         and separator emptiness, and surfaced via `has_outer_focus_ring` / `mouse_pointer_bboxes`.
     """
     default_geom = {
         "has_gutter_column": False,
         "has_outer_focus_ring": False,
+        "mouse_pointer_bboxes": [],
         "gutter_left": max(14, int(round(30 * scale_x))),
         "gutter_right": max(48, int(round(78 * scale_x))),
         "code_left_x": max(76, int(round(94 * scale_x))),
@@ -961,6 +1027,7 @@ def detect_editor_gutter_geometry(
             "has_gutter_column": False,
             "has_baked_wrap_stamp": True,
             "has_outer_focus_ring": False,
+            "mouse_pointer_bboxes": [],
             "gutter_left": sx1,
             "gutter_right": sx2,
             "code_left_x": int(first_cx),
@@ -979,6 +1046,7 @@ def detect_editor_gutter_geometry(
         bg_gray = int(np.median(probe_gray))
         fg_all = np.abs(probe_gray.astype(np.int16) - bg_gray) > 20
         focus_ring = {"detected": False, "border_cols": [], "border_rows": []}
+        abs_pointer_bboxes: List[List[int]] = []
         if probe_strip.ndim == 3:
             chroma = probe_strip.max(axis=2).astype(np.int16) - probe_strip.min(axis=2).astype(np.int16)
             fg_achrom = fg_all & (chroma <= 24)
@@ -992,6 +1060,15 @@ def detect_editor_gutter_geometry(
                 for r_idx in focus_ring["border_rows"]:
                     fg_all[r_idx, :] = False
                     fg_achrom[r_idx, :] = False
+            # Mask any parked Android mouse pointer arrow spanning the gutter or separator channel
+            ptr_mask, ptr_rel_bboxes = _detect_android_mouse_pointer_in_probe(
+                probe_strip, bg_gray, scale_x=scale_x, scale_y=scale_y
+            )
+            if ptr_mask is not None:
+                fg_all = fg_all & (~ptr_mask)
+                fg_achrom = fg_achrom & (~ptr_mask)
+                for px1, py1, px2, py2 in ptr_rel_bboxes:
+                    abs_pointer_bboxes.append([px1, ed_top + py1, px2, ed_top + py2])
         else:
             fg_achrom = fg_all
 
@@ -1054,6 +1131,7 @@ def detect_editor_gutter_geometry(
             return {
                 "has_gutter_column": True,
                 "has_outer_focus_ring": has_outer_focus_ring,
+                "mouse_pointer_bboxes": abs_pointer_bboxes,
                 "gutter_left": int(gutter_left),
                 "gutter_right": int(found_gr),
                 "code_left_x": int(code_left_x),
@@ -1089,6 +1167,7 @@ def detect_editor_gutter_geometry(
         return {
             "has_gutter_column": False,
             "has_outer_focus_ring": has_outer_focus_ring,
+            "mouse_pointer_bboxes": abs_pointer_bboxes,
             "gutter_left": int(gx_ink_x1),
             "gutter_right": int(gutter_right),
             "code_left_x": int(code_left_x),

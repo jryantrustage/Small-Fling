@@ -619,36 +619,35 @@ def _erase_blinking_caret_inplace(body_bgr: np.ndarray, bg_bgr: np.ndarray, scal
     return erased
 
 
-def _erase_android_mouse_pointer_inplace(
+def _detect_and_erase_android_mouse_pointers_inplace(
     body_bgr: np.ndarray,
     bg_bgr: np.ndarray,
     *,
     scale_x: float = 1.0,
     scale_y: float = 1.0,
-) -> int:
+) -> List[Tuple[int, int, int, int]]:
     """
-    Detects and erases a parked Android Desktop monochrome mouse pointer arrow
-    (compact 12..44px x 14..50px solid near-black core `lum <= 14, sat <= 12` surrounded
-    by a crisp neutral-white outline `lum >= 115, sat <= 18`) in-place before row banding
-    and OCR. Strictly preserves colored syntax text (`sat >= 22`) so adjacent orange JSON
-    strings, green numbers, and blue headings remain intact while preventing the pointer
-    from bridging two adjacent rows into one garbled band!
+    Detects and erases parked Android Desktop monochrome mouse pointer arrows in-place
+    and returns their relative bounding boxes `[(x1, y1, x2, y2), ...]` inside `body_bgr`.
+    Strictly preserves colored syntax text (`sat >= 22`) so adjacent orange JSON strings,
+    green numbers, and blue headings remain intact while preventing the pointer from
+    bridging rows or poisoning the gutter separator channel.
     """
     if body_bgr is None or body_bgr.size == 0:
-        return 0
+        return []
     # Only applies to dark-mode editors whose background is dark gray (`bg_lum >= 20`)
     bg_lum = float(np.mean(bg_bgr))
     if bg_lum < 18.0 or bg_lum > 85.0:
-        return 0
+        return []
     lum = body_bgr.mean(axis=2)
     sat = body_bgr.max(axis=2).astype(np.int16) - body_bgr.min(axis=2).astype(np.int16)
     black_core = ((lum <= max(14.0, bg_lum - 14.0)) & (sat <= 12)).astype(np.uint8)
     if int(np.count_nonzero(black_core)) < 20:
-        return 0
+        return []
 
     nl, labels, stats, _ = cv2.connectedComponentsWithStats(black_core)
     if nl <= 1:
-        return 0
+        return []
 
     min_area = max(18, int(round(20 * scale_x * scale_y)))
     max_w = max(24, int(round(44 * scale_x)))
@@ -656,10 +655,10 @@ def _erase_android_mouse_pointer_inplace(
     bg_u8 = np.clip(np.round(bg_bgr), 0, 255).astype(np.uint8)
     k_sz = max(7, int(round(9 * max(scale_x, scale_y))) | 1)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sz, k_sz))
-    erased = 0
+    bboxes: List[Tuple[int, int, int, int]] = []
 
     for lbl in range(1, nl):
-        _, _, bw, bh, area = stats[lbl]
+        bx, by, bw, bh, area = stats[lbl]
         if area < min_area or bw > max_w or bh > max_h:
             continue
         comp_mask = (labels == lbl).astype(np.uint8)
@@ -677,8 +676,133 @@ def _erase_android_mouse_pointer_inplace(
             | (dil & (sat <= 20) & ((lum >= 100.0) | (lum <= 22.0)))
         )
         body_bgr[erase_mask] = bg_u8
-        erased += 1
-    return erased
+        ys_m, xs_m = np.where(erase_mask)
+        if len(xs_m) > 0:
+            bboxes.append((int(xs_m.min()), int(ys_m.min()), int(xs_m.max()), int(ys_m.max())))
+        else:
+            bboxes.append((int(bx), int(by), int(bx + bw), int(by + bh)))
+    return bboxes
+
+
+def _erase_android_mouse_pointer_inplace(
+    body_bgr: np.ndarray,
+    bg_bgr: np.ndarray,
+    *,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> int:
+    """
+    Detects and erases a parked Android Desktop monochrome mouse pointer arrow
+    (compact 12..44px x 14..50px solid near-black core `lum <= 14, sat <= 12` surrounded
+    by a crisp neutral-white outline `lum >= 115, sat <= 18`) in-place before row banding
+    and OCR. Strictly preserves colored syntax text (`sat >= 22`) so adjacent orange JSON
+    strings, green numbers, and blue headings remain intact while preventing the pointer
+    from bridging two adjacent rows into one garbled band!
+    """
+    return len(
+        _detect_and_erase_android_mouse_pointers_inplace(
+            body_bgr, bg_bgr, scale_x=scale_x, scale_y=scale_y
+        )
+    )
+
+
+def _reconcile_occluded_gutter_rows(
+    row_slots: List[Optional[int]],
+    band_cys: List[float],
+    rm_to_raw_gut: Dict[int, int],
+    above_offline_flags: List[bool],
+    gutter_pointer_y_ranges: List[Tuple[float, float]],
+    pitch_y: float = 27.0,
+) -> Tuple[List[Optional[int]], int]:
+    """
+    Prevents a gutter digit occluded/erased by a parked mouse pointer (e.g. digit `5` erased
+    while digits `4` and `6` remain crisp) from being misclassified as a soft-wrapped
+    continuation row — which would otherwise shift all preceding lines by +1 (`top_line=2`
+    instead of `1`) and concatenate line 5 onto line 4!
+
+    Two exact proofs:
+      1. Bracketing missing-number proof: between any two consecutive recognized gutter anchors
+         `(r_a, n_a)` and `(r_b, n_b)` with `n_b > n_a`, if `(n_b - n_a - 1)` exceeds the number
+         of currently anchored rows strictly between them, the missing logical line count MUST
+         come from the un-anchored rows between `r_a` and `r_b` (promoted 1-to-1 when counts match,
+         or prioritized by overlap with `gutter_pointer_y_ranges`).
+      2. Edge pointer-overlap proof: an un-anchored row outside the recognized anchor bracket
+         whose `cy` directly overlaps a detected mouse pointer in the gutter column is promoted.
+    """
+    n_rows = len(row_slots)
+    if n_rows == 0:
+        return list(row_slots), 0
+
+    promoted: set[int] = set()
+    pad_y = max(6.0, 0.35 * float(pitch_y or 27.0))
+
+    def _overlaps_gutter_pointer(cy_v: float) -> bool:
+        return any((py1 - pad_y) <= cy_v <= (py2 + pad_y) for py1, py2 in gutter_pointer_y_ranges)
+
+    def _dist_to_gutter_pointer(cy_v: float) -> float:
+        if not gutter_pointer_y_ranges:
+            return 1e9
+        return min(
+            0.0 if py1 <= cy_v <= py2 else min(abs(cy_v - py1), abs(cy_v - py2))
+            for py1, py2 in gutter_pointer_y_ranges
+        )
+
+    anchors = sorted(
+        [(idx, int(num)) for idx, num in rm_to_raw_gut.items() if 0 <= idx < n_rows and int(num) > 0],
+        key=lambda kv: kv[0],
+    )
+
+    # 1. Bracketing missing-number proof across consecutive recognized gutter anchors
+    for ai in range(len(anchors) - 1):
+        r_a, n_a = anchors[ai]
+        r_b, n_b = anchors[ai + 1]
+        if r_b <= r_a + 1 or n_b <= n_a:
+            continue
+        # Guard against single-row OCR typo spikes (e.g. `14` misread as `141`)
+        if (n_b - n_a) > (r_b - r_a):
+            continue
+        k_anchored_between = sum(1 for r in range(r_a + 1, r_b) if row_slots[r] is not None)
+        unanchored_between = [
+            r for r in range(r_a + 1, r_b)
+            if row_slots[r] is None and (r < len(above_offline_flags) and above_offline_flags[r])
+        ]
+        missing_logical = (n_b - n_a - 1) - k_anchored_between
+        if missing_logical <= 0 or not unanchored_between:
+            continue
+        if missing_logical >= len(unanchored_between):
+            promoted.update(unanchored_between)
+        else:
+            # Prefer rows overlapping a detected gutter mouse pointer, then closest to pointer
+            ranked = sorted(
+                unanchored_between,
+                key=lambda r: (0 if _overlaps_gutter_pointer(band_cys[r]) else 1, _dist_to_gutter_pointer(band_cys[r]), r),
+            )
+            promoted.update(ranked[:missing_logical])
+
+    # 2. Edge pointer-overlap proof (mouse pointer sitting on top-most or bottom-most guttered row)
+    if gutter_pointer_y_ranges:
+        first_anchor_r = anchors[0][0] if anchors else n_rows
+        last_anchor_r = anchors[-1][0] if anchors else -1
+        for r in range(n_rows):
+            if row_slots[r] is not None or r in promoted:
+                continue
+            if not (r < len(above_offline_flags) and above_offline_flags[r]):
+                continue
+            if (r < first_anchor_r or r > last_anchor_r) and _overlaps_gutter_pointer(band_cys[r]):
+                promoted.add(r)
+
+    if not promoted:
+        return list(row_slots), 0
+
+    new_slots: List[Optional[int]] = []
+    next_slot = 0
+    for r in range(n_rows):
+        if row_slots[r] is not None or r in promoted:
+            new_slots.append(next_slot)
+            next_slot += 1
+        else:
+            new_slots.append(None)
+    return new_slots, len(promoted)
 
 
 def _split_oversized_row_bands(
@@ -1231,10 +1355,22 @@ def scan_map_frame_fast(
     )
     char_pitch_x = 11.51 * scale_x
 
-    # Erase any parked Android mouse pointer arrow AND pure-monochrome blinking Teams cursor caret (`|`)
-    # from the code body BEFORE ink projection/OCR so neither can bridge adjacent rows or corrupt text!
-    body_clean_roi = img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end]
-    _erase_android_mouse_pointer_inplace(body_clean_roi, bg_bgr, scale_x=scale_x, scale_y=scale_y)
+    # Erase any parked Android mouse pointer arrow across BOTH gutter and code body (`0 : x_code_end`)
+    # AND pure-monochrome blinking Teams cursor caret (`|`) from the code body BEFORE ink projection/OCR
+    # so neither can bridge adjacent rows, poison gutter geometry, or corrupt text!
+    full_clean_y2 = min(h, h - int(round(86 * scale_y)))
+    erased_ptr_rel = _detect_and_erase_android_mouse_pointers_inplace(
+        img_bgr[body_y1:full_clean_y2, 0:x_code_end], bg_bgr, scale_x=scale_x, scale_y=scale_y
+    )
+    gutter_pointer_y_ranges: List[Tuple[float, float]] = [
+        (float(body_y1 + py1), float(body_y1 + py2))
+        for (px1, py1, px2, py2) in erased_ptr_rel
+        if px1 < x_code_start
+    ]
+    for gpb in (geom.get("mouse_pointer_bboxes") or []):
+        if isinstance(gpb, (list, tuple)) and len(gpb) >= 4 and int(gpb[0]) < x_code_start:
+            gutter_pointer_y_ranges.append((float(gpb[1]), float(gpb[3])))
+    body_clean_roi = img_bgr[body_y1:full_clean_y2, x_code_start:x_code_end]
     _erase_blinking_caret_inplace(body_clean_roi, bg_bgr, scale_y=scale_y)
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
 
@@ -1475,23 +1611,42 @@ def scan_map_frame_fast(
                 rm_to_raw_gut[rm_i] = g_num
 
     # Assign monotonic logical-slot index (0, 1, 2, ...) ONLY to non-wrapped rows
-    logical_slot_of_rm: Dict[int, int] = {}
-    is_wrapped_rm: Dict[int, bool] = {}
+    initial_slots: List[Optional[int]] = []
+    above_flags: List[bool] = []
+    rm_cys: List[float] = []
     next_slot = 0
     for rm_idx, rm in enumerate(row_meta):
+        rm_cys.append(float(rm["cy"]))
+        above_flags.append(bool(rm["above_offline_gutter"]))
         if rm["above_offline_gutter"]:
             if rm["has_gutter_ink"]:
-                logical_slot_of_rm[rm_idx] = next_slot
-                is_wrapped_rm[rm_idx] = False
+                initial_slots.append(next_slot)
                 next_slot += 1
             else:
-                # Zero gutter ink above the Cloud/Offline icon => soft-wrapped continuation row!
-                is_wrapped_rm[rm_idx] = True
+                # Zero gutter ink above the Cloud/Offline icon => soft-wrapped continuation (unless pointer-occluded)
+                initial_slots.append(None)
         else:
             # Below `offline_gutter_y`, gutter is obscured by Cloud/Offline icon; check if continuation later
-            logical_slot_of_rm[rm_idx] = next_slot
-            is_wrapped_rm[rm_idx] = False
+            initial_slots.append(next_slot)
             next_slot += 1
+
+    # Reconcile any gutter digit occluded by a parked mouse pointer (e.g. digit 5 erased between 4 and 6)
+    reconciled_slots, _ = _reconcile_occluded_gutter_rows(
+        initial_slots,
+        rm_cys,
+        rm_to_raw_gut,
+        above_flags,
+        gutter_pointer_y_ranges,
+        pitch_y=pitch_y,
+    )
+    logical_slot_of_rm: Dict[int, int] = {}
+    is_wrapped_rm: Dict[int, bool] = {}
+    for rm_idx, sl_val in enumerate(reconciled_slots):
+        if sl_val is not None:
+            logical_slot_of_rm[rm_idx] = sl_val
+            is_wrapped_rm[rm_idx] = False
+        else:
+            is_wrapped_rm[rm_idx] = True
 
     # Consensus solve `base_ln = g_num - logical_slot` across all gutter-anchored rows (100% immune to wrapped rows & single OCR glitches!)
     base_candidates: List[int] = [
@@ -2096,12 +2251,20 @@ def probe_map_gutter_bounds_fast(
 
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
     bg_bgr = np.median(body_slice.reshape(-1, 3), axis=0)
-    _erase_android_mouse_pointer_inplace(
-        img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end],
+    probe_ptr_rel = _detect_and_erase_android_mouse_pointers_inplace(
+        img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), 0:x_code_end],
         bg_bgr,
         scale_x=scale_x,
         scale_y=scale_y,
     )
+    probe_gutter_ptr_y: List[Tuple[float, float]] = [
+        (float(body_y1 + py1), float(body_y1 + py2))
+        for (px1, py1, px2, py2) in probe_ptr_rel
+        if px1 < x_code_start
+    ]
+    for gpb in (geom.get("mouse_pointer_bboxes") or []):
+        if isinstance(gpb, (list, tuple)) and len(gpb) >= 4 and int(gpb[0]) < x_code_start:
+            probe_gutter_ptr_y.append((float(gpb[1]), float(gpb[3])))
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
     has_wide_offline = _detect_monochrome_wide_offline_pill(
         img_bgr,
@@ -2259,30 +2422,62 @@ def probe_map_gutter_bounds_fast(
         if len(c_xs) > 0:
             prev_indent_px = cur_indent_px
 
-    # Select at most 6 evenly spread anchor gutter digits (top 2, mid 2, bottom 2) for ~45ms batched recognition!
+    # Select evenly spread anchor gutter digits (top 2, mid 2, bottom 2) PLUS bracketing anchors
+    # immediately above & below any un-anchored band overlapping a gutter mouse pointer so
+    # `_reconcile_occluded_gutter_rows` ALWAYS detects and restores occluded gutter numbers!
     if len(anchored_bands) <= 6:
         sample_anchors = anchored_bands
     else:
         mid = len(anchored_bands) // 2
-        sample_idxs = sorted({0, 1, max(0, mid - 1), mid, len(anchored_bands) - 2, len(anchored_bands) - 1})
-        sample_anchors = [anchored_bands[i] for i in sample_idxs]
+        sample_idxs = {0, 1, max(0, mid - 1), mid, len(anchored_bands) - 2, len(anchored_bands) - 1}
+        if probe_gutter_ptr_y:
+            anch_band_positions = [ab[0] for ab in anchored_bands]
+            pad_p = max(8.0, 0.4 * pitch_y)
+            for idx_u, sl_u in enumerate(row_slots):
+                if sl_u is None and band_cys[idx_u] < offline_gutter_y:
+                    if any((py1 - pad_p) <= band_cys[idx_u] <= (py2 + pad_p) for py1, py2 in probe_gutter_ptr_y):
+                        prev_ai = max((i for i, bpos in enumerate(anch_band_positions) if bpos < idx_u), default=None)
+                        next_ai = min((i for i, bpos in enumerate(anch_band_positions) if bpos > idx_u), default=None)
+                        if prev_ai is not None:
+                            sample_idxs.add(prev_ai)
+                        if next_ai is not None:
+                            sample_idxs.add(next_ai)
+        sample_anchors = [anchored_bands[i] for i in sorted(sample_idxs)]
 
     gut_crops = [
         _preprocess_dark_row_for_rec(img_bgr[sy1:sy2, gx1:gx2], bg_bgr, target_h=32)
         for (_, sy1, sy2, gx1, gx2) in sample_anchors
     ]
     raw_pairs: List[Tuple[int, int]] = []
-    base_candidates: List[int] = []
+    rm_to_raw_gut_probe: Dict[int, int] = {}
     if gut_crops:
         raw_g, _ = rec_fn(gut_crops)
         for (rm_i, _, _, _, _), g_item in zip(sample_anchors, raw_g or []):
             cleaned = _clean_gutter_digits(str(g_item[0] or ""))
             if _RE_GUTTER_DIGITS.match(cleaned):
                 g_num = int(cleaned)
-                slot = row_slots[rm_i]
-                if 0 < g_num < 500000 and slot is not None:
-                    base_candidates.append(g_num - slot)
+                if 0 < g_num < 500000:
+                    rm_to_raw_gut_probe[rm_i] = g_num
                     raw_pairs.append((int(round(band_cys[rm_i])), g_num))
+
+    # Reconcile any gutter digit occluded by a parked mouse pointer BEFORE solving `base_ln`
+    above_flags_probe = [bool(cy < offline_gutter_y) for cy in band_cys]
+    row_slots, promoted_cnt = _reconcile_occluded_gutter_rows(
+        row_slots,
+        band_cys,
+        rm_to_raw_gut_probe,
+        above_flags_probe,
+        probe_gutter_ptr_y,
+        pitch_y=pitch_y,
+    )
+    if promoted_cnt > 0:
+        wrapped_rows = max(0, wrapped_rows - promoted_cnt)
+
+    base_candidates: List[int] = [
+        g_num - int(row_slots[rm_i])
+        for rm_i, g_num in rm_to_raw_gut_probe.items()
+        if rm_i < len(row_slots) and row_slots[rm_i] is not None
+    ]
 
     base_ln: Optional[int] = None
     if base_candidates:
@@ -2895,7 +3090,9 @@ def reconcile_stitched_map_lines_with_schema(
         if not txt:
             continue
         low = txt.lower()
-        if "generated by" in low and gen_by:
+        if ln == 1 and txt.lstrip().startswith("#") and "(bundle map)" in low and proj_name:
+            out[ln] = f"# {proj_name} (Bundle Map)"
+        elif "generated by" in low and gen_by:
             out[ln] = f"> **Generated by {gen_by}** | {gen_at}" if gen_at else f"> **Generated by {gen_by}**"
         elif "total parts:" in low and tot_parts > 0:
             out[ln] = f"> Total Parts: **{tot_parts}** | Total Project Files: **{tot_files:,}**" if tot_files >= 1000 else f"> Total Parts: **{tot_parts}** | Total Project Files: **{tot_files}**"

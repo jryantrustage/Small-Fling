@@ -2045,6 +2045,7 @@ class PartMetadataScanNode(BaseDagNode):
                     "audit": audit_report,
                     "map_integrity_passed": map_integrity_passed,
                     "map_integrity_gate": map_integrity_gate,
+                    "master_diff_summary": master_diff_summary,
                     "bundle_map_summary": bundle_map_summary,
                     "total_parts": total_parts,
                     "verified_parts_count": verified_cnt,
