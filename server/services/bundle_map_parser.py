@@ -2349,12 +2349,26 @@ def resolve_bundle_map_artifact(
             "captured_at": str(sf.get("captured_at") or (df["captured_at"] if df else "")),
             "exists": exists_flag,
         })
-    # Fall back to raw disk frames when neither live memory nor snapshot has recorded frames yet
+    # Fall back to raw disk frames, then session DB `frame_images` when neither live memory nor snapshot has recorded frames yet
     if not map_frames and not live_capturing_now:
         for df in disk_frames:
             if df["frame_id"] not in seen_fids:
                 seen_fids.add(df["frame_id"])
                 map_frames.append(df)
+    if not map_frames and not live_capturing_now:
+        try:
+            from services.session_db_manager import session_db_manager
+            db_map_frames = session_db_manager.list_map_frames_for_bundle(
+                bid,
+                resolved_bname,
+                eff_map_fn,
+            )
+            for dbf in db_map_frames:
+                if dbf["frame_id"] not in seen_fids:
+                    seen_fids.add(dbf["frame_id"])
+                    map_frames.append(dbf)
+        except Exception:
+            pass
     map_frames.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
 
     # 3. Build canonical recreated map.json (ONLY from real parsed _map.md parts — NEVER from empty OneDrive folder stubs!)
@@ -2807,6 +2821,23 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             rank += 75
         return (rank, stitched, tot_files, str(sd.get("captured_at") or ""))
 
+    db_map_counts: Dict[str, Tuple[int, str]] = {}
+    try:
+        from services.session_db_manager import session_db_manager
+        db_map_counts = session_db_manager.count_map_frames_by_bundle() or {}
+    except Exception:
+        db_map_counts = {}
+
+    def _lookup_db_map_count(target_bid: str, target_bname: str, target_mfn: str) -> Tuple[int, str]:
+        if target_bid in db_map_counts:
+            return db_map_counts[target_bid]
+        best_cnt, best_ts = 0, ""
+        for k_bid, (k_cnt, k_ts) in db_map_counts.items():
+            if any(_slugs_match(k_bid, c) for c in (target_bid, target_bname, target_mfn) if c):
+                if k_cnt > best_cnt:
+                    best_cnt, best_ts = k_cnt, k_ts
+        return best_cnt, best_ts
+
     consumed_snapshot_paths: set[str] = set()
     consumed_map_files_low: set[str] = set()
 
@@ -2840,13 +2871,16 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             or derive_bundle_map_filename(bname)
         )
         disk_cnt, disk_first_ts = _count_disk_frames_fast((bid, bname, mfn))
+        db_cnt, db_first_ts = _lookup_db_map_count(bid, bname, mfn)
         snap_frames_cnt = int((matched_snap or {}).get("map_frames_count") or 0)
-        frames_cnt = snap_frames_cnt if (matched_snap is not None and snap_frames_cnt > 0) else max(disk_cnt, snap_frames_cnt)
+        frames_cnt = snap_frames_cnt if (matched_snap is not None and snap_frames_cnt > 0) else max(disk_cnt, db_cnt, snap_frames_cnt)
+        frames_cnt = max(frames_cnt, db_cnt)
         map_bytes = int((matched_snap or {}).get("map_size_bytes") or (matched_snap or {}).get("file_size_bytes") or 0)
 
         snap_audit = matched_snap.get("audit") if isinstance(matched_snap, dict) and isinstance(matched_snap.get("audit"), dict) else None
         snap_gap_cnt = int((matched_snap or {}).get("gap_count") or 0)
         pre_gate_val = (matched_snap or {}).get("pre_ocr_gate_passed")
+        already_hydrated_bundle = bool(bm["total_files"] > 0 and bm["parts_count"] > 0)
         summaries[bid] = {
             "bundle_id": bid,
             "bundle_name": str((matched_snap or {}).get("bundle_name") or bname),
@@ -2864,12 +2898,12 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             "total_lines": max(int((matched_snap or {}).get("total_lines") or 0), bm["total_lines"]),
             "total_chars": int((matched_snap or {}).get("total_chars") or 0),
             "total_size_bytes": max(int((matched_snap or {}).get("total_size_bytes") or 0), bm["total_size_bytes"]),
-            "parse_mode": str((matched_snap or {}).get("parse_mode") or ("snapshot" if matched_snap else ("frames_only" if frames_cnt > 0 else "pending"))),
+            "parse_mode": str((matched_snap or {}).get("parse_mode") or ("snapshot" if matched_snap else ("hydrated" if already_hydrated_bundle else ("frames_only" if frames_cnt > 0 else "pending")))),
             "has_snapshot": matched_snap is not None,
             "has_map_frames": frames_cnt > 0,
-            "needs_reocr": bool(matched_snap is None and frames_cnt > 0),
+            "needs_reocr": bool(matched_snap is None and frames_cnt > 0 and not already_hydrated_bundle),
             "audit": snap_audit,
-            "captured_at": str((matched_snap or {}).get("captured_at") or disk_first_ts),
+            "captured_at": str((matched_snap or {}).get("captured_at") or disk_first_ts or db_first_ts),
         }
 
     # Include standalone snapshots whose bundle_id isn't yet in SQLite (skip alias snapshots already consumed above!)

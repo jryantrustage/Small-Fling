@@ -2796,8 +2796,15 @@ class SessionDBManager:
             else "frame_id, thumbnail_mime AS mime, thumbnail_bytes AS data, thumbnail_size AS size, "
             "thumb_width AS width, thumb_height AS height, content_sha256, updated_at"
         )
-        # Try requested session DB first, then default session DB fallback for cross-window review
-        candidate_sids = [sid] + ([DEFAULT_SESSION_ID] if sid != DEFAULT_SESSION_ID else [])
+        # Try requested session DB first, then default session DB, then any other existing session DB
+        # so map/part captures remain viewable across Stage/session switches.
+        candidate_sids: List[str] = []
+        seen_sids: set[str] = set()
+        for csid in [sid, DEFAULT_SESSION_ID] + list(self._discover_existing_session_ids()):
+            norm_s = sanitize_session_id(csid)
+            if norm_s and norm_s not in seen_sids:
+                seen_sids.add(norm_s)
+                candidate_sids.append(norm_s)
         for csid in candidate_sids:
             if not self._session_db_exists(csid):
                 continue
@@ -2814,6 +2821,165 @@ class SessionDBManager:
             except Exception:
                 continue
         return None
+
+    def list_map_frames_for_bundle(
+        self,
+        bundle_id: str,
+        bundle_name: str = "",
+        map_file_name: str = "",
+        *,
+        session_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Lists lightweight metadata for captured `_map.md` frames stored in session DB
+        `frame_images` (`is_map_frame = 1`). Never loads BLOB bytes (`highres_bytes` /
+        `thumbnail_bytes`), keeping reads fast across all session DBs.
+        """
+        import urllib.parse
+
+        def _slug(val: str) -> str:
+            s = re.sub(r"\.(?:md|markdown|txt)$", "", str(val or "").strip(), flags=re.IGNORECASE)
+            s = re.sub(r"^bundle[_\-\s]+", "", s, flags=re.IGNORECASE)
+            s = re.sub(r"[_\-\s]+map$", "", s, flags=re.IGNORECASE)
+            return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
+
+        bid_low = str(bundle_id or "").strip().lower()
+        cand_bids = {bid_low} if bid_low else set()
+        cand_prefixes: List[str] = []
+        seen_pfx: set[str] = set()
+        for raw in (bundle_id, bundle_name, map_file_name):
+            sl = _slug(raw)
+            if sl:
+                cand_bids.add(f"bundle_{sl}")
+                for pfx in (f"p0_map_{sl}_map_md_pg%", f"p0_map_{sl}_pg%"):
+                    if pfx not in seen_pfx:
+                        seen_pfx.add(pfx)
+                        cand_prefixes.append(pfx)
+        if not cand_bids and not cand_prefixes:
+            return []
+
+        sid = sanitize_session_id(session_id or get_current_session_id())
+        candidate_sids: List[str] = []
+        seen_sids: set[str] = set()
+        for csid in [sid, DEFAULT_SESSION_ID] + list(self._discover_existing_session_ids()):
+            norm_s = sanitize_session_id(csid)
+            if norm_s and norm_s not in seen_sids:
+                seen_sids.add(norm_s)
+                candidate_sids.append(norm_s)
+
+        clauses: List[str] = []
+        params: List[Any] = []
+        for cb in sorted(cand_bids):
+            clauses.append("LOWER(bundle_id) = ?")
+            params.append(cb)
+        for pfx in cand_prefixes:
+            clauses.append("LOWER(frame_id) LIKE ?")
+            params.append(pfx)
+        where_expr = " OR ".join(clauses)
+        sql = (
+            "SELECT frame_id, bundle_id, page_index, top_line, bottom_line, filename, "
+            "highres_size, thumbnail_size, created_at, updated_at "
+            f"FROM frame_images WHERE is_map_frame = 1 AND ({where_expr}) "
+            "ORDER BY page_index ASC, frame_id ASC;"
+        )
+
+        merged_by_fid: Dict[str, Dict[str, Any]] = {}
+        for csid in candidate_sids:
+            if not self._session_db_exists(csid):
+                continue
+            try:
+                with self.session_connection(csid) as h:
+                    rows = h.fetchall(sql, tuple(params)) or []
+            except Exception:
+                continue
+            for r in rows:
+                fid = str(r.get("frame_id") or "").strip()
+                if not fid:
+                    continue
+                upd = str(r.get("updated_at") or r.get("created_at") or "")
+                prev = merged_by_fid.get(fid)
+                if prev is not None and str(prev.get("_updated_at") or "") >= upd:
+                    continue
+                top_l = int(r.get("top_line") or 0)
+                bot_l = int(r.get("bottom_line") or 0)
+                pg_idx = int(r.get("page_index") or 0)
+                fsize = int(r.get("highres_size") or r.get("thumbnail_size") or 0)
+                v_tok = f"{upd}_{fsize}" if (upd or fsize) else ""
+                v_amp = f"&v={urllib.parse.quote(v_tok, safe='')}" if v_tok else ""
+                merged_by_fid[fid] = {
+                    "page_index": pg_idx,
+                    "frame_id": fid,
+                    "filename": str(r.get("filename") or f"{fid}.png"),
+                    "file_path": "",
+                    "file_size": fsize,
+                    "image_url": f"/api/frames/{fid}/image",
+                    "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=320&h=256&q=80&fmt=webp{v_amp}",
+                    "top_line": top_l,
+                    "bottom_line": bot_l,
+                    "lines_count": (bot_l - top_l + 1) if (top_l > 0 and bot_l >= top_l) else 0,
+                    "has_codescan_map_start": pg_idx == 1,
+                    "has_codescan_map_end": False,
+                    "captured_at": str(r.get("created_at") or upd),
+                    "exists": True,
+                    "source": "session_db",
+                    "_updated_at": upd,
+                }
+            if merged_by_fid:
+                break
+
+        out = list(merged_by_fid.values())
+        for item in out:
+            item.pop("_updated_at", None)
+        out.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
+        return out
+
+    def count_map_frames_by_bundle(
+        self,
+        *,
+        session_id: Optional[str] = None,
+    ) -> Dict[str, Tuple[int, str]]:
+        """
+        Lightweight aggregate query returning `{bundle_id: (count, first_created_at)}` for all
+        `is_map_frame = 1` captures across session DBs (cached 5s to keep `/api/projects/bundle-maps` fast).
+        """
+        now_m = time.monotonic()
+        cached = getattr(self, "_db_map_counts_cache", None)
+        if cached and (now_m - cached[0]) < 5.0:
+            return dict(cached[1])
+
+        sid = sanitize_session_id(session_id or get_current_session_id())
+        candidate_sids: List[str] = []
+        seen_sids: set[str] = set()
+        for csid in [sid, DEFAULT_SESSION_ID] + list(self._discover_existing_session_ids()):
+            norm_s = sanitize_session_id(csid)
+            if norm_s and norm_s not in seen_sids:
+                seen_sids.add(norm_s)
+                candidate_sids.append(norm_s)
+
+        counts: Dict[str, Tuple[int, str]] = {}
+        for csid in candidate_sids:
+            if not self._session_db_exists(csid):
+                continue
+            try:
+                with self.session_connection(csid) as h:
+                    rows = h.fetchall(
+                        "SELECT bundle_id, COUNT(*) AS cnt, MIN(created_at) AS first_ts "
+                        "FROM frame_images WHERE is_map_frame = 1 AND bundle_id != '' GROUP BY bundle_id;"
+                    ) or []
+            except Exception:
+                continue
+            for r in rows:
+                bid_k = str(r.get("bundle_id") or "").strip()
+                if not bid_k:
+                    continue
+                cnt = int(r.get("cnt") or 0)
+                fts = str(r.get("first_ts") or "")
+                prev = counts.get(bid_k)
+                if prev is None or cnt > prev[0]:
+                    counts[bid_k] = (cnt, fts or (prev[1] if prev else ""))
+
+        self._db_map_counts_cache = (now_m, dict(counts))
+        return counts
 
     def get_session_database_overview(self, session_id: Optional[str] = None) -> Dict[str, Any]:
         """Rich inspection snapshot of a session's dynamic database for UI & API review."""

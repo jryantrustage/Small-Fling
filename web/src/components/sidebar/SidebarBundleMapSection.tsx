@@ -169,15 +169,20 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
     }
   }, [apiBase, bundleId, bundleName, mapFileName, onArtifactChange]);
 
-  // Auto-fetch map artifact when expanded or when map.json images are expanded (once per bundleId)
+  // Auto-fetch map artifact when expanded or when map.json images are expanded.
+  // Re-fetch once whenever `mapSummary` reports more frames or a newer `captured_at` than our cached artifact.
+  const summaryFramesCount = Number(mapSummary?.map_frames_captured || 0);
+  const summaryCapturedAt = String(mapSummary?.captured_at || '');
   useEffect(() => {
     if (!bundleId) return;
     if (!mapChipExpanded && !mapJsonFramesExpanded) return;
-    const key = `${bundleId}:${mapFileName}`;
-    if (fetchedOnceRef.current === key && artifact) return;
+    const key = `${bundleId}:${mapFileName}:${summaryFramesCount}:${summaryCapturedAt}`;
+    const artifactFramesCount = artifact?.map_frames?.length || 0;
+    const staleFrames = summaryFramesCount > 0 && artifactFramesCount < summaryFramesCount;
+    if (fetchedOnceRef.current === key && artifact && !staleFrames) return;
     fetchedOnceRef.current = key;
     void fetchMapArtifact();
-  }, [bundleId, mapFileName, mapChipExpanded, mapJsonFramesExpanded, artifact, fetchMapArtifact]);
+  }, [bundleId, mapFileName, mapChipExpanded, mapJsonFramesExpanded, artifact, summaryFramesCount, summaryCapturedAt, fetchMapArtifact]);
 
   // Subscribe to live WS `_map.md` frame captures during G1 so Explorer updates in real time
   useEffect(() => {

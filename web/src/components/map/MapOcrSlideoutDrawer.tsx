@@ -82,6 +82,8 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
   const [isResizing, setIsResizing] = useState(false);
 
   const [zoomed, setZoomed] = useState(false);
+  const [imgStage, setImgStage] = useState<'full' | 'thumb' | 'error'>('full');
+  const [imgRetryNonce, setImgRetryNonce] = useState(0);
   const [onlySelectedFrameLines, setOnlySelectedFrameLines] = useState(false);
   const [ocrSearch, setOcrSearch] = useState('');
   const [ocrWindowStart, setOcrWindowStart] = useState(0);
@@ -89,6 +91,7 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
   const [copiedJson, setCopiedJson] = useState(false);
 
   const ocrListRef = useRef<HTMLDivElement | null>(null);
+  const refetchedEmptyFramesRef = useRef<string>('');
 
   const fetchMapArtifact = useCallback(async () => {
     setLoading(true);
@@ -110,7 +113,11 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
   }, [apiBase, bundleId, bundleName, mapFileName, onArtifactChange]);
 
   useEffect(() => {
+    const emptyFrames = !artifact?.map_frames || artifact.map_frames.length === 0;
     if (!artifact || artifact.bundle_id !== bundleId) {
+      void fetchMapArtifact();
+    } else if (emptyFrames && refetchedEmptyFramesRef.current !== bundleId) {
+      refetchedEmptyFramesRef.current = bundleId;
       void fetchMapArtifact();
     } else {
       setLoading(false);
@@ -180,6 +187,9 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
   const mapFrames: BundleMapFrame[] = artifact?.map_frames || [];
   const clampedIdx = mapFrames.length > 0 ? Math.max(0, Math.min(selectedFrameIndex, mapFrames.length - 1)) : 0;
   const activeFrame: BundleMapFrame | null = mapFrames.length > 0 ? mapFrames[clampedIdx] : null;
+  useEffect(() => {
+    setImgStage('full');
+  }, [activeFrame?.frame_id, activeFrame?.captured_at]);
   const frameGapIndices = useMemo(() => computeFrameGapIndices(mapFrames), [mapFrames]);
 
   const ocrLines: BundleMapOcrLine[] = artifact?.ocr_map_lines || [];
@@ -462,13 +472,41 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
                     </div>
                   </div>
                   <div className={`bundle-map-stage-img-wrap map-drawer-img-wrap ${zoomed ? 'zoomed' : ''}`}>
-                    <img
-                      key={`${activeFrame.frame_id}:${activeFrame.captured_at || activeFrame.file_size || ''}`}
-                      src={resolveImageSrc(apiBase, activeFrame.image_url, activeFrame.captured_at)}
-                      alt={`Map capture page ${activeFrame.page_index}`}
-                      data-testid="map-drawer-active-image"
-                      className="bundle-map-stage-img"
-                    />
+                    {imgStage === 'error' ? (
+                      <div className="bundle-map-pane-empty" data-testid="map-drawer-image-error">
+                        <Camera size={22} color="#f59e0b" />
+                        <p>Map capture image could not be loaded.</p>
+                        <button
+                          type="button"
+                          className="bundle-map-action-btn"
+                          onClick={() => {
+                            setImgStage('full');
+                            setImgRetryNonce((n) => n + 1);
+                          }}
+                        >
+                          Retry Image
+                        </button>
+                      </div>
+                    ) : (
+                      <img
+                        key={`${activeFrame.frame_id}:${activeFrame.captured_at || activeFrame.file_size || ''}:${imgStage}:${imgRetryNonce}`}
+                        src={resolveImageSrc(
+                          apiBase,
+                          imgStage === 'thumb' ? activeFrame.thumbnail_url || activeFrame.image_url : activeFrame.image_url,
+                          activeFrame.captured_at || String(imgRetryNonce || '')
+                        )}
+                        alt={`Map capture page ${activeFrame.page_index}`}
+                        data-testid="map-drawer-active-image"
+                        className="bundle-map-stage-img"
+                        onError={() => {
+                          if (imgStage === 'full' && activeFrame.thumbnail_url) {
+                            setImgStage('thumb');
+                          } else {
+                            setImgStage('error');
+                          }
+                        }}
+                      />
+                    )}
                   </div>
                 </div>
               )}

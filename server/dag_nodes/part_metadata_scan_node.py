@@ -895,8 +895,27 @@ class PartMetadataScanNode(BaseDagNode):
                                 actions=actions_log,
                                 on_ocr_progress_cb=_on_map_ocr_progress,
                             )
-                            if isinstance(disk_res, dict) and disk_res.get("parts"):
-                                map_scan_res = disk_res
+                            if isinstance(disk_res, dict):
+                                disk_has_gaps = bool(
+                                    int(disk_res.get("gap_count") or 0) > 0
+                                    or int(disk_res.get("missing_lines_count") or 0) > 0
+                                    or bool(disk_res.get("ocr_blocked_by_gaps"))
+                                    or str(disk_res.get("parse_mode") or "").strip().lower()
+                                    in ("partial_parts_recovery", "blocked_by_gaps", "none")
+                                )
+                                disk_decl_parts = int(disk_res.get("total_parts") or 0)
+                                disk_parts_ok = bool(disk_res.get("parts")) and (
+                                    disk_decl_parts <= 0 or len(disk_res.get("parts") or []) >= disk_decl_parts
+                                )
+                                if disk_parts_ok and not disk_has_gaps:
+                                    map_scan_res = disk_res
+                                elif disk_has_gaps:
+                                    actions_log.append(
+                                        f"[Bundle Map] On-disk OCR for '{t_map_fn}' has "
+                                        f"{int(disk_res.get('gap_count') or 0)} gap(s) "
+                                        f"({int(disk_res.get('missing_lines_count') or 0)} missing line(s), "
+                                        f"parse_mode={disk_res.get('parse_mode')}) — opening file to close remaining gap(s) via arrowing UP/DOWN."
+                                    )
                         except Exception as disk_err:
                             actions_log.append(f"[Bundle Map] On-disk map frame reuse check note: {disk_err}")
 

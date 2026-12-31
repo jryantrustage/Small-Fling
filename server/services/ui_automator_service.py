@@ -4724,11 +4724,23 @@ async def inspect_bundle_map_with_retry(
             res["attempts"] = attempt
             return res
 
-        # SMART RETRY GUARD 2: If attempt already reached calibrated EOF with >= 95% line coverage,
+        # SMART RETRY GUARD 2: If attempt reached calibrated EOF with >= 95% line coverage AND ZERO gaps,
         # do NOT blindly re-capture the entire multi-hundred-page file again!
-        if res.get("stop_gate_triggered") and cov_pct >= 95.0 and (len(res.get("ocr_map_lines") or []) >= 20 or len(parts) > 0):
+        # If any post-OCR gap remains (e.g. CommonUI_develop_map.md's 77-line [10384, 10460] gap),
+        # MUST retry so Attempt N+1 jumps straight to the missing lines using OCR-corrected `active_resume_frames`.
+        has_open_gaps = bool(
+            int(res.get("gap_count") or 0) > 0
+            or int(res.get("missing_lines_count") or 0) > 0
+            or bool(res.get("ocr_blocked_by_gaps"))
+        )
+        if (
+            not has_open_gaps
+            and res.get("stop_gate_triggered")
+            and cov_pct >= 95.0
+            and (len(res.get("ocr_map_lines") or []) >= 20 or len(parts) > 0)
+        ):
             act_log.append(
-                f"[Bundle Map] '{map_file_name}' already reached calibrated EOF ({cov_pct:.1f}% coverage); "
+                f"[Bundle Map] '{map_file_name}' already reached calibrated EOF ({cov_pct:.1f}% coverage, 0 gaps); "
                 f"skipping redundant full re-capture."
             )
             res["attempts"] = attempt
@@ -4736,10 +4748,17 @@ async def inspect_bundle_map_with_retry(
 
         if attempt < eff_max:
             wait_s = round(min(6.0, base_wait_s * attempt), 2)
-            act_log.append(
-                f"[Bundle Map] '{map_file_name}' attempt {attempt}/{eff_max} parsed {len(parts)}/{declared_parts or '?'} part(s); "
-                f"waiting {wait_s}s and retrying..."
-            )
+            if has_open_gaps:
+                act_log.append(
+                    f"[Bundle Map] '{map_file_name}' attempt {attempt}/{eff_max} left "
+                    f"{int(res.get('gap_count') or 0)} post-OCR gap(s) ({int(res.get('missing_lines_count') or 0)} missing line(s)); "
+                    f"waiting {wait_s}s and resuming from {len(active_resume_frames or [])} OCR-corrected frame(s) via arrowing UP/DOWN..."
+                )
+            else:
+                act_log.append(
+                    f"[Bundle Map] '{map_file_name}' attempt {attempt}/{eff_max} parsed {len(parts)}/{declared_parts or '?'} part(s); "
+                    f"waiting {wait_s}s and retrying..."
+                )
             await asyncio.sleep(wait_s)
 
     if best_res:
