@@ -11,7 +11,6 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  Keyboard,
   Layers,
   RefreshCw,
   RotateCcw,
@@ -19,7 +18,6 @@ import {
   Search,
   Settings,
   SkipForward,
-  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -32,9 +30,10 @@ import type {
   P0PartVerificationData,
   P0VerificationStatus,
 } from '../../types';
-import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { formatBytesCompact, normalizeRelPath } from '../../utils/formatters';
 import { loadExplorerTreeState, saveExplorerTreeState } from '../../utils/workspaceStateStore';
+import { FileCapturesTree } from './FileCapturesTree';
+import type { PartFrameDrawerOpenPayload } from '../frames/PartFrameOcrSlideoutDrawer';
 
 export interface PartHeaderStats {
   files_in_part?: number;
@@ -65,6 +64,7 @@ interface PartCodescanFilesListProps {
   totalParts?: number;
   projectId?: string;
   bundleId?: string;
+  partFileName?: string;
   isActivePart?: boolean;
   isCapturingPart?: boolean;
   activeCaptureLine?: number;
@@ -91,6 +91,11 @@ interface PartCodescanFilesListProps {
   // Consolidated nested Frames support (frames under each file + part-only frames under the part)
   apiBase?: string;
   partFrames?: FrameData[];
+  isLoadingPartFrames?: boolean;
+  onRequestPartFrames?: (projectId: string) => void;
+  onOpenPartFrameDrawer?: (payload: PartFrameDrawerOpenPayload) => void;
+  partFrameDrawerOpenProjectId?: string | null;
+  partFrameDrawerOpenFrameId?: string | null;
   selectedFrameId?: string | null;
   reprocessingFrameId?: string | null;
   deletingFrameId?: string | null;
@@ -848,6 +853,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
   partNumber,
   projectId,
   bundleId,
+  partFileName,
   isActivePart = false,
   isCapturingPart = false,
   activeCaptureLine = 0,
@@ -857,12 +863,18 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
   onVerifyNow,
   onToggleSkipFile,
   directoryStructure,
+  frameCount = 0,
   selectedFileKey,
   onSelectedFileKeyChange,
   onSelectFile,
   onOpenFileInAnalyzer,
   apiBase = '',
   partFrames = [],
+  isLoadingPartFrames = false,
+  onRequestPartFrames,
+  onOpenPartFrameDrawer,
+  partFrameDrawerOpenProjectId = null,
+  partFrameDrawerOpenFrameId = null,
   selectedFrameId = null,
   reprocessingFrameId = null,
   deletingFrameId = null,
@@ -920,6 +932,14 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
     setCollapsedFolderKeys(new Set(saved.collapsedPartFolderKeys));
   }, [partScopeKey]);
 
+  // Lazily load read-only frames for non-active expanded parts that have captured frames stored
+  useEffect(() => {
+    if (!projectId || isActivePart || !onRequestPartFrames) return;
+    if (partFrames.length === 0 && Number(frameCount || 0) > 0) {
+      onRequestPartFrames(projectId);
+    }
+  }, [projectId, isActivePart, frameCount, partFrames.length, onRequestPartFrames]);
+
   const toggleFolderCollapsed = (folderScopeKey: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setCollapsedFolderKeys((prev) => {
@@ -960,6 +980,10 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
 
   const toggleFileFramesExpanded = (key: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    const willOpen = !expandedFileFrameKeys.has(key);
+    if (willOpen && projectId && !isActivePart && partFrames.length === 0 && onRequestPartFrames) {
+      onRequestPartFrames(projectId);
+    }
     setExpandedFileFrameKeys((prev) => {
       const next = new Set(prev);
       const savedSet = new Set(loadExplorerTreeState().expandedFileFrameKeys);
@@ -1100,91 +1124,35 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
     return { framesByFileKey: byKey, partOnlyFrames: partOnly };
   }, [effectiveEntries, partFrames, projectId, partNumber]);
 
-  const renderNestedFrameItem = (f: FrameData, idx: number, scopePrefix: string) => {
-    const isFrameSelected = selectedFrameId === f.frame_id;
-    const isFailed = Boolean(f.status && f.status.startsWith('error'));
-    const isReprocessing = reprocessingFrameId === f.frame_id;
-    const isDeleting = deletingFrameId === f.frame_id;
-    const pageNum = f.page_index || idx + 1;
-    return (
-      <div
-        key={`${scopePrefix}_${f.frame_id}`}
-        className={`sidebar-nested-frame-item ${isFrameSelected ? 'active' : ''} ${isFailed ? 'is-error' : ''}`}
-        data-testid="sidebar-nested-frame-item"
-        data-frame-id={f.frame_id}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelectFrame?.(f);
-        }}
-        onDoubleClick={(e) => {
-          e.stopPropagation();
-          onDoubleClickFrame?.(f, e);
-        }}
-        title={`Pg ${pageNum} • Ln ${f.top_line || 0} → ${f.bottom_line || 0} (${f.frame_id}) — Click to view, Double-click for OCR Inspect`}
-      >
-        {apiBase ? (
-          <img
-            src={buildFrameThumbnailUrl(apiBase, f.frame_id)}
-            alt={`Pg ${pageNum}`}
-            className="sidebar-nested-frame-thumb"
-            loading="lazy"
-          />
-        ) : (
-          <Camera size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
-        )}
-        <div className="sidebar-nested-frame-info">
-          <div className="sidebar-nested-frame-top">
-            <span className="sidebar-nested-frame-pg">Pg {pageNum}</span>
-            <span className="sidebar-nested-frame-lines">
-              L{f.top_line || 0}→{f.bottom_line || 0}
-            </span>
-          </div>
-          <div className="sidebar-nested-frame-sub">
-            <span className={`sidebar-nested-frame-status ${isFailed ? 'err' : 'ok'}`}>
-              {f.status || 'captured'}
-            </span>
-            {typeof f.extracted_line_count === 'number' && f.extracted_line_count > 0 && (
-              <span>· {f.extracted_line_count}L</span>
-            )}
-          </div>
-        </div>
-        <div className="sidebar-nested-frame-actions" onClick={(e) => e.stopPropagation()}>
-          {onOpenFrameTrace && (
-            <button
-              type="button"
-              className="sidebar-nested-frame-btn"
-              onClick={(e) => onOpenFrameTrace(f.frame_id, e)}
-              title="Open Frame Capture Trace in Right Fly-Out Drawer"
-            >
-              <Keyboard size={10} />
-            </button>
-          )}
-          {onReprocessFrame && (
-            <button
-              type="button"
-              className="sidebar-nested-frame-btn"
-              disabled={isReprocessing}
-              onClick={(e) => onReprocessFrame(f.frame_id, e)}
-              title="Re-run OCR on this frame"
-            >
-              <RotateCw size={10} className={isReprocessing ? 'spin' : ''} />
-            </button>
-          )}
-          {onDeleteFrame && (
-            <button
-              type="button"
-              className="sidebar-nested-frame-btn danger"
-              disabled={isDeleting}
-              onClick={(e) => onDeleteFrame(f.frame_id, e)}
-              title="Delete frame"
-            >
-              <Trash2 size={10} />
-            </button>
-          )}
-        </div>
-      </div>
-    );
+  const handleSelectNestedFrame = (
+    frame: FrameData,
+    frameIndex: number,
+    scopedFrames: FrameData[],
+    fileEntry: CodescanIndexEntry | null
+  ) => {
+    if (onOpenPartFrameDrawer) {
+      onOpenPartFrameDrawer({
+        projectId,
+        bundleId,
+        partNumber,
+        partFileName,
+        fileEntry,
+        frames: scopedFrames,
+        frameIndex,
+        frame,
+      });
+    }
+    if (isActivePart) {
+      onSelectFrame?.(frame);
+    }
   };
+
+  const activeHighlightFrameId =
+    partFrameDrawerOpenProjectId && projectId && partFrameDrawerOpenProjectId === projectId
+      ? partFrameDrawerOpenFrameId
+      : isActivePart
+      ? partFrameDrawerOpenFrameId || selectedFrameId
+      : null;
 
   const activeCaptureMatchKey = useMemo(() => {
     if (!isActivePart || effectiveEntries.length === 0) return '';
@@ -1421,9 +1389,23 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
             </span>
           </div>
           {partFramesExpanded && (
-            <div className="sidebar-nested-frames-list part-level" data-testid={`part-only-frames-list-${partNumber}`}>
-              {partOnlyFrames.map((pf, pIdx) => renderNestedFrameItem(pf, pIdx, `part_${partNumber}`))}
-            </div>
+            <FileCapturesTree
+              frames={partOnlyFrames}
+              scopeKey={`part_${partNumber}`}
+              fileNameLabel={partFileName || `Part ${partNumber}`}
+              apiBase={apiBase}
+              loading={isLoadingPartFrames}
+              activeFrameId={activeHighlightFrameId}
+              isDrawerOpenForScope={Boolean(partFrameDrawerOpenProjectId && partFrameDrawerOpenProjectId === projectId)}
+              reprocessingFrameId={reprocessingFrameId}
+              deletingFrameId={deletingFrameId}
+              containerTestId={`part-only-frames-list-${partNumber}`}
+              onSelectFrameForDrawer={(frame, idx, list) => handleSelectNestedFrame(frame, idx, list, null)}
+              onDoubleClickFrame={onDoubleClickFrame}
+              onOpenFrameTrace={onOpenFrameTrace}
+              onReprocessFrame={onReprocessFrame}
+              onDeleteFrame={onDeleteFrame}
+            />
           )}
         </div>
       )}
@@ -1611,7 +1593,12 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
               const swarmAllMatched = Boolean(hasSwarmStats && Number(swarmStats?.mismatched || 0) === 0 && swarmStats?.map_accurate);
 
               const fileFrames = framesByFileKey.get(stableNodeKey) || [];
+              const fileFrameCount = fileFrames.length || (Array.isArray(entry.source_frame_ids) ? entry.source_frame_ids.length : 0);
               const isFileFramesOpen = expandedFileFrameKeys.has(stableNodeKey);
+              const fileLineRangeLabel =
+                Number(entry.start_line || 0) > 0 && Number(entry.end_line || 0) >= Number(entry.start_line || 0)
+                  ? `L${entry.start_line}–L${entry.end_line}`
+                  : undefined;
 
               const canToggleSkip = Boolean(onToggleSkipFile && (projectId || (bundleId && partNumber > 0)));
               const triggerSkipToggle = (e: React.MouseEvent) => {
@@ -1690,28 +1677,31 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                         SKIPPED
                       </span>
                     )}
+                    <button
+                      type="button"
+                      className={`file-frames-nest-pill ${fileFrameCount > 0 ? 'has-frames' : 'empty'} ${isFileFramesOpen ? 'open' : ''}`}
+                      data-testid="file-frames-toggle-btn"
+                      data-file-number={entry.file_number}
+                      data-frame-count={fileFrameCount}
+                      aria-expanded={isFileFramesOpen}
+                      style={{ marginLeft: 'auto' }}
+                      onClick={(e) => toggleFileFramesExpanded(stableNodeKey, e)}
+                      title={
+                        isFileFramesOpen
+                          ? `Collapse ${fileFrameCount} captured image(s) for ${shortName}`
+                          : fileFrameCount > 0
+                          ? `Expand ${fileFrameCount} captured image(s) covering ${shortName}${fileLineRangeLabel ? ` (${fileLineRangeLabel})` : ''}`
+                          : `Inspect captured images for ${shortName}${fileLineRangeLabel ? ` (${fileLineRangeLabel})` : ''} (0 captured yet)`
+                      }
+                    >
+                      {isFileFramesOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
+                      <Camera size={9} />
+                      <span>{fileFrameCount}</span>
+                    </button>
                   </div>
 
                   <div className="sidebar-map-file-subrow">
                     <div className="sidebar-map-file-subrow-left">
-                      {fileFrames.length > 0 && (
-                        <button
-                          type="button"
-                          className={`file-frames-nest-pill ${isFileFramesOpen ? 'open' : ''}`}
-                          data-testid="file-frames-toggle-btn"
-                          data-file-number={entry.file_number}
-                          onClick={(e) => toggleFileFramesExpanded(stableNodeKey, e)}
-                          title={
-                            isFileFramesOpen
-                              ? `Hide ${fileFrames.length} nested frame(s) for ${shortName}`
-                              : `Show ${fileFrames.length} nested source frame(s) covering ${shortName}`
-                          }
-                        >
-                          {isFileFramesOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
-                          <Camera size={9} />
-                          <span>{fileFrames.length}</span>
-                        </button>
-                      )}
                       <span className="sidebar-map-file-metrics" data-testid="codescan-file-metrics">
                         <span data-testid="codescan-attr-lines">
                           {Number(entry.lines || 0).toLocaleString()}L
@@ -1842,16 +1832,34 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                     </div>
                   )}
 
-                  {/* Nested Source Frames directly under this file */}
-                  {isFileFramesOpen && fileFrames.length > 0 && (
-                    <div
-                      className="sidebar-nested-frames-list file-level"
-                      data-testid="file-nested-frames-list"
-                      data-file-number={entry.file_number}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {fileFrames.map((ff, fIdx) => renderNestedFrameItem(ff, fIdx, `file_${entry.file_number}`))}
-                    </div>
+                  {/* Nested Source Frames Navigator & List directly under this file (mirrors map.json) */}
+                  {isFileFramesOpen && (
+                    <FileCapturesTree
+                      frames={fileFrames}
+                      scopeKey={`file_${entry.file_number}`}
+                      fileNameLabel={shortName}
+                      lineRangeLabel={fileLineRangeLabel}
+                      apiBase={apiBase}
+                      loading={isLoadingPartFrames}
+                      activeFrameId={activeHighlightFrameId}
+                      isDrawerOpenForScope={Boolean(
+                        partFrameDrawerOpenProjectId &&
+                          projectId &&
+                          partFrameDrawerOpenProjectId === projectId &&
+                          fileFrames.some((ff) => ff.frame_id === partFrameDrawerOpenFrameId)
+                      )}
+                      reprocessingFrameId={reprocessingFrameId}
+                      deletingFrameId={deletingFrameId}
+                      containerTestId="file-nested-frames-list"
+                      fileNumber={entry.file_number}
+                      onSelectFrameForDrawer={(frame, fIdx, list) =>
+                        handleSelectNestedFrame(frame, fIdx, list, entry)
+                      }
+                      onDoubleClickFrame={onDoubleClickFrame}
+                      onOpenFrameTrace={onOpenFrameTrace}
+                      onReprocessFrame={onReprocessFrame}
+                      onDeleteFrame={onDeleteFrame}
+                    />
                   )}
                 </div>
               );

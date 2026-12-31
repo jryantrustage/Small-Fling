@@ -27,7 +27,7 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         viewport: { width: 1440, height: 900 }
       },
-      testMatch: /.*(web-ui|project-delete|pin-qualifier|filmstrip-and-sync|backend-recovery|sidebar-codescan-index|split-dag-dynamic-config|sessions-stop-and-chevron|single-file-no-parts|live-stream-recovery|live-new-project-map-captures|file-swarm-sidebar-stats|session-cleanup-and-hierarchy-progress|consolidated-sidebar-and-right-nav|simultaneous-workbench|capture-protection-and-persistence|dag-right-inspector|map-redesign-and-folder-tree|analyzer-monaco-vfs-table|connection-menu-device-env|new-scan-button-unlock)\.spec\.ts/
+      testMatch: /.*(web-ui|project-delete|pin-qualifier|filmstrip-and-sync|backend-recovery|sidebar-codescan-index|split-dag-dynamic-config|sessions-stop-and-chevron|single-file-no-parts|live-stream-recovery|live-new-project-map-captures|file-swarm-sidebar-stats|session-cleanup-and-hierarchy-progress|consolidated-sidebar-and-right-nav|simultaneous-workbench|capture-protection-and-persistence|dag-right-inspector|map-redesign-and-folder-tree|part-file-frames-ocr-drawer|analyzer-monaco-vfs-table|connection-menu-device-env|new-scan-button-unlock)\.spec\.ts/
     },
     {
       name: 'Mobile UI - Mirror Viewport',

@@ -1868,6 +1868,319 @@ def _load_matching_snapshot_json(
     return None, ""
 
 
+_INCOMPLETE_MAP_PARSE_MODES = frozenset({
+    "none",
+    "capturing_live",
+    "captured_pending_ocr",
+    "blocked_by_gaps",
+    "partial_capture_error",
+    "partial_live_capture",
+    "partial_parts_recovery",
+    "frames_only",
+})
+_INCOMPLETE_MAP_OCR_SOURCES = frozenset({
+    "pending_ocr",
+    "unscanned_captures",
+    "blocked_by_gaps",
+})
+_VALID_PARSED_MAP_MODES = frozenset({
+    "strict_json",
+    "json_strict",
+    "ocr_repaired_json",
+    "schema_direct",
+    "lenient_json",
+    "reocr_json",
+    "json_repaired",
+})
+
+
+def is_bundle_map_snapshot_successfully_parsed(
+    snap_data: Any,
+    *,
+    expected_map_file_name: str = "",
+    tech_stack_folder: str = "",
+) -> bool:
+    """
+    Returns True ONLY when a persisted `<bundle_id>_map.json` snapshot represents a
+    complete, successfully parsed `_map.json` (0 capture gaps, all declared parts parsed,
+    not pending/live/blocked/partial), so `_map.md` image capture & OCR do not need to run again.
+    """
+    if not isinstance(snap_data, dict):
+        return False
+    if bool(snap_data.get("live_capturing")):
+        return False
+    if bool(snap_data.get("ocr_blocked_by_gaps")):
+        return False
+    if snap_data.get("pre_ocr_gate_passed") is False:
+        return False
+
+    parse_mode = str(snap_data.get("parse_mode") or "").strip().lower()
+    if parse_mode in _INCOMPLETE_MAP_PARSE_MODES:
+        return False
+
+    ocr_src = str(snap_data.get("ocr_lines_source") or "").strip().lower()
+    if ocr_src in _INCOMPLETE_MAP_OCR_SOURCES:
+        return False
+
+    audit = snap_data.get("audit") if isinstance(snap_data.get("audit"), dict) else None
+    gap_count = int(snap_data.get("gap_count") or snap_data.get("capture_gap_count") or 0)
+    missing_lines = int(snap_data.get("missing_lines_count") or 0)
+    if audit is not None:
+        gap_count = max(gap_count, int(audit.get("gap_count") or 0))
+        missing_lines = max(missing_lines, int(audit.get("missing_lines_count") or 0))
+        cov_val = audit.get("coverage_pct")
+        if cov_val is not None:
+            try:
+                if float(cov_val) < 100.0:
+                    return False
+            except Exception:
+                pass
+    if gap_count > 0 or missing_lines > 0:
+        return False
+
+    parts_raw = [p for p in (snap_data.get("parts") or []) if isinstance(p, dict)]
+    raw_schema = snap_data.get("raw_schema") if isinstance(snap_data.get("raw_schema"), dict) else None
+    schema_parts = (
+        [p for p in (raw_schema.get("parts") or []) if isinstance(p, dict)]
+        if (raw_schema and isinstance(raw_schema.get("parts"), list))
+        else []
+    )
+    eff_parts = parts_raw if parts_raw else schema_parts
+    if not eff_parts:
+        return False
+
+    declared_tot = int(
+        snap_data.get("total_parts")
+        or (raw_schema.get("totalParts") if raw_schema else 0)
+        or 0
+    )
+    if declared_tot > 0 and len(eff_parts) < declared_tot:
+        return False
+
+    has_substantive_part = any(
+        bool(
+            p.get("file_name")
+            or p.get("fileName")
+            or p.get("codescan_index")
+            or p.get("directory_structure")
+            or p.get("directoryStructure")
+            or int(p.get("files_in_part") or p.get("filesInPart") or 0) > 0
+            or int(p.get("declared_lines") or p.get("partTotalLines") or 0) > 0
+        )
+        for p in eff_parts
+    )
+    if not has_substantive_part:
+        return False
+
+    stop_gate_val = snap_data.get("stop_gate_triggered")
+    audit_passed = bool(audit and audit.get("passed"))
+    if stop_gate_val is False and not audit_passed and parse_mode != "schema_direct":
+        return False
+    if not (stop_gate_val is True or audit_passed or parse_mode in _VALID_PARSED_MAP_MODES):
+        return False
+
+    snap_map_files: List[str] = []
+    if isinstance(snap_data.get("map_files"), list):
+        snap_map_files.extend(str(m).strip() for m in snap_data["map_files"] if str(m or "").strip())
+    if snap_data.get("map_file_name"):
+        snap_map_files.append(str(snap_data["map_file_name"]).strip())
+    for pt in eff_parts:
+        pmf = str(pt.get("map_file_name") or "").strip()
+        if pmf:
+            snap_map_files.append(pmf)
+
+    exp_mfn = str(expected_map_file_name or "").strip()
+    if exp_mfn and snap_map_files:
+        exp_low = exp_mfn.lower()
+        exact_mfn_hit = any(sm.lower() == exp_low for sm in snap_map_files)
+        if not exact_mfn_hit and not any(_slugs_match(exp_mfn, sm) for sm in snap_map_files):
+            return False
+
+    exp_stack = str(tech_stack_folder or "").strip()
+    if exp_stack:
+        exp_stack_norm = re.sub(r"[^a-z0-9]+", "", exp_stack.lower())
+        stack_matched = any(
+            re.sub(r"[^a-z0-9]+", "", str(pt.get("tech_stack_folder") or pt.get("folderSlug") or "").lower()) == exp_stack_norm
+            for pt in eff_parts
+        )
+        if not stack_matched:
+            if not (exp_mfn and any(sm.lower() == exp_mfn.lower() for sm in snap_map_files)):
+                return False
+
+    return True
+
+
+def load_parsed_bundle_map_snapshot(
+    bundle_id: str,
+    bundle_name: str = "",
+    map_file_name: str = "",
+    *,
+    tech_stack_folder: str = "",
+    filter_tech_stack: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """
+    Loads an already-parsed `<bundle_id>_map.json` snapshot from disk if (and only if)
+    it matches the requested bundle identity and passed parsing cleanly (0 gaps, all parts parsed).
+    Returns a normalized result dict directly consumable by `PartMetadataScanNode`, or `None`
+    when live image capture / disk OCR is still required.
+    """
+    from services import state
+
+    snap_data, snap_path = _load_matching_snapshot_json(bundle_id, bundle_name, map_file_name)
+    if not isinstance(snap_data, dict):
+        return None
+
+    # Strict bundle identity verification so similarly-named bundles (e.g. MockInsuranceProviderAdapter
+    # vs InsuranceProviderAdapter, or distinct timestamped bundles) can NEVER cross-match!
+    def _is_meaningful_ref(val: Any) -> bool:
+        s = str(val or "").strip()
+        return bool(s and s.lower() not in ("bundle", "bundle_bundle"))
+
+    req_refs = [str(r).strip() for r in (bundle_id, bundle_name, map_file_name) if _is_meaningful_ref(r)]
+    snap_refs: List[str] = []
+    for k in ("bundle_id", "bundle_name", "map_file_name"):
+        if _is_meaningful_ref(snap_data.get(k)):
+            snap_refs.append(str(snap_data[k]).strip())
+    if isinstance(snap_data.get("map_files"), list):
+        for mf in snap_data["map_files"]:
+            if _is_meaningful_ref(mf):
+                snap_refs.append(str(mf).strip())
+
+    if req_refs and snap_refs:
+        identity_ok = False
+        for rr in req_refs:
+            rr_low = rr.lower()
+            for sr in snap_refs:
+                if rr_low == sr.lower() or state._identifiers_match_same_bundle(rr, sr):
+                    identity_ok = True
+                    break
+            if identity_ok:
+                break
+        if not identity_ok:
+            return None
+
+    if not is_bundle_map_snapshot_successfully_parsed(
+        snap_data,
+        expected_map_file_name=map_file_name,
+        tech_stack_folder=tech_stack_folder,
+    ):
+        return None
+
+    raw_schema = snap_data.get("raw_schema") if isinstance(snap_data.get("raw_schema"), dict) else {}
+    resolved_mfn = str(
+        map_file_name
+        or snap_data.get("map_file_name")
+        or (snap_data.get("map_files")[0] if isinstance(snap_data.get("map_files"), list) and snap_data["map_files"] else "")
+        or ""
+    ).strip()
+    parts_src = [p for p in (snap_data.get("parts") or []) if isinstance(p, dict)]
+    if not parts_src and isinstance(raw_schema.get("parts"), list):
+        parts_src = [p for p in raw_schema["parts"] if isinstance(p, dict)]
+
+    norm_parts: List[Dict[str, Any]] = []
+    for pt in parts_src:
+        if ("directoryStructure" in pt or "fileName" in pt) and "part_number" not in pt:
+            norm_parts.append(
+                normalize_map_part_entry(
+                    pt,
+                    raw_schema,
+                    map_file_name=resolved_mfn,
+                    fallback_tech_stack=str(pt.get("tech_stack_folder") or tech_stack_folder or ""),
+                )
+            )
+        else:
+            norm_parts.append(dict(pt))
+
+    if filter_tech_stack and tech_stack_folder:
+        ts_norm = re.sub(r"[^a-z0-9]+", "", str(tech_stack_folder).lower())
+        filtered = [
+            pt for pt in norm_parts
+            if re.sub(r"[^a-z0-9]+", "", str(pt.get("tech_stack_folder") or "").lower()) == ts_norm
+        ]
+        if filtered:
+            norm_parts = filtered
+
+    if not norm_parts:
+        return None
+
+    map_frames = [dict(mf) for mf in (snap_data.get("map_frames") or []) if isinstance(mf, dict)]
+    ocr_map_lines = [dict(ol) for ol in (snap_data.get("ocr_map_lines") or []) if isinstance(ol, dict)]
+    stitched_md = str(snap_data.get("stitched_markdown") or "")
+    snap_audit = dict(snap_data["audit"]) if isinstance(snap_data.get("audit"), dict) else None
+    tot_parts = int(snap_data.get("total_parts") or raw_schema.get("totalParts") or len(norm_parts))
+    tot_files = int(
+        snap_data.get("total_project_files")
+        or raw_schema.get("totalProjectFiles")
+        or sum(int(p.get("files_in_part") or 0) for p in norm_parts)
+    )
+    tot_bytes = int(
+        snap_data.get("total_size_bytes")
+        or raw_schema.get("totalSizeBytes")
+        or sum(int(p.get("part_size_bytes") or 0) for p in norm_parts)
+    )
+    tot_lines = int(
+        snap_data.get("total_lines")
+        or raw_schema.get("totalLines")
+        or sum(int(p.get("declared_lines") or 0) for p in norm_parts)
+    )
+    tot_chars = int(
+        snap_data.get("total_chars")
+        or raw_schema.get("totalChars")
+        or sum(int(p.get("declared_chars") or 0) for p in norm_parts)
+    )
+
+    return {
+        "success": True,
+        "reused_parsed_map_json": True,
+        "image_capture_skipped": True,
+        "snapshot_path": snap_path,
+        "captured_at": str(snap_data.get("captured_at") or ""),
+        "source": "bundle_map",
+        "parse_mode": str(snap_data.get("parse_mode") or "strict_json"),
+        "ocr_lines_source": str(snap_data.get("ocr_lines_source") or ("captured_ocr" if ocr_map_lines else "parsed_map_json")),
+        "bundle_id": str(snap_data.get("bundle_id") or bundle_id),
+        "project_name": str(snap_data.get("bundle_name") or raw_schema.get("projectName") or bundle_name),
+        "generated_by": str(raw_schema.get("generatedBy") or "Analyzer"),
+        "generated_at": str(raw_schema.get("generatedAt") or snap_data.get("captured_at") or ""),
+        "map_file_name": resolved_mfn or str(snap_data.get("map_file_name") or ""),
+        "map_files": list(snap_data.get("map_files") or ([resolved_mfn] if resolved_mfn else [])),
+        "tech_stack_folder": str(tech_stack_folder or ""),
+        "total_parts": tot_parts,
+        "total_project_files": tot_files,
+        "total_size_kb": float(snap_data.get("total_size_kb") or round(tot_bytes / 1024.0, 2)),
+        "total_size_bytes": tot_bytes,
+        "total_lines": tot_lines,
+        "total_chars": tot_chars,
+        "has_map_start": True,
+        "has_map_end": bool(snap_data.get("stop_gate_triggered", True)),
+        "map_start_line": int(snap_data.get("map_start_line") or 1),
+        "map_end_line": int(snap_data.get("map_end_line") or snap_data.get("map_eof_total_lines") or 0),
+        "map_eof_total_lines": int(snap_data.get("map_eof_total_lines") or snap_data.get("map_end_line") or 0),
+        "offline_overlay_detected": bool(snap_data.get("offline_overlay_detected", False)),
+        "eof_probe_method": str(snap_data.get("eof_probe_method") or "parsed_map_json"),
+        "duplicates_skipped": int(snap_data.get("duplicates_skipped") or 0),
+        "gap_count": 0,
+        "capture_gap_count": 0,
+        "missing_lines_count": 0,
+        "gap_ranges": [],
+        "reposition_count": int(snap_data.get("reposition_count") or 0),
+        "surgical_fills_count": int(snap_data.get("surgical_fills_count") or 0),
+        "pre_ocr_gate_passed": True,
+        "ocr_blocked_by_gaps": False,
+        "stop_gate_triggered": bool(snap_data.get("stop_gate_triggered", True)),
+        "stop_gate_reason": str(snap_data.get("stop_gate_reason") or "reused_parsed_map_json"),
+        "map_frames": map_frames,
+        "map_frames_captured": max(int(snap_data.get("map_frames_captured") or 0), len(map_frames)),
+        "ocr_map_lines": ocr_map_lines,
+        "stitched_markdown": stitched_md,
+        "raw_schema": raw_schema if raw_schema else None,
+        "schema": raw_schema if raw_schema else None,
+        "parts": norm_parts,
+        "audit": snap_audit,
+        "attempts": 0,
+    }
+
+
 def resolve_bundle_map_artifact(
     bundle_id: str,
     bundle_name: str = "",

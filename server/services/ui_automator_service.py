@@ -2869,7 +2869,7 @@ async def scan_bundle_map_pages(
     display_id: Optional[int] = None,
     map_file_name: str = "",
     tech_stack_folder: str = "",
-    max_pages: int = 500,
+    max_pages: int = 2000,
     actions: Optional[List[str]] = None,
     on_page_captured_cb: Optional[Any] = None,
     on_capture_complete_cb: Optional[Any] = None,
@@ -3281,7 +3281,7 @@ async def scan_bundle_map_pages(
             eff_pg,
         )
 
-    eff_max_pages = max(1, int(max_pages or 500))
+    eff_max_pages = max(1, int(max_pages or 2000))
     if target_map_eof_line > 0:
         eff_max_pages = min(eff_max_pages, max(12, int(target_map_eof_line // 8) + 30))
 
@@ -4235,7 +4235,7 @@ async def inspect_bundle_map_with_retry(
     ensure_editor_ready: bool = True,
     max_retries: int = 2,
     base_wait_s: float = 1.5,
-    max_pages: int = 500,
+    max_pages: int = 2000,
     actions: Optional[List[str]] = None,
     on_attempt_cb: Optional[Any] = None,
     on_page_captured_cb: Optional[Any] = None,
@@ -4306,9 +4306,24 @@ async def inspect_bundle_map_with_retry(
             res["attempts"] = attempt
             return res
 
-        # SMART RETRY GUARD: If attempt already reached calibrated EOF with >= 95% line coverage,
+        # SMART RETRY GUARD 1: Once all declared parts have been successfully parsed with 0 gaps,
+        # NEVER repeat the full `_map.md` image capture from Page 1 (even if a non-capture audit check flagged an OCR text quirk).
+        if (
+            parts
+            and (declared_parts <= 0 or len(parts) >= declared_parts)
+            and int(res.get("gap_count") or 0) == 0
+            and not bool(res.get("ocr_blocked_by_gaps"))
+        ):
+            act_log.append(
+                f"[Bundle Map] '{map_file_name}' already parsed {len(parts)}/{declared_parts or len(parts)} part(s) "
+                f"with 0 capture gaps; skipping redundant retry image capture."
+            )
+            res["attempts"] = attempt
+            return res
+
+        # SMART RETRY GUARD 2: If attempt already reached calibrated EOF with >= 95% line coverage,
         # do NOT blindly re-capture the entire multi-hundred-page file again!
-        if res.get("stop_gate_triggered") and cov_pct >= 95.0 and len(res.get("ocr_map_lines") or []) >= 20:
+        if res.get("stop_gate_triggered") and cov_pct >= 95.0 and (len(res.get("ocr_map_lines") or []) >= 20 or len(parts) > 0):
             act_log.append(
                 f"[Bundle Map] '{map_file_name}' already reached calibrated EOF ({cov_pct:.1f}% coverage); "
                 f"skipping redundant full re-capture."
@@ -4717,6 +4732,7 @@ async def predetermine_bundle_from_folder_screenshot(
     inspect_part_contents: bool = True,
     strict_new_project: bool = False,
     protected_project_ids: Optional[List[str]] = None,
+    force_rescan_verified: bool = False,
 ) -> Dict[str, Any]:
     """
     [Bundle Detect] Phase wrapper that sets `state.bundle_detect_running = True` so passive
@@ -4738,6 +4754,7 @@ async def predetermine_bundle_from_folder_screenshot(
             inspect_part_contents=inspect_part_contents,
             strict_new_project=strict_new_project,
             protected_project_ids=protected_project_ids,
+            force_rescan_verified=force_rescan_verified,
         )
     finally:
         state.bundle_detect_running = prev_running
@@ -4754,6 +4771,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
     inspect_part_contents: bool = True,
     strict_new_project: bool = False,
     protected_project_ids: Optional[List[str]] = None,
+    force_rescan_verified: bool = False,
 ) -> Dict[str, Any]:
     """
     [Bundle & Map Detect] Phase:
@@ -4807,6 +4825,89 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
         is_open_map_file = bool(align.get("is_map_file") or mp_open.get("is_map_file"))
         if mp_open.get("is_multipart") and mp_open.get("part_number"):
             detected_open_part = detected_open_part or int(mp_open["part_number"])
+
+        # FAST ALREADY-PARSED `_map.json` GUARD:
+        # When Teams already has a file of this bundle open (either `_part#.md` or `_map.md`) AND
+        # a successfully parsed `_map.json` ALREADY exists on disk for that bundle (and caller did
+        # NOT request `force_rescan_verified=True`), return the parsed manifest directly WITHOUT
+        # exiting the editor to the folder list or triggering unnecessary `_map.md` image capture!
+        if detected_open_file and not force_rescan_verified:
+            try:
+                from services.bundle_map_parser import load_parsed_bundle_map_snapshot
+                open_base_p = str(
+                    mp_open.get("parent_bundle_name")
+                    or mp_open.get("base_prefix")
+                    or re.sub(r"(?:_map|_part\d+)?\.(?:md|markdown)$", "", detected_open_file, flags=re.IGNORECASE)
+                ).strip()
+                if open_base_p:
+                    open_slug_p = re.sub(r"[^a-z0-9]+", "_", open_base_p.lower()).strip("_") or "bundle"
+                    open_bid_p = f"bundle_{open_slug_p}"
+                    parsed_snap_open = load_parsed_bundle_map_snapshot(
+                        bundle_id=open_bid_p,
+                        bundle_name=open_base_p,
+                        map_file_name=(detected_open_file if is_open_map_file else ""),
+                    )
+                    if isinstance(parsed_snap_open, dict) and parsed_snap_open.get("parts"):
+                        snap_parts_open = [dict(pt) for pt in parsed_snap_open["parts"] if isinstance(pt, dict)]
+                        snap_bid_open = str(parsed_snap_open.get("bundle_id") or open_bid_p)
+                        snap_bname_open = str(parsed_snap_open.get("project_name") or open_base_p)
+                        snap_mfn_open = str(parsed_snap_open.get("map_file_name") or (detected_open_file if is_open_map_file else f"{snap_bname_open}_map.md"))
+                        snap_tot_open = max(int(parsed_snap_open.get("total_parts") or 0), len(snap_parts_open), 1)
+                        snap_avail_open = sorted({int(pt.get("part_number") or i + 1) for i, pt in enumerate(snap_parts_open)})
+                        cur_p_open = int(detected_open_part or (snap_avail_open[0] if snap_avail_open else 1))
+                        open_map_meta = {
+                            "file_name": snap_mfn_open,
+                            "is_map_file": True,
+                            "base_prefix": snap_bname_open,
+                            "parent_bundle_name": snap_bname_open,
+                            "tech_stack_folder": str(mp_open.get("tech_stack_folder") or ""),
+                        }
+                        state.multipart_bundle_state.update({
+                            "is_multipart": bool(snap_tot_open > 1 or len(snap_parts_open) > 1),
+                            "bundle_id": snap_bid_open,
+                            "base_prefix": snap_bname_open,
+                            "folder_name": snap_bname_open,
+                            "map_file_name": snap_mfn_open,
+                            "map_file": open_map_meta,
+                            "map_files": [{"file_name": mf, "is_map_file": True} for mf in (parsed_snap_open.get("map_files") or [snap_mfn_open])],
+                            "current_part": cur_p_open,
+                            "total_parts": snap_tot_open,
+                            "available_parts": snap_avail_open,
+                            "predetermined_parts": snap_parts_open,
+                        })
+                        actions.append(
+                            f"[Bundle Detect] Parsed _map.json already exists for '{snap_bname_open}' "
+                            f"({len(snap_parts_open)} part(s)) — skipped folder exit & redundant _map.md image capture"
+                        )
+                        return {
+                            "status": "cached",
+                            "reused_parsed_map_json": True,
+                            "is_multipart": bool(snap_tot_open > 1 or len(snap_parts_open) > 1),
+                            "bundle_id": snap_bid_open,
+                            "folder_name": snap_bname_open,
+                            "base_prefix": snap_bname_open,
+                            "map_file": open_map_meta,
+                            "map_files": [{"file_name": mf, "is_map_file": True} for mf in (parsed_snap_open.get("map_files") or [snap_mfn_open])],
+                            "map_file_name": snap_mfn_open,
+                            "current_part": cur_p_open,
+                            "total_parts": snap_tot_open,
+                            "available_parts": snap_avail_open,
+                            "predetermined_parts": snap_parts_open,
+                            "bundle_totals": {
+                                "bundle_id": snap_bid_open,
+                                "bundle_name": snap_bname_open,
+                                "total_parts": snap_tot_open,
+                                "total_project_files": int(parsed_snap_open.get("total_project_files") or 0),
+                                "total_bundle_size_kb": float(parsed_snap_open.get("total_size_kb") or 0.0),
+                                "total_bundle_lines": int(parsed_snap_open.get("total_lines") or 0),
+                                "total_bundle_chars": int(parsed_snap_open.get("total_chars") or 0),
+                            },
+                            "opened_file_name": detected_open_file,
+                            "folder_scan": folder_scan,
+                            "actions": actions,
+                        }
+            except Exception as parsed_open_err:
+                actions.append(f"[Bundle Detect] Parsed _map.json fast-check note: {parsed_open_err}")
 
         # FAST DATA-DRIVEN PATH: If Teams ALREADY has a consolidated `*_map.md` file open AND Node 0b
         # is about to capture it (`reopen_editor=False`), DO NOT exit `_map.md` to the folder list just

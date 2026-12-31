@@ -674,6 +674,7 @@ test.describe('Map Redesign, Left OCR Slide-Out Drawer & Nested Part Folder Tree
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('simultaneous-workbench')).toBeVisible({ timeout: 10000 });
     const reloadedBundle = page.getByTestId('project-bundle-card').first();
+    await expect(reloadedBundle).toBeVisible({ timeout: 10000 });
     if (!(await reloadedBundle.getByTestId('bundle-map-card').isVisible().catch(() => false))) {
       await reloadedBundle.getByTestId('bundle-toggle-parts-btn').click();
     }
