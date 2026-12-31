@@ -2980,11 +2980,12 @@ async def run_decoupled_part_capture_group(
             }
 
             # Multi-attempt adaptive surgical fill: iteratively cover `[rem_lo..g_hi]` (handling
-            # word-wrap offsets and wider multi-screen gaps) and ONLY save frames that actually
-            # cover at least one missing line in `[rem_lo..g_hi]`!
+            # word-wrap offsets and wider multi-screen gaps) using arrowing UP/DOWN for nearby gaps
+            # and ONLY saving frames that actually cover at least one missing line in `[rem_lo..g_hi]`!
             rem_lo = int(g_lo)
             sub_iters = 0
-            while rem_lo <= g_hi and sub_iters < 4:
+            max_sub_iters = max(4, min(20, int((g_hi - g_lo + 1) // 10) + 4))
+            while rem_lo <= g_hi and sub_iters < max_sub_iters:
                 if _should_stop_g3():
                     stop_reason = "stopped_by_user"
                     break
@@ -2997,6 +2998,8 @@ async def run_decoupled_part_capture_group(
                 sub_covered_up_to = rem_lo - 1
                 for fill_att_i, fill_target in enumerate(candidate_targets, start=1):
                     try:
+                        # Prefer pure arrowing UP/DOWN whenever within 150 lines of last known viewport
+                        use_coarse_pg = bool(last_fill_top is None or abs(fill_target - last_fill_top) > 150)
                         nav_f = await navigate_to_target_top_line(
                             target_top=fill_target,
                             serial=ser,
@@ -3004,7 +3007,7 @@ async def run_decoupled_part_capture_group(
                             current_top=last_fill_top,
                             current_bottom=last_fill_bot,
                             lines_per_page=visible_visual_rows,
-                            use_page_keys=True,
+                            use_page_keys=use_coarse_pg,
                             max_attempts=14,
                             caller_node="verification_trigger",
                             character_tracking_mode=False,

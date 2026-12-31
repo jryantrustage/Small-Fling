@@ -2989,8 +2989,10 @@ dag_state: Dict[str, Any] = {
                 "only_when_multipart": True,
                 "max_retries_per_part": 6,
                 "base_wait_s": 1.5,
+                "max_map_pages": 2000,
                 "reopen_target_part": True,
                 "force_rescan_verified": False,
+                "reuse_parsed_map_json": True,
                 "persist_map_frames": True
             }
         },

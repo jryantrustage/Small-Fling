@@ -3419,17 +3419,30 @@ async def _execute_dag_group_markdown_file_change_locked(
                 payload["protected_project_ids"] = []
         should_inspect_parts = bool(payload.get("inspect_part_contents", True))
         will_run_node_0b = bool(should_inspect_parts and state.is_edge_connected("markdown_file_change", "part_metadata_scan"))
-        scan_res = await predetermine_bundle_from_folder_screenshot(
-            serial=active_serial,
-            display_id=disp_id,
-            target_part_number=payload.get("target_part_number"),
+        force_rescan_verified = bool(payload.get("force_rescan_verified", payload.get("force_recapture_map", False)))
+        reuse_parsed_map_json = bool(payload.get("reuse_parsed_map_json", True))
+        pred_kwargs: Dict[str, Any] = {
+            "serial": active_serial,
+            "display_id": disp_id,
+            "target_part_number": payload.get("target_part_number"),
             # Keep folder list open if Node 0b will immediately open `_map.md` (avoids wasted open-part1 -> exit round-trip)
-            reopen_editor=(False if will_run_node_0b else reopen_editor),
-            force_rescan=force_rescan,
-            inspect_part_contents=False,
-            strict_new_project=bool(payload.get("strict_new_project", False)),
-            protected_project_ids=list(payload.get("protected_project_ids") or []),
-        )
+            "reopen_editor": (False if will_run_node_0b else reopen_editor),
+            "force_rescan": force_rescan,
+            "inspect_part_contents": False,
+            "strict_new_project": bool(payload.get("strict_new_project", False)),
+            "protected_project_ids": list(payload.get("protected_project_ids") or []),
+        }
+        if force_rescan_verified:
+            try:
+                import inspect as _inspect_sig
+                sig_p = _inspect_sig.signature(predetermine_bundle_from_folder_screenshot)
+                if "force_rescan_verified" in sig_p.parameters or any(
+                    p.kind == _inspect_sig.Parameter.VAR_KEYWORD for p in sig_p.parameters.values()
+                ):
+                    pred_kwargs["force_rescan_verified"] = True
+            except Exception:
+                pass
+        scan_res = await predetermine_bundle_from_folder_screenshot(**pred_kwargs)
 
         mp_state = state.sync_multipart_state_from_alignment()
         predetermined = list(mp_state.get("predetermined_parts") or scan_res.get("predetermined_parts") or [])
@@ -3486,12 +3499,32 @@ async def _execute_dag_group_markdown_file_change_locked(
         # and nested code_scan_index (0d) in one pass, then opens Part 1 ready for Phase I.
         part_metadata_res: Optional[Dict[str, Any]] = None
         if tot_parts >= 1 and will_run_node_0b:
+            already_parsed_snap = None
+            if reuse_parsed_map_json and not force_rescan_verified:
+                try:
+                    from services.bundle_map_parser import load_parsed_bundle_map_snapshot
+                    already_parsed_snap = load_parsed_bundle_map_snapshot(
+                        bundle_id=str(mp_state.get("bundle_id") or scan_res.get("bundle_id") or ""),
+                        bundle_name=str(mp_state.get("base_prefix") or scan_res.get("base_prefix") or ""),
+                        map_file_name=discovered_map_file_name,
+                    )
+                except Exception:
+                    already_parsed_snap = None
             await emit_dag_telemetry_event(
                 category="SYSTEM",
                 message=(
-                    f"📂 Phase 0 • Bundle queue ready ({tot_parts} part(s)"
-                    f"{f', map: {discovered_map_file_name}' if discovered_map_file_name else ''}"
-                    f") — running single-pass 0b Map Capture -> 0c Map Dir Tree -> 0d Map Index..."
+                    (
+                        f"📂 Phase 0 • Parsed _map.json already exists for "
+                        f"'{already_parsed_snap.get('project_name') or mp_state.get('base_prefix') or discovered_map_file_name}' "
+                        f"({len(already_parsed_snap.get('parts') or [])} part(s)) — skipping redundant _map.md image capture "
+                        f"and hydrating 0c Map Dir Tree -> 0d Map Index directly ✔"
+                    )
+                    if isinstance(already_parsed_snap, dict) and already_parsed_snap.get("parts")
+                    else (
+                        f"📂 Phase 0 • Bundle queue ready ({tot_parts} part(s)"
+                        f"{f', map: {discovered_map_file_name}' if discovered_map_file_name else ''}"
+                        f") — running single-pass 0b Map Capture -> 0c Map Dir Tree -> 0d Map Index..."
+                    )
                 ),
                 dag="markdown_file_change",
                 node_id="part_metadata_scan",
@@ -3508,12 +3541,13 @@ async def _execute_dag_group_markdown_file_change_locked(
                     "map_files": discovered_map_files,
                     "map_file_name": discovered_map_file_name,
                     "bundle_name": mp_state.get("base_prefix") or scan_res.get("base_prefix"),
-                    "bundle_id": mp_state.get("bundle_id"),
+                    "bundle_id": mp_state.get("bundle_id") or scan_res.get("bundle_id"),
                     # P0 opens ONLY `_map.md` (never closes `_map.md` to open `_part#.md` unless explicitly requested!)
                     "reopen_target_part": bool(payload.get("reopen_target_part", False)),
                     "only_when_multipart": False,
                     "force_run": True,
-                    "force_rescan_verified": bool(payload.get("force_rescan_verified", False)),
+                    "force_rescan_verified": force_rescan_verified,
+                    "reuse_parsed_map_json": reuse_parsed_map_json,
                     "strict_new_project": bool(payload.get("strict_new_project", False)),
                     "protected_project_ids": list(payload.get("protected_project_ids") or []),
                     "max_retries_per_map": int(payload.get("max_retries_per_map") or payload.get("max_retries_per_part") or 2),

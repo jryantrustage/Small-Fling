@@ -48,9 +48,10 @@ class PartMetadataScanNode(BaseDagNode):
         "only_when_multipart": True,
         "max_retries_per_map": 2,
         "base_wait_s": 1.5,
-        "max_map_pages": 500,
+        "max_map_pages": 2000,
         "reopen_target_part": False,
         "force_rescan_verified": False,
+        "reuse_parsed_map_json": True,
     }
 
     def get_default_config(self) -> Dict[str, Any]:
@@ -62,6 +63,8 @@ class PartMetadataScanNode(BaseDagNode):
         from services import state
         from services.bundle_map_parser import (
             build_recreated_map_json,
+            is_bundle_map_snapshot_successfully_parsed,
+            load_parsed_bundle_map_snapshot,
             merge_parsed_bundle_maps,
             normalize_map_part_entry,
             parse_bundle_map_markdown,
@@ -117,7 +120,15 @@ class PartMetadataScanNode(BaseDagNode):
             min(3, int(payload.get("max_retries_per_map", payload.get("max_retries_per_part", cfg.get("max_retries_per_map", 2))) or 2)),
         )
         base_wait_s = float(payload.get("base_wait_s", cfg.get("base_wait_s", 1.5)) or 1.5)
-        max_map_pages = max(1, int(payload.get("max_map_pages", cfg.get("max_map_pages", 500)) or 500))
+        max_map_pages = max(1, int(payload.get("max_map_pages", cfg.get("max_map_pages", 2000)) or 2000))
+        force_rescan_map = bool(
+            payload.get(
+                "force_rescan_verified",
+                payload.get("force_recapture_map", cfg.get("force_rescan_verified", False)),
+            )
+        )
+        reuse_parsed_map = bool(payload.get("reuse_parsed_map_json", cfg.get("reuse_parsed_map_json", True)))
+        reuse_disk_map = bool(payload.get("reuse_captured_map_frames", cfg.get("reuse_captured_map_frames", True)))
         # P0 opens ONLY `_map.md` (never opens split `_part#.md` files unless explicitly requested via payload)
         reopen_target = bool(payload.get("reopen_target_part", cfg.get("reopen_target_part", False)))
 
@@ -277,6 +288,9 @@ class PartMetadataScanNode(BaseDagNode):
         ocr_lines_source = "none"
         resolved_parse_mode = ""
         last_open_failure_msg = ""
+        reused_parsed_map_json = False
+        reused_captured_at = ""
+        reused_audit_report: Optional[Dict[str, Any]] = None
 
         # Reset 0c/0d visual states before single-pass hydration
         ds_node_state.update({
@@ -476,6 +490,216 @@ class PartMetadataScanNode(BaseDagNode):
                 if parsed_maps:
                     stop_gate_reason = "codescan_map_end_reached" if stop_gate_triggered else "disk_map_file"
 
+            # Helper to build target map file list (1 flat map OR 1 map per tech-stack subfolder),
+            # validating discovered_maps against current bundle_name & declared tech stacks.
+            def _build_target_maps_list() -> List[Dict[str, str]]:
+                t_maps: List[Dict[str, str]] = []
+                stacks_seen: List[str] = []
+                for ep in existing_pred:
+                    st_ep = str(ep.get("tech_stack_folder") or "").strip()
+                    if st_ep and st_ep not in stacks_seen:
+                        stacks_seen.append(st_ep)
+                for st_mp in (payload.get("tech_stack_folders") or mp_state.get("tech_stack_folders") or []):
+                    st_s = str(st_mp or "").strip()
+                    if st_s and st_s not in stacks_seen:
+                        stacks_seen.append(st_s)
+
+                bundle_norm_key = normalize_folder_match_key(bundle_name)
+                pred_file_keys = [
+                    normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", str(ep.get("file_name") or ""), flags=re.IGNORECASE))
+                    for ep in existing_pred
+                    if ep.get("file_name")
+                ]
+                explicit_payload_maps = bool(
+                    payload.get("map_files") or payload.get("map_file") or payload.get("map_file_name")
+                )
+                valid_discovered_maps: List[Dict[str, str]] = []
+                for dm in discovered_maps:
+                    fn_dm = str(dm.get("file_name") or "").strip()
+                    st_dm = str(dm.get("tech_stack_folder") or "").strip()
+                    if not fn_dm:
+                        continue
+                    if not explicit_payload_maps and bundle_norm_key and bundle_norm_key != "bundle":
+                        fn_norm_key = normalize_folder_match_key(fn_dm)
+                        matches_pred = any(pk and pk in fn_norm_key for pk in pred_file_keys)
+                        if bundle_norm_key not in fn_norm_key and not matches_pred and (not st_dm or st_dm not in stacks_seen):
+                            continue
+                    valid_discovered_maps.append({
+                        "file_name": fn_dm,
+                        "tech_stack_folder": st_dm,
+                    })
+
+                if stacks_seen:
+                    disc_by_stack = {
+                        str(d.get("tech_stack_folder") or "").strip().lower(): d
+                        for d in valid_discovered_maps
+                        if d.get("tech_stack_folder")
+                    }
+                    for st_nm in stacks_seen:
+                        matched_dm = disc_by_stack.get(st_nm.lower())
+                        if matched_dm:
+                            t_maps.append(matched_dm)
+                        else:
+                            st_sample = next(
+                                (
+                                    str(p.get("file_name") or "")
+                                    for p in existing_pred
+                                    if str(p.get("tech_stack_folder") or "").strip() == st_nm
+                                ),
+                                f"{bundle_name}_{st_nm}",
+                            )
+                            t_maps.append({
+                                "file_name": derive_bundle_map_filename(st_sample),
+                                "tech_stack_folder": st_nm,
+                            })
+                elif valid_discovered_maps:
+                    t_maps.extend(valid_discovered_maps)
+                else:
+                    sample_fn = next((str(p.get("file_name") or "") for p in existing_pred if p.get("file_name")), bundle_name)
+                    t_maps.append({
+                        "file_name": derive_bundle_map_filename(sample_fn),
+                        "tech_stack_folder": "",
+                    })
+                return t_maps
+
+            def _ingest_map_scan_result(m_res: Dict[str, Any]) -> None:
+                nonlocal total_retries, total_map_frames_captured, ocr_lines_source
+                nonlocal resolved_parse_mode, stop_gate_triggered, stop_gate_reason
+                nonlocal last_open_failure_msg, map_start_line, map_end_line, map_eof_total_lines
+                nonlocal offline_overlay_detected, eof_probe_method, duplicates_skipped
+                nonlocal capture_gap_count, capture_missing_lines, reposition_count
+                nonlocal surgical_fills_count, ocr_blocked_by_gaps, pre_ocr_gate_passed
+                nonlocal reused_parsed_map_json, reused_captured_at, reused_audit_report
+
+                if m_res.get("reused_parsed_map_json"):
+                    reused_parsed_map_json = True
+                    if not reused_captured_at and m_res.get("captured_at"):
+                        reused_captured_at = str(m_res["captured_at"])
+                    if reused_audit_report is None and isinstance(m_res.get("audit"), dict):
+                        reused_audit_report = dict(m_res["audit"])
+                total_retries += max(0, int(m_res.get("attempts") or 1) - 1)
+                total_map_frames_captured += int(m_res.get("map_frames_captured") or 0)
+                if isinstance(m_res.get("map_frames"), list):
+                    all_map_frames.extend([dict(mf) for mf in m_res["map_frames"] if isinstance(mf, dict)])
+                if isinstance(m_res.get("ocr_map_lines"), list) and m_res["ocr_map_lines"]:
+                    all_ocr_map_lines.extend([dict(ol) for ol in m_res["ocr_map_lines"] if isinstance(ol, dict)])
+                    ocr_lines_source = str(m_res.get("ocr_lines_source") or "captured_ocr")
+                elif isinstance(m_res.get("map_lines_by_num"), dict) and m_res["map_lines_by_num"]:
+                    for ln_k in sorted(m_res["map_lines_by_num"].keys(), key=lambda x: int(x)):
+                        all_ocr_map_lines.append({
+                            "line_number": int(ln_k),
+                            "text": str(m_res["map_lines_by_num"][ln_k] or ""),
+                            "confidence": 0.95,
+                            "frame_id": "",
+                            "page_index": 0,
+                        })
+                    ocr_lines_source = str(m_res.get("ocr_lines_source") or "captured_ocr")
+                elif m_res.get("reused_parsed_map_json") and m_res.get("ocr_lines_source") and ocr_lines_source == "none":
+                    ocr_lines_source = str(m_res["ocr_lines_source"])
+                if m_res.get("stitched_markdown"):
+                    stitched_markdown_chunks.append(str(m_res["stitched_markdown"]))
+                if not resolved_parse_mode and m_res.get("parse_mode"):
+                    resolved_parse_mode = str(m_res["parse_mode"])
+                if m_res.get("stop_gate_triggered"):
+                    stop_gate_triggered = True
+                if m_res.get("stop_gate_reason"):
+                    stop_gate_reason = str(m_res["stop_gate_reason"])
+                if m_res.get("error") and not m_res.get("parts"):
+                    last_open_failure_msg = str(m_res["error"])
+                if int(m_res.get("map_start_line") or 0) > 0 and map_start_line == 0:
+                    map_start_line = int(m_res["map_start_line"])
+                map_end_line = max(map_end_line, int(m_res.get("map_end_line") or 0))
+                map_eof_total_lines = max(map_eof_total_lines, int(m_res.get("map_eof_total_lines") or 0))
+                if m_res.get("offline_overlay_detected"):
+                    offline_overlay_detected = True
+                if m_res.get("eof_probe_method"):
+                    eof_probe_method = str(m_res["eof_probe_method"])
+                duplicates_skipped += int(m_res.get("duplicates_skipped") or 0)
+                capture_gap_count += int(m_res.get("capture_gap_count", m_res.get("gap_count", 0)) or 0)
+                capture_missing_lines += int(m_res.get("missing_lines_count") or 0)
+                if isinstance(m_res.get("gap_ranges"), list):
+                    capture_gap_ranges.extend(m_res["gap_ranges"])
+                reposition_count += int(m_res.get("reposition_count") or 0)
+                surgical_fills_count += int(m_res.get("surgical_fills_count") or 0)
+                if m_res.get("ocr_blocked_by_gaps"):
+                    ocr_blocked_by_gaps = True
+                    pre_ocr_gate_passed = False
+                elif "pre_ocr_gate_passed" in m_res and not bool(m_res.get("pre_ocr_gate_passed")):
+                    pre_ocr_gate_passed = False
+                if m_res.get("parts"):
+                    parsed_maps.append(m_res)
+
+            # ── SOURCE 3.5: Already-Parsed `_map.json` Snapshot Short-Circuit ──
+            # Once `_map.json` has been successfully parsed (0 gaps, all declared parts present),
+            # reuse it directly to hydrate parts & run 0c/0d WITHOUT opening `_map.md` in Teams,
+            # WITHOUT re-capturing screenshots, and WITHOUT re-running OCR!
+            target_maps: List[Dict[str, str]] = []
+            if not parsed_maps:
+                target_maps = _build_target_maps_list()
+                if reuse_parsed_map and not force_rescan_map and target_maps:
+                    try:
+                        single_mfn_hint = target_maps[0]["file_name"] if len(target_maps) == 1 else ""
+                        single_stack_hint = target_maps[0]["tech_stack_folder"] if len(target_maps) == 1 else ""
+                        parsed_snap = load_parsed_bundle_map_snapshot(
+                            bundle_id=bundle_id,
+                            bundle_name=bundle_name,
+                            map_file_name=single_mfn_hint,
+                            tech_stack_folder=single_stack_hint,
+                        )
+                        if isinstance(parsed_snap, dict) and parsed_snap.get("parts"):
+                            snap_mfn_chk = str(parsed_snap.get("map_file_name") or single_mfn_hint or "")
+                            covers_all_targets = True
+                            if len(target_maps) > 1:
+                                snap_files_low = {str(m).strip().lower() for m in (parsed_snap.get("map_files") or []) if m}
+                                if snap_mfn_chk:
+                                    snap_files_low.add(snap_mfn_chk.strip().lower())
+                                snap_stacks_norm = {
+                                    re.sub(r"[^a-z0-9]+", "", str(pt.get("tech_stack_folder") or "").lower())
+                                    for pt in (parsed_snap.get("parts") or [])
+                                    if isinstance(pt, dict) and pt.get("tech_stack_folder")
+                                }
+                                for tm_chk in target_maps:
+                                    tm_fn_low = str(tm_chk.get("file_name") or "").strip().lower()
+                                    tm_st_norm = re.sub(r"[^a-z0-9]+", "", str(tm_chk.get("tech_stack_folder") or "").lower())
+                                    if tm_st_norm and tm_st_norm not in snap_stacks_norm and tm_fn_low not in snap_files_low:
+                                        covers_all_targets = False
+                                        break
+                            if covers_all_targets and _map_matches_bundle_identity(snap_mfn_chk, bundle_id, bundle_name):
+                                snap_label = Path(str(parsed_snap.get("snapshot_path") or f"{bundle_id}_map.json")).name
+                                reuse_msg = (
+                                    f"Reusing already-parsed '{snap_label}' "
+                                    f"({len(parsed_snap.get('parts') or [])} part(s), {int(parsed_snap.get('total_project_files') or 0)} file(s)) "
+                                    f"— skipped redundant _map.md image capture & OCR ✔"
+                                )
+                                actions_log.append(f"[Bundle Map] {reuse_msg}")
+                                pms_node.update({
+                                    "status": "active",
+                                    "is_active": True,
+                                    "map_file_name": snap_mfn_chk or (target_maps[0]["file_name"] if target_maps else ""),
+                                    "reused_parsed_map_json": True,
+                                    "image_capture_skipped": True,
+                                    "telemetry_insight": reuse_msg,
+                                })
+                                if isinstance(mfc_grp, dict):
+                                    mfc_grp["progress"] = {
+                                        "percent": 75,
+                                        "stage": f"[0b Map Reuse] {reuse_msg}",
+                                        "current": len(target_maps),
+                                        "total": len(target_maps),
+                                        "status": "running",
+                                    }
+                                try:
+                                    await state.ws_manager.broadcast({
+                                        "type": "dag_updated",
+                                        "dag": state.dag_state,
+                                        "node_id": self.id,
+                                    })
+                                except Exception:
+                                    pass
+                                _ingest_map_scan_result(parsed_snap)
+                    except Exception as reuse_err:
+                        actions_log.append(f"[Bundle Map] Parsed _map.json reuse check note: {reuse_err}")
+
             # ── SOURCE 4: Live Teams `_map.md` capture ───────────────────────
             if not parsed_maps and not is_mock:
                 # Ensure the bundle project is already created and active in SQLite BEFORE live `_map.md`
@@ -524,106 +748,58 @@ class PartMetadataScanNode(BaseDagNode):
                     except Exception as pre_proj_err:
                         actions_log.append(f"[Bundle Map] Pre-scan project init note: {pre_proj_err}")
 
-                # Build target map file list (1 flat map OR 1 map per tech-stack subfolder).
-                # Validate discovered_maps against current bundle_name & declared tech stacks
-                # so stale map entries from a previous bundle never shadow multi-stack targets.
-                target_maps: List[Dict[str, str]] = []
-                stacks_seen: List[str] = []
-                for ep in existing_pred:
-                    st_ep = str(ep.get("tech_stack_folder") or "").strip()
-                    if st_ep and st_ep not in stacks_seen:
-                        stacks_seen.append(st_ep)
-                for st_mp in (payload.get("tech_stack_folders") or mp_state.get("tech_stack_folders") or []):
-                    st_s = str(st_mp or "").strip()
-                    if st_s and st_s not in stacks_seen:
-                        stacks_seen.append(st_s)
-
-                bundle_norm_key = normalize_folder_match_key(bundle_name)
-                pred_file_keys = [
-                    normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", str(ep.get("file_name") or ""), flags=re.IGNORECASE))
-                    for ep in existing_pred
-                    if ep.get("file_name")
-                ]
-                explicit_payload_maps = bool(
-                    payload.get("map_files") or payload.get("map_file") or payload.get("map_file_name")
-                )
-                valid_discovered_maps: List[Dict[str, str]] = []
-                for dm in discovered_maps:
-                    fn_dm = str(dm.get("file_name") or "").strip()
-                    st_dm = str(dm.get("tech_stack_folder") or "").strip()
-                    if not fn_dm:
-                        continue
-                    if not explicit_payload_maps and bundle_norm_key and bundle_norm_key != "bundle":
-                        fn_norm_key = normalize_folder_match_key(fn_dm)
-                        matches_pred = any(pk and pk in fn_norm_key for pk in pred_file_keys)
-                        if bundle_norm_key not in fn_norm_key and not matches_pred and (not st_dm or st_dm not in stacks_seen):
-                            continue
-                    valid_discovered_maps.append({
-                        "file_name": fn_dm,
-                        "tech_stack_folder": st_dm,
-                    })
-
-                if stacks_seen:
-                    disc_by_stack = {
-                        str(d.get("tech_stack_folder") or "").strip().lower(): d
-                        for d in valid_discovered_maps
-                        if d.get("tech_stack_folder")
-                    }
-                    for st_nm in stacks_seen:
-                        matched_dm = disc_by_stack.get(st_nm.lower())
-                        if matched_dm:
-                            target_maps.append(matched_dm)
-                        else:
-                            st_sample = next(
-                                (
-                                    str(p.get("file_name") or "")
-                                    for p in existing_pred
-                                    if str(p.get("tech_stack_folder") or "").strip() == st_nm
-                                ),
-                                f"{bundle_name}_{st_nm}",
-                            )
-                            target_maps.append({
-                                "file_name": derive_bundle_map_filename(st_sample),
-                                "tech_stack_folder": st_nm,
-                            })
-                elif valid_discovered_maps:
-                    target_maps.extend(valid_discovered_maps)
-                else:
-                    sample_fn = next((str(p.get("file_name") or "") for p in existing_pred if p.get("file_name")), bundle_name)
-                    target_maps.append({
-                        "file_name": derive_bundle_map_filename(sample_fn),
-                        "tech_stack_folder": "",
-                    })
+                if not target_maps:
+                    target_maps = _build_target_maps_list()
 
                 for m_idx, tm in enumerate(target_maps, start=1):
                     t_map_fn = tm["file_name"]
                     t_map_stack = tm["tech_stack_folder"]
 
-                    pms_node.update({
-                        "status": "active",
-                        "is_active": True,
-                        "map_file_name": t_map_fn,
-                        "telemetry_insight": f"Opening consolidated bundle map '{t_map_fn}' ({m_idx}/{len(target_maps)})...",
-                    })
-                    if isinstance(mfc_grp, dict):
-                        mfc_grp["progress"] = {
-                            "percent": min(60, int(15 + (m_idx - 1) * (45 / max(1, len(target_maps))))),
-                            "stage": f"[0b Map Capture] Opening '{t_map_fn}' ({m_idx}/{len(target_maps)})...",
-                            "current": m_idx,
-                            "total": len(target_maps),
-                            "status": "running",
-                        }
-                    try:
-                        await state.ws_manager.broadcast({
-                            "type": "dag_updated",
-                            "dag": state.dag_state,
-                            "node_id": self.id,
-                        })
-                    except Exception:
-                        pass
+                    # Per-target parsed `_map.json` check (handles partial multi-stack bundles where one stack is already parsed)
+                    map_scan_res: Optional[Dict[str, Any]] = None
+                    if reuse_parsed_map and not force_rescan_map:
+                        try:
+                            per_tm_snap = load_parsed_bundle_map_snapshot(
+                                bundle_id=bundle_id,
+                                bundle_name=bundle_name,
+                                map_file_name=t_map_fn,
+                                tech_stack_folder=t_map_stack,
+                                filter_tech_stack=bool(t_map_stack),
+                            )
+                            if isinstance(per_tm_snap, dict) and per_tm_snap.get("parts") and _map_matches_bundle_identity(
+                                str(per_tm_snap.get("map_file_name") or t_map_fn), bundle_id, bundle_name
+                            ):
+                                map_scan_res = per_tm_snap
+                                actions_log.append(
+                                    f"[Bundle Map] Reusing already-parsed _map.json for '{t_map_fn}' "
+                                    f"({len(per_tm_snap.get('parts') or [])} part(s)) — skipped image capture"
+                                )
+                        except Exception as per_tm_err:
+                            actions_log.append(f"[Bundle Map] Per-map parsed JSON check note: {per_tm_err}")
 
-                    force_rescan_map = bool(payload.get("force_rescan_verified", cfg.get("force_rescan_verified", False)))
-                    reuse_disk_map = bool(payload.get("reuse_captured_map_frames", cfg.get("reuse_captured_map_frames", True)))
+                    if map_scan_res is None:
+                        pms_node.update({
+                            "status": "active",
+                            "is_active": True,
+                            "map_file_name": t_map_fn,
+                            "telemetry_insight": f"Opening consolidated bundle map '{t_map_fn}' ({m_idx}/{len(target_maps)})...",
+                        })
+                        if isinstance(mfc_grp, dict):
+                            mfc_grp["progress"] = {
+                                "percent": min(60, int(15 + (m_idx - 1) * (45 / max(1, len(target_maps))))),
+                                "stage": f"[0b Map Capture] Opening '{t_map_fn}' ({m_idx}/{len(target_maps)})...",
+                                "current": m_idx,
+                                "total": len(target_maps),
+                                "status": "running",
+                            }
+                        try:
+                            await state.ws_manager.broadcast({
+                                "type": "dag_updated",
+                                "dag": state.dag_state,
+                                "node_id": self.id,
+                            })
+                        except Exception:
+                            pass
 
                     async def _on_map_ocr_progress(done_pgs: int, total_pgs: int, lines_cnt: int, saw_end: bool, _mfn: str = t_map_fn) -> None:
                         pct_ocr = round((done_pgs / max(1, total_pgs)) * 100.0, 1)
@@ -693,8 +869,7 @@ class PartMetadataScanNode(BaseDagNode):
                     # Fast Recovery Path: if a complete 0-gap set of `p0_map_<slug>_pg*.png` frames
                     # (or a pre-OCR checkpoint) already exists on disk from a prior interrupted OCR pass,
                     # run parallel Phase 2 OCR directly without re-scrolling hundreds of pages on the phone!
-                    map_scan_res: Optional[Dict[str, Any]] = None
-                    if reuse_disk_map and not force_rescan_map:
+                    if map_scan_res is None and reuse_disk_map and not force_rescan_map:
                         cp_frames_hint: Optional[List[Dict[str, Any]]] = None
                         try:
                             db_path_chk = getattr(db, "DB_PATH", None)
@@ -757,38 +932,76 @@ class PartMetadataScanNode(BaseDagNode):
                         opened_map_fn = str(open_map_res.get("opened_file_name") or t_map_fn)
                         live_captured_map_fn = opened_map_fn
 
-                        # Clear any stale previous snapshot & cached thumbnails for THIS exact bundle
-                        # before fresh live capture starts (since `scan_bundle_map_pages` clears old
-                        # `p0_map_<slug>_pg*.png` PNGs on disk — stale midnight 501-frame snapshots must
-                        # NEVER bleed into live Web UI / Monitor frame counts or line health!).
+                        # Check for resumable partial on-disk map frames (e.g. after a prior gap block
+                        # such as CommonUI_develop_map.md's 503 verified frames covering L1..L10,466)
+                        # BEFORE clearing stale snapshots, so G1.2 preserves verified progress and closes
+                        # only the remaining missing range(s) via arrowing UP/DOWN!
+                        resume_partial_frames_run: List[Dict[str, Any]] = []
+                        resume_eof_line_run: int = 0
                         if _map_matches_bundle_identity(opened_map_fn, bundle_id, bundle_name):
                             try:
                                 db_path_clr = getattr(db, "DB_PATH", None)
                                 if db_path_clr:
                                     stale_snap = Path(db_path_clr).parent / "bundle_maps" / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
                                     if stale_snap.exists():
-                                        stale_snap.unlink(missing_ok=True)
-                                    thumbs_dir = Path(__file__).resolve().parents[1] / "data" / "thumbnails"
-                                    if thumbs_dir.exists():
-                                        m_slug_clr = re.sub(r"[^a-z0-9]+", "_", opened_map_fn.lower()).strip("_")
-                                        if m_slug_clr:
-                                            for st_th in thumbs_dir.glob(f"p0_map_{m_slug_clr}_pg*.*"):
-                                                try:
-                                                    st_th.unlink(missing_ok=True)
-                                                except Exception:
-                                                    pass
+                                        should_unlink_stale = True
+                                        try:
+                                            prev_snap_chk = json.loads(stale_snap.read_text(encoding="utf-8"))
+                                            if is_bundle_map_snapshot_successfully_parsed(prev_snap_chk):
+                                                should_unlink_stale = False
+                                            elif (
+                                                reuse_disk_map
+                                                and not force_rescan_map
+                                                and isinstance(prev_snap_chk, dict)
+                                                and str(prev_snap_chk.get("map_file_name") or "").strip().lower() == opened_map_fn.strip().lower()
+                                                and isinstance(prev_snap_chk.get("map_frames"), list)
+                                                and prev_snap_chk["map_frames"]
+                                            ):
+                                                valid_prev_frames = [
+                                                    dict(pf)
+                                                    for pf in prev_snap_chk["map_frames"]
+                                                    if isinstance(pf, dict)
+                                                    and int(pf.get("top_line") or 0) > 0
+                                                    and int(pf.get("bottom_line") or pf.get("safe_bottom_line") or 0) >= int(pf.get("top_line") or 0)
+                                                    and (not pf.get("file_path") or Path(str(pf["file_path"])).exists())
+                                                ]
+                                                if valid_prev_frames:
+                                                    resume_partial_frames_run = valid_prev_frames
+                                                    resume_eof_line_run = max(
+                                                        int(prev_snap_chk.get("map_eof_total_lines") or 0),
+                                                        int(prev_snap_chk.get("map_end_line") or 0),
+                                                    )
+                                                    should_unlink_stale = False
+                                                    actions_log.append(
+                                                        f"[Bundle Map] Preserving {len(valid_prev_frames)} verified partial map frame(s) "
+                                                        f"for '{opened_map_fn}' (EOF=L{resume_eof_line_run:,}) to close remaining gaps via arrowing UP/DOWN"
+                                                    )
+                                        except Exception:
+                                            should_unlink_stale = True
+                                        if should_unlink_stale:
+                                            stale_snap.unlink(missing_ok=True)
+                                    if not resume_partial_frames_run:
+                                        thumbs_dir = Path(__file__).resolve().parents[1] / "data" / "thumbnails"
+                                        if thumbs_dir.exists():
+                                            m_slug_clr = re.sub(r"[^a-z0-9]+", "_", opened_map_fn.lower()).strip("_")
+                                            if m_slug_clr:
+                                                for st_th in thumbs_dir.glob(f"p0_map_{m_slug_clr}_pg*.*"):
+                                                    try:
+                                                        st_th.unlink(missing_ok=True)
+                                                    except Exception:
+                                                        pass
                                 from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
                                 invalidate_bundle_map_summaries_cache()
                             except Exception:
                                 pass
 
-                        live_map_frames_run: List[Dict[str, Any]] = []
+                        live_map_frames_run: List[Dict[str, Any]] = list(resume_partial_frames_run)
                         live_bms_run: Dict[str, Any] = {
                             "bundle_id": bundle_id,
                             "bundle_name": bundle_name,
                             "map_file_name": opened_map_fn,
-                            "map_frames_captured": 0,
-                            "map_eof_total_lines": 0,
+                            "map_frames_captured": len(live_map_frames_run),
+                            "map_eof_total_lines": resume_eof_line_run,
                             "live_capturing": True,
                             "parse_mode": "capturing_live",
                             "total_parts": initial_total_parts,
@@ -814,7 +1027,7 @@ class PartMetadataScanNode(BaseDagNode):
                             pass
 
                         async def _on_map_attempt(att: int, max_att: int, _mfn: str = opened_map_fn) -> None:
-                            if att > 1:
+                            if att > 1 and not resume_partial_frames_run:
                                 live_map_frames_run.clear()
                                 live_bms_run["map_frames_captured"] = 0
                             pms_node.update({
@@ -1000,56 +1213,10 @@ class PartMetadataScanNode(BaseDagNode):
                             on_page_captured_cb=_on_map_page,
                             on_capture_complete_cb=_on_map_capture_complete,
                             on_ocr_progress_cb=_on_map_ocr_progress,
+                            resume_partial_frames=resume_partial_frames_run or None,
+                            resume_eof_line=resume_eof_line_run,
                         )
-                    total_retries += max(0, int(map_scan_res.get("attempts") or 1) - 1)
-                    total_map_frames_captured += int(map_scan_res.get("map_frames_captured") or 0)
-                    if isinstance(map_scan_res.get("map_frames"), list):
-                        all_map_frames.extend([dict(mf) for mf in map_scan_res["map_frames"] if isinstance(mf, dict)])
-                    if isinstance(map_scan_res.get("ocr_map_lines"), list) and map_scan_res["ocr_map_lines"]:
-                        all_ocr_map_lines.extend([dict(ol) for ol in map_scan_res["ocr_map_lines"] if isinstance(ol, dict)])
-                        ocr_lines_source = "captured_ocr"
-                    elif isinstance(map_scan_res.get("map_lines_by_num"), dict) and map_scan_res["map_lines_by_num"]:
-                        for ln_k in sorted(map_scan_res["map_lines_by_num"].keys(), key=lambda x: int(x)):
-                            all_ocr_map_lines.append({
-                                "line_number": int(ln_k),
-                                "text": str(map_scan_res["map_lines_by_num"][ln_k] or ""),
-                                "confidence": 0.95,
-                                "frame_id": "",
-                                "page_index": 0,
-                            })
-                        ocr_lines_source = "captured_ocr"
-                    if map_scan_res.get("stitched_markdown"):
-                        stitched_markdown_chunks.append(str(map_scan_res["stitched_markdown"]))
-                    if not resolved_parse_mode and map_scan_res.get("parse_mode"):
-                        resolved_parse_mode = str(map_scan_res["parse_mode"])
-                    if map_scan_res.get("stop_gate_triggered"):
-                        stop_gate_triggered = True
-                    if map_scan_res.get("stop_gate_reason"):
-                        stop_gate_reason = str(map_scan_res["stop_gate_reason"])
-                    if map_scan_res.get("error") and not map_scan_res.get("parts"):
-                        last_open_failure_msg = str(map_scan_res["error"])
-                    if int(map_scan_res.get("map_start_line") or 0) > 0 and map_start_line == 0:
-                        map_start_line = int(map_scan_res["map_start_line"])
-                    map_end_line = max(map_end_line, int(map_scan_res.get("map_end_line") or 0))
-                    map_eof_total_lines = max(map_eof_total_lines, int(map_scan_res.get("map_eof_total_lines") or 0))
-                    if map_scan_res.get("offline_overlay_detected"):
-                        offline_overlay_detected = True
-                    if map_scan_res.get("eof_probe_method"):
-                        eof_probe_method = str(map_scan_res["eof_probe_method"])
-                    duplicates_skipped += int(map_scan_res.get("duplicates_skipped") or 0)
-                    capture_gap_count += int(map_scan_res.get("capture_gap_count", map_scan_res.get("gap_count", 0)) or 0)
-                    capture_missing_lines += int(map_scan_res.get("missing_lines_count") or 0)
-                    if isinstance(map_scan_res.get("gap_ranges"), list):
-                        capture_gap_ranges.extend(map_scan_res["gap_ranges"])
-                    reposition_count += int(map_scan_res.get("reposition_count") or 0)
-                    surgical_fills_count += int(map_scan_res.get("surgical_fills_count") or 0)
-                    if map_scan_res.get("ocr_blocked_by_gaps"):
-                        ocr_blocked_by_gaps = True
-                        pre_ocr_gate_passed = False
-                    elif "pre_ocr_gate_passed" in map_scan_res and not bool(map_scan_res.get("pre_ocr_gate_passed")):
-                        pre_ocr_gate_passed = False
-                    if map_scan_res.get("parts"):
-                        parsed_maps.append(map_scan_res)
+                    _ingest_map_scan_result(map_scan_res)
 
             # Merge all parsed `_map.md` documents into ONE unified bundle manifest
             merged_map = merge_parsed_bundle_maps(parsed_maps)
@@ -1297,6 +1464,15 @@ class PartMetadataScanNode(BaseDagNode):
             except Exception:
                 audit_report = None
                 evaluate_map_integrity_gate = None
+            if (
+                reused_parsed_map_json
+                and isinstance(reused_audit_report, dict)
+                and (
+                    audit_report is None
+                    or (bool(reused_audit_report.get("passed")) and not bool(audit_report.get("passed")))
+                )
+            ):
+                audit_report = dict(reused_audit_report)
 
             # Derive canonical bundle identity from parsed `_map.md` JSON contents when present (e.g. prompts_map.md -> projectName)
             json_proj_name = str(merged_map.get("project_name") or "").strip()
@@ -1327,7 +1503,7 @@ class PartMetadataScanNode(BaseDagNode):
                     "bundle_name": bundle_name,
                     "map_file_name": primary_map_file_name,
                     "map_files": list(merged_map.get("map_files") or [primary_map_file_name]),
-                    "captured_at": datetime.now().isoformat(),
+                    "captured_at": (reused_captured_at if (reused_parsed_map_json and reused_captured_at) else datetime.now().isoformat()),
                     "parse_mode": eff_parse_mode,
                     "ocr_lines_source": ocr_lines_source,
                     "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
@@ -1843,7 +2019,9 @@ class PartMetadataScanNode(BaseDagNode):
                 "map_integrity_passed": map_integrity_passed,
                 "map_integrity_gate": map_integrity_gate,
                 "master_diff_summary": master_diff_summary,
-                "captured_at": datetime.now().isoformat(),
+                "reused_parsed_map_json": reused_parsed_map_json,
+                "image_capture_skipped": reused_parsed_map_json,
+                "captured_at": (reused_captured_at if (reused_parsed_map_json and reused_captured_at) else datetime.now().isoformat()),
             }
 
             bundle_totals = {
@@ -1938,8 +2116,13 @@ class PartMetadataScanNode(BaseDagNode):
             sorted_report = [self._build_part_report_row(pt, total_parts) for pt in hydrated_parts]
             dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
             all_ok = bool(verified_cnt > 0 and failed_cnt == 0 and map_integrity_passed)
+            mode_prefix = (
+                f"Bundle Map Reused ({primary_map_file_name}, skipped image capture)"
+                if reused_parsed_map_json
+                else f"Bundle Map Capture ({primary_map_file_name})"
+            )
             summary_msg = (
-                f"Bundle Map Capture ({primary_map_file_name}): hydrated {verified_cnt}/{total_parts} part(s) "
+                f"{mode_prefix}: hydrated {verified_cnt}/{total_parts} part(s) "
                 f"({resolved_proj_files:,} proj files, {sum_size_kb:,.1f} KB, "
                 f"{sum_lines:,} lines, {sum_chars:,} chars"
                 f"{f', {total_map_frames_captured} map frame(s)' if total_map_frames_captured else ''}"
@@ -1954,6 +2137,8 @@ class PartMetadataScanNode(BaseDagNode):
                 "is_active": False,
                 "triggered": True,
                 "skipped": False,
+                "reused_parsed_map_json": reused_parsed_map_json,
+                "image_capture_skipped": reused_parsed_map_json,
                 "source": "bundle_map",
                 "map_file_name": primary_map_file_name,
                 "map_snapshot_path": map_snapshot_path,
@@ -2035,6 +2220,8 @@ class PartMetadataScanNode(BaseDagNode):
                 data={
                     "triggered": True,
                     "skipped": False,
+                    "reused_parsed_map_json": reused_parsed_map_json,
+                    "image_capture_skipped": reused_parsed_map_json,
                     "source": "bundle_map",
                     "map_file_name": primary_map_file_name,
                     "map_snapshot_path": map_snapshot_path,
