@@ -164,13 +164,26 @@ async def reocr_bundle_map_endpoint(
     except Exception:
         pass
 
-    reocr_res = await asyncio.to_thread(
-        reocr_bundle_map_from_captured_frames,
-        bundle_id,
-        eff_bname,
-        eff_mfn,
-        **reocr_kwargs,
-    )
+    try:
+        reocr_res = await asyncio.to_thread(
+            reocr_bundle_map_from_captured_frames,
+            bundle_id,
+            eff_bname,
+            eff_mfn,
+            **reocr_kwargs,
+        )
+    except TypeError as te:
+        if "targeted_only" in reocr_kwargs and "targeted_only" in str(te):
+            reocr_kwargs.pop("targeted_only", None)
+            reocr_res = await asyncio.to_thread(
+                reocr_bundle_map_from_captured_frames,
+                bundle_id,
+                eff_bname,
+                eff_mfn,
+                **reocr_kwargs,
+            )
+        else:
+            raise
     artifact = await asyncio.to_thread(
         resolve_bundle_map_artifact,
         bundle_id,

@@ -348,7 +348,7 @@ def _fix_ocr_numeric_val_match(m: re.Match) -> str:
 
 
 def repair_ocr_json_text(raw_json: str, *, default_project_name: str = "") -> str:
-    """
+    r"""
     Repairs common OCR artifacts in pretty-printed JSON captured from Teams Markdown editor:
       - Smart quotes / fullwidth punctuation & digits
       - Stray leading gutter line numbers, non-JSON `Offline` lines, and OCR'd fence lines

@@ -213,6 +213,53 @@ _MAP_FRAME_CACHE: Dict[Tuple[str, str], Dict[str, Any]] = {}
 _MAP_FRAME_CACHE_MAX = 96
 
 
+def _suppress_red_spellcheck_squiggles_in_bgr(
+    bgr: np.ndarray,
+    bg_bgr: np.ndarray,
+    *,
+    inplace: bool = False,
+) -> np.ndarray:
+    """
+    Suppresses Teams Android's bright pure-red wavy spellcheck underlines (`#e30404` / `#c70808`)
+    rendered directly beneath camelCase identifiers (`CommonUI`, `DynamicForm`, `fieldDefinitions`,
+    `TaskDocUpload`) while leaving 100% of normal orange JSON string text (`R≈223, G≈142, B≈100`)
+    completely untouched!
+
+    Empirical dark-mode separation (`bg ≈ [31, 31, 31]`):
+      - Pure red squiggle on dark background: `R - max(G, B) >= 38` AND `G <= bg_g + 4` AND `B <= bg_b + 4`
+        (the red underline actually darkens G & B below background while spiking R!).
+      - High-saturation red squiggle overlapping lower glyph descenders (`y`, `F`, `g`):
+        `R - max(G, B) >= 75` AND `G < 90` AND `B < 90` (normal orange JSON pixels with `G < 90`
+        always have `R - G <= 55`; bright orange has `G >= 105, B >= 75`). Recover natural orange
+        stroke intensity from the uncontaminated green channel so descenders stay intact.
+    """
+    if bgr is None or bgr.size == 0 or bgr.ndim != 3:
+        return bgr
+    bg_lum = float(np.mean(bg_bgr))
+    if bg_lum >= 85.0:
+        return bgr
+    out = bgr if inplace else bgr.copy()
+    b = out[:, :, 0].astype(np.int16)
+    g = out[:, :, 1].astype(np.int16)
+    r = out[:, :, 2].astype(np.int16)
+    bg_b = int(round(float(bg_bgr[0])))
+    bg_g = int(round(float(bg_bgr[1])))
+    bg_r = int(round(float(bg_bgr[2])))
+    max_gb = np.maximum(g, b)
+
+    pure_red = (r - max_gb >= 38) & (g <= bg_g + 4) & (b <= bg_b + 4)
+    overlap_red = (~pure_red) & (r - max_gb >= 75) & (g < 90) & (b < 90)
+
+    if np.any(pure_red):
+        out[pure_red] = np.clip(np.round(bg_bgr), 0, 255).astype(np.uint8)
+    if np.any(overlap_red):
+        g_excess = np.maximum(0, g[overlap_red] - bg_g)
+        out[overlap_red, 2] = np.clip(bg_r + np.round(g_excess * 1.72), 0, 255).astype(np.uint8)
+        out[overlap_red, 1] = np.clip(g[overlap_red], 0, 255).astype(np.uint8)
+        out[overlap_red, 0] = np.clip(b[overlap_red], 0, 255).astype(np.uint8)
+    return out
+
+
 def _preprocess_dark_row_for_rec(
     crop_bgr: np.ndarray,
     bg_bgr: np.ndarray,
@@ -229,8 +276,9 @@ def _preprocess_dark_row_for_rec(
     When `min_pad_width > 0` is set for short code tokens (e.g. `'AR',`, `'',`, `1,`, `) => {`),
     adds extra horizontal white margin so PP-OCR's CTC receptive field never crushes edge glyphs.
     """
+    clean_bgr = _suppress_red_spellcheck_squiggles_in_bgr(crop_bgr, bg_bgr, inplace=False)
     if contrast_mode == "raw":
-        padded = cv2.copyMakeBorder(crop_bgr, 7, 7, 16, 16, cv2.BORDER_REPLICATE)
+        padded = cv2.copyMakeBorder(clean_bgr, 7, 7, 16, 16, cv2.BORDER_REPLICATE)
         ph, pw = padded.shape[:2]
         return cv2.resize(
             padded,
@@ -239,7 +287,7 @@ def _preprocess_dark_row_for_rec(
         )
 
     diff = np.max(
-        np.abs(crop_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)),
+        np.abs(clean_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)),
         axis=2,
     )
     if contrast_mode == "sharp":
@@ -1353,11 +1401,34 @@ def scan_map_frame_fast(
         bg_bgr=bg_bgr,
         scale_y=scale_y,
     )
+    # Also detect bottom-left Teams Offline/Cloud-sync overlay in the gutter zone (even when
+    # the narrow Cloud icon doesn't cross x_code_start) so Offline-band rows are flagged clipped.
+    offline_overlay_detected = bool(has_wide_offline_pill)
+    if not offline_overlay_detected:
+        try:
+            ov_x1 = max(0, int(round(20 * scale_x)))
+            ov_y1 = max(0, h - int(round(138 * scale_y)))
+            ov_y2 = min(h, h - int(round(92 * scale_y)))
+            ov_roi = img_bgr[ov_y1:ov_y2, ov_x1:max(ov_x1 + 4, x_code_start)]
+            if ov_roi.size > 0:
+                ov_r = ov_roi[:, :, 2].astype(np.int16)
+                ov_b = ov_roi[:, :, 0].astype(np.int16)
+                ov_sat = ov_roi.max(axis=2).astype(np.int16) - ov_roi.min(axis=2).astype(np.int16)
+                ov_diff = np.max(
+                    np.abs(ov_roi.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)),
+                    axis=2,
+                )
+                red_slash_ov = int(np.count_nonzero(((ov_r - ov_b) > 30) & (ov_r > 100)))
+                neutral_pill_ov = int(np.count_nonzero((ov_sat <= 12) & (ov_diff >= 10)))
+                if red_slash_ov >= 35 or neutral_pill_ov >= 450:
+                    offline_overlay_detected = True
+        except Exception:
+            pass
     char_pitch_x = 11.51 * scale_x
 
-    # Erase any parked Android mouse pointer arrow across BOTH gutter and code body (`0 : x_code_end`)
-    # AND pure-monochrome blinking Teams cursor caret (`|`) from the code body BEFORE ink projection/OCR
-    # so neither can bridge adjacent rows, poison gutter geometry, or corrupt text!
+    # Erase any parked Android mouse pointer arrow across BOTH gutter and code body (`0 : x_code_end`),
+    # pure-monochrome blinking Teams cursor caret (`|`), AND pure-red spellcheck squiggly underlines
+    # from the code body BEFORE ink projection/OCR so none can bridge rows or corrupt camelCase tokens!
     full_clean_y2 = min(h, h - int(round(86 * scale_y)))
     erased_ptr_rel = _detect_and_erase_android_mouse_pointers_inplace(
         img_bgr[body_y1:full_clean_y2, 0:x_code_end], bg_bgr, scale_x=scale_x, scale_y=scale_y
@@ -1372,6 +1443,7 @@ def scan_map_frame_fast(
             gutter_pointer_y_ranges.append((float(gpb[1]), float(gpb[3])))
     body_clean_roi = img_bgr[body_y1:full_clean_y2, x_code_start:x_code_end]
     _erase_blinking_caret_inplace(body_clean_roi, bg_bgr, scale_y=scale_y)
+    _suppress_red_spellcheck_squiggles_in_bgr(body_clean_roi, bg_bgr, inplace=True)
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
 
     # 2. Detect Teams title-bar filename cheaply (single tight crop, no full-frame DBNet!)
@@ -1718,18 +1790,34 @@ def scan_map_frame_fast(
         prev_s = str(prev_acc_raw or "").strip()
         if not prev_s:
             return False
-        # 1. Key-only previous line (`"path":`, `"path"`, `"name":`, `"name"`) + quoted continuation
-        if cur_raw_s.startswith('"') and (
-            prev_s in ('"path":', '"path"', '"name":', '"name"') or prev_s.endswith(":")
-        ):
-            return True
+        # 1. Key-only previous line (`"path":`, `"path"`, `"name":`, `"name"`, or any dangling `:`)
+        #    Recognize continuation EVEN WHEN the Offline pill masked the opening `"Co` and shifted
+        #    `ix1` right (`indent_spaces` inflated to 3..10), leaving e.g. `mmonUI/.../SSN.tsx",`!
+        is_key_only_prev = bool(
+            prev_s in ('"path":', '"path"', '"name":', '"name"', '"fileName":', '"fileName"')
+            or (prev_s.endswith(":") and prev_s.startswith('"'))
+        )
+        if is_key_only_prev:
+            if cur_raw_s.startswith('"'):
+                return True
+            if (
+                cur_raw_s.endswith(('"', '",', '".', '":', '";'))
+                or "/" in cur_raw_s
+                or "\\" in cur_raw_s
+                or (
+                    cur_indent_len <= (10 if offline_overlay_detected else 4)
+                    and not cur_raw_s.startswith(("{", "}", "[", "]", "#", ">", "`", "<"))
+                )
+            ):
+                return True
         # 2. Previous logical line has an UNCLOSED double-quoted string (odd number of `"` chars)
         if prev_s.startswith('"') and (prev_s.count('"') % 2 == 1):
             return True
-        # 3. Deeply indented `"path"`/`"name"` row followed by left-flushed non-structural tail
+        # 3. Deeply indented `"path"`/`"name"` row followed by left-flushed (or Offline-masked) non-structural tail
+        max_cont_indent = 10 if offline_overlay_detected else 2
         if (
             prev_indent_len >= 8
-            and cur_indent_len <= 2
+            and (cur_indent_len <= max_cont_indent or (not cur_raw_s.startswith('"') and cur_raw_s.endswith(('"', '",', '".', '":', '";'))))
             and prev_s.startswith(('"path"', '"name"', '"fileName"'))
             and not cur_raw_s.startswith(("{", "}", "[", "]", "#", ">", "`", "<"))
         ):
@@ -1840,13 +1928,21 @@ def scan_map_frame_fast(
     # 7. Group visual rows into logical lines FIRST (before closing quotes & canonicalizing!)
     #    so soft-wrapped hyphen/mid-word continuations (`custom-` + `handlers/...`, `.stori` + `es.tsx",`)
     #    NEVER have a premature `",` injected mid-string!
+    #    Also preserve any Row-0 orphan wrapped continuation appearing ABOVE the first numbered line
+    #    of this frame (e.g. clean unoccluded `"CommonUI/src/..."` value for `top_line - 1`)!
     logical_groups: List[Dict[str, Any]] = []
+    leading_wrap_pieces: List[Tuple[int, str, float]] = []
     below_gutter_wrap_shift = 0
+    offline_zone_y_thresh = float(offline_gutter_y) - 4.0 * scale_y
     for rm_idx, rm in enumerate(row_meta):
         cy = float(rm["cy"])
         is_bottom_edge_clipped = bool(
             cy > (h - int(round(109 * scale_y)))
             or int(rm.get("y_bottom") or 0) >= (h - int(round(95 * scale_y)))
+        )
+        is_in_offline_zone = bool(
+            offline_overlay_detected
+            and (cy >= offline_zone_y_thresh or float(rm.get("y_bottom") or 0) >= offline_zone_y_thresh)
         )
         if rm["is_blank"]:
             piece_raw = ""
@@ -1887,6 +1983,11 @@ def scan_map_frame_fast(
                 grp["is_wrapped"] = True
                 if is_bottom_edge_clipped:
                     grp["tail_clipped"] = True
+                if is_in_offline_zone:
+                    grp["in_offline_zone"] = True
+            elif not logical_groups and piece_raw and piece_kind == "ocr":
+                # Row-0 orphan wrapped continuation belonging to `top_line - 1`
+                leading_wrap_pieces.append((rm_idx, piece_raw, piece_conf))
             continue
 
         logical_groups.append({
@@ -1897,6 +1998,7 @@ def scan_map_frame_fast(
             "y_top": rm["y_top"],
             "y_bottom": rm["y_bottom"],
             "is_bottom_clipped": is_bottom_edge_clipped,
+            "in_offline_zone": is_in_offline_zone,
             "tail_clipped": is_bottom_edge_clipped,
             "is_wrapped": False,
             "acc_raw": piece_raw,
@@ -1915,6 +2017,7 @@ def scan_map_frame_fast(
         members = grp["members"]
         indent_prefix = grp["indent_prefix"]
         is_bottom_edge_clipped = bool(grp["is_bottom_clipped"])
+        is_in_offline_zone = bool(grp.get("in_offline_zone"))
 
         if len(members) == 1:
             m_rm_idx, m_raw, m_conf, m_kind = members[0]
@@ -1976,8 +2079,17 @@ def scan_map_frame_fast(
                     r'^"(path|name|fileName|projectName|generatedBy|generatedAt|totalSize|part|partSize)"\s*$',
                     merged_raw,
                 ):
+                    if not nxt_piece.startswith('"') and (
+                        nxt_piece.endswith(('"', '",', '".', '":', '";')) or "/" in nxt_piece or "\\" in nxt_piece
+                    ):
+                        nxt_piece = '"' + nxt_piece
                     merged_raw = f"{merged_raw}: {nxt_piece}"
                 elif merged_raw.endswith(":"):
+                    # Restore leading `"` cleanly if Offline pill clipped opening `"Co` -> `mmonUI/.../SSN.tsx",`
+                    if not nxt_piece.startswith('"') and (
+                        nxt_piece.endswith(('"', '",', '".', '":', '";')) or "/" in nxt_piece or "\\" in nxt_piece
+                    ):
+                        nxt_piece = '"' + nxt_piece
                     merged_raw = f"{merged_raw} {nxt_piece}"
                 else:
                     # Direct concatenation with ZERO space or injected quote (e.g. `custom-` + `handlers/...`)
@@ -2025,7 +2137,7 @@ def scan_map_frame_fast(
             "line_number": ln_est,
             "text": final_txt,
             "is_wrapped": bool(grp["is_wrapped"]),
-            "is_bottom_clipped": bool(is_bottom_edge_clipped and not is_map_end_row),
+            "is_bottom_clipped": bool((is_bottom_edge_clipped or is_in_offline_zone) and not is_map_end_row),
             "confidence": conf,
             "y_top": grp["y_top"],
             "y_bottom": grp["y_bottom"],
@@ -2036,6 +2148,36 @@ def scan_map_frame_fast(
     bottom_line = int(logical_rows[-1]["line_number"]) if logical_rows else int(fallback_top_line or 0)
     unclipped_rows = [r for r in logical_rows if not r.get("is_bottom_clipped")]
     safe_bottom_line = int(unclipped_rows[-1]["line_number"]) if unclipped_rows else bottom_line
+
+    # Assemble Row-0 orphan wrapped continuation (clean unoccluded value for `top_line - 1`)
+    leading_wrap_continuation: Optional[Dict[str, Any]] = None
+    if leading_wrap_pieces and top_line > 1:
+        lw_clean_parts: List[str] = []
+        lw_min_conf = 1.0
+        for lw_rm_idx, lw_raw, lw_conf in leading_wrap_pieces:
+            lw_min_conf = min(lw_min_conf, float(lw_conf))
+            lw_txt = str(lw_raw or "").strip()
+            if not lw_txt:
+                continue
+            lw_diff = row_meta[lw_rm_idx].get("row_diff")
+            if lw_diff is not None and lw_diff.size > 0:
+                lw_txt = _restore_monospace_underscores(lw_txt, lw_diff, char_pitch_x)
+                lw_txt = _verify_monospace_letter_case(lw_txt, lw_diff, char_pitch_x)
+            lw_clean_parts.append(lw_txt)
+        lw_joined = "".join(lw_clean_parts).strip()
+        if lw_joined:
+            if lw_joined.endswith(('".', '":', '";')):
+                lw_joined = lw_joined[:-1] + ","
+            lw_joined = _RE_JSON_EXT_TYPO.sub(r'.json\1', lw_joined)
+            lw_joined = _RE_FILE_EXT_SPACE_OCR.sub(r'\1.\2\3', lw_joined)
+            lw_joined = re.sub(r"\s*/\s*", "/", lw_joined)
+            lw_joined = re.sub(r"/_test\s+_/", "/__test__/", lw_joined)
+            lw_joined = re.sub(r"/_TEST\s+_/", "/__TEST__/", lw_joined)
+            leading_wrap_continuation = {
+                "target_line": int(top_line - 1),
+                "text": lw_joined,
+                "confidence": round(float(lw_min_conf), 3),
+            }
 
     result = {
         "is_map_file": True,
@@ -2050,6 +2192,8 @@ def scan_map_frame_fast(
         "codescan_starts": [],
         "codescan_ends": [],
         "logical_rows": logical_rows,
+        "leading_wrap_continuation": leading_wrap_continuation,
+        "offline_overlay_detected": offline_overlay_detected,
         "top_line": top_line,
         "bottom_line": bottom_line,
         "safe_bottom_line": safe_bottom_line,
