@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
@@ -152,7 +153,11 @@ fun RehydrateRoot(
     onDismissSkipBanner: () -> Unit,
     onSaveCustomHost: (String) -> Unit,
     onTestCustomHost: (String) -> Unit,
-    onToggleOverlayHud: () -> Unit
+    onToggleOverlayHud: () -> Unit,
+    onOpenArchitectureDashboard: () -> Unit = {},
+    onDismissArchitectureDashboard: () -> Unit = {},
+    onRefreshArchitectureDashboard: () -> Unit = {},
+    onChangeHideArchOnLaunch: (Boolean) -> Unit = {}
 ) {
     var showSettings by remember { mutableStateOf(false) }
     var layoutPreference by remember { mutableStateOf(DisplayLayoutPreference.AUTO) }
@@ -248,6 +253,7 @@ fun RehydrateRoot(
                 onToggleSkipFile = onToggleSkipFile,
                 onDismissSkipBanner = onDismissSkipBanner,
                 onToggleOverlayHud = onToggleOverlayHud,
+                onOpenArchitectureDashboard = onOpenArchitectureDashboard,
                 onOpenSettings = { showSettings = true }
             )
         } else {
@@ -267,6 +273,7 @@ fun RehydrateRoot(
                             canToggleDesktopPreview = viewportWidth >= 600.dp,
                             onCycleLayoutPreference = { layoutPreference = layoutPreference.next() },
                             onToggleHud = onToggleOverlayHud,
+                            onOpenArchitectureDashboard = onOpenArchitectureDashboard,
                             onRefresh = onRefresh,
                             onOpenSettings = { showSettings = true }
                         )
@@ -457,6 +464,16 @@ fun RehydrateRoot(
         }
     }
         }
+        if (state.showArchitectureDashboard) {
+            ArchitectureDashboardDialog(
+                state = state,
+                isDesktopWide = useDesktopWorkbench,
+                resolutionTag = resolutionTag,
+                onRefresh = onRefreshArchitectureDashboard,
+                onChangeHideOnStartup = onChangeHideArchOnLaunch,
+                onDismiss = onDismissArchitectureDashboard
+            )
+        }
     }
 
     if (showSettings) {
@@ -487,6 +504,7 @@ private fun MonitorTopBar(
     canToggleDesktopPreview: Boolean = false,
     onCycleLayoutPreference: () -> Unit = {},
     onToggleHud: () -> Unit,
+    onOpenArchitectureDashboard: () -> Unit = {},
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -570,6 +588,21 @@ private fun MonitorTopBar(
                     Text("3-Pane", color = MonitorPalette.Cyan, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                 }
             }
+            // Compact Architecture Dashboard trigger
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MonitorPalette.Sky.copy(alpha = 0.14f))
+                    .border(1.dp, MonitorPalette.Sky.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .clickable { onOpenArchitectureDashboard() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(Icons.Default.AccountTree, contentDescription = "Architecture Dashboard", tint = MonitorPalette.Sky, modifier = Modifier.size(12.dp))
+                Text("Arch", color = MonitorPalette.Sky, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            }
+
             // Compact Floating HUD toggle
             Row(
                 modifier = Modifier

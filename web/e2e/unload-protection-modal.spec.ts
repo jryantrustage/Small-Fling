@@ -95,6 +95,12 @@ async function mockStudioRoutes(page: import('@playwright/test').Page, opts: { a
 }
 
 test.describe('Context-Aware Unload Protection Modal', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('rehydrate_hide_arch_dashboard_on_launch', 'true');
+    });
+  });
+
   test('intercepts Ctrl+R during active capture, displays precise activity & impact, and reloads cleanly on confirm', async ({ page }) => {
     await mockStudioRoutes(page, { activeCapture: true });
     await page.goto('/');

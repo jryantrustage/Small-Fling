@@ -715,3 +715,128 @@ data class DeepLinkRequest(
     val eventId: String? = null,
     val nonce: Long = System.nanoTime()
 )
+
+data class LocalDevicePersistenceSummary(
+    val deviceModel: String = "",
+    val androidVersion: String = "",
+    val monitorPrefsBytes: Long = 0L,
+    val legacyPrefsBytes: Long = 0L,
+    val totalPrefsBytes: Long = 0L,
+    val cachedNotificationsCount: Int = 0,
+    val dismissedAlertsCount: Int = 0,
+    val escalatedAlertsCount: Int = 0,
+    val discoveredBackendUrl: String = "",
+    val customServerHost: String = "",
+    val cachedSnapshotSummary: String = "",
+    val hideArchDashboardOnLaunch: Boolean = false,
+    val keysPresent: List<String> = emptyList(),
+    val usedJavaHeapMb: Int = 0,
+    val maxJavaHeapMb: Int = 0
+)
+
+data class ArchPgDatabaseInfo(
+    val name: String,
+    val role: String,
+    val sizeMb: Double,
+    val tableCount: Int,
+    val totalRows: Int
+)
+
+data class ArchSessionDbInfo(
+    val name: String,
+    val sizeMb: Double,
+    val tableCount: Int,
+    val dynamicProjectTables: Int,
+    val mapFiles: Int,
+    val frameImages: Int,
+    val fileVerificationRuns: Int
+)
+
+data class ArchDeviceNodeInfo(
+    val deviceKey: String,
+    val displayName: String,
+    val codename: String,
+    val role: String,
+    val roleBadge: String,
+    val connected: Boolean,
+    val serial: String,
+    val androidVersion: String,
+    val activeDisplayLabels: List<String>,
+    val runningServices: List<String>,
+    val overlayHudRunning: Boolean,
+    val totalPrefsBytes: Long,
+    val monitorPrefsBytes: Long,
+    val legacyPrefsBytes: Long,
+    val discoveredBackendUrl: String,
+    val cachedNotificationsCount: Int,
+    val dismissedAlertsCount: Int,
+    val escalatedAlertsCount: Int,
+    val cachedSnapshotSummary: String,
+    val keysPresent: List<String>,
+    val capabilities: List<String>
+)
+
+data class ArchInterfaceRow(
+    val id: String,
+    val name: String,
+    val platform: String,
+    val role: String,
+    val authority: String,
+    val transport: String,
+    val persistedData: String,
+    val capabilities: List<String>
+)
+
+data class ArchitectureDashboardSnapshot(
+    val generatedAtIso: String = "",
+    val fallbackSynthesized: Boolean = false,
+    val elephantSeverity: String = "warning",
+    val elephantTitle: String = "",
+    val elephantDetail: String = "",
+    val backendUrl: String = "",
+    val wsClientsTotal: Int = 0,
+    val wsClientsWebFull: Int = 0,
+    val wsClientsMobileLite: Int = 0,
+    val sessionsTotal: Int = 0,
+    val sessionsRunning: Int = 0,
+    val sessionsStalled: Int = 0,
+    val activeProjectName: String = "",
+    val activeStage: String = "",
+    val activeLineLabel: String = "",
+    val activeDriver: String = "sqlite",
+    val configuredBackend: String = "auto",
+    val pgReachable: Boolean = false,
+    val pgHost: String = "127.0.0.1",
+    val pgPort: Int = 5432,
+    val pgControlDb: String = "rehydrate_control",
+    val pgSessionPrefix: String = "rehydrate_sess_",
+    val pgTotalSizeMb: Double = 0.0,
+    val pgTotalRows: Int = 0,
+    val pgError: String = "",
+    val pgDatabases: List<ArchPgDatabaseInfo> = emptyList(),
+    val coreDbName: String = "rehydrate.db",
+    val coreDbSizeMb: Double = 0.0,
+    val coreDbTableCount: Int = 0,
+    val coreProjectsCount: Int = 0,
+    val coreFramesCount: Int = 0,
+    val coreDocumentLinesCount: Int = 0,
+    val coreVfsFilesCount: Int = 0,
+    val corePlatformMasterCount: Int = 0,
+    val coreAuditsCount: Int = 0,
+    val coreSessionsCount: Int = 0,
+    val coreDagNodesCount: Int = 0,
+    val coreDagEdgesCount: Int = 0,
+    val controlRegistryCount: Int = 0,
+    val sessionDbFilesCount: Int = 0,
+    val sessionDbsTotalGb: Double = 0.0,
+    val totalSqliteSizeMb: Double = 0.0,
+    val topSessionDbs: List<ArchSessionDbInfo> = emptyList(),
+    val diskFramesCount: Int = 0,
+    val diskFramesMb: Double = 0.0,
+    val diskThumbsCount: Int = 0,
+    val diskThumbsMb: Double = 0.0,
+    val diskSandboxesCount: Int = 0,
+    val pixel8: ArchDeviceNodeInfo? = null,
+    val pixel10: ArchDeviceNodeInfo? = null,
+    val interfaces: List<ArchInterfaceRow> = emptyList()
+)

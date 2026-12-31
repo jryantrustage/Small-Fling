@@ -97,7 +97,11 @@ class MainActivity : ComponentActivity() {
                     onDismissSkipBanner = viewModel::dismissSkipActionBanner,
                     onSaveCustomHost = viewModel::saveCustomServerHost,
                     onTestCustomHost = viewModel::testCustomServerHost,
-                    onToggleOverlayHud = { toggleOverlayHud() }
+                    onToggleOverlayHud = { toggleOverlayHud() },
+                    onOpenArchitectureDashboard = viewModel::openArchitectureDashboard,
+                    onDismissArchitectureDashboard = viewModel::dismissArchitectureDashboard,
+                    onRefreshArchitectureDashboard = { viewModel.refreshArchitectureDashboard(forceRefresh = true) },
+                    onChangeHideArchOnLaunch = viewModel::setHideArchDashboardOnLaunch
                 )
             }
         }

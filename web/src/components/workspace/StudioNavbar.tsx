@@ -11,6 +11,7 @@ import {
   Loader2,
   Maximize2,
   Monitor,
+  Network,
   PanelLeft,
   RefreshCw,
   RotateCcw,
@@ -75,6 +76,7 @@ export interface StudioNavbarProps {
   onToggleTelemetry: () => void;
   onPrimaryPipelineAction: () => void;
   onOpenSettings: () => void;
+  onOpenArchitectureDashboard?: () => void;
   onOpenMapAtTarget?: (target: AlertMapTarget) => void;
   onOpenPartAtLine?: (target: AlertPartTarget) => void;
 }
@@ -110,6 +112,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onToggleTelemetry,
   onPrimaryPipelineAction,
   onOpenSettings,
+  onOpenArchitectureDashboard,
   onOpenMapAtTarget,
   onOpenPartAtLine,
 }) => {
@@ -330,6 +333,19 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           </button>
         )}
       </div>
+
+      {onOpenArchitectureDashboard && (
+        <button
+          type="button"
+          className="navbar-arch-btn"
+          data-testid="navbar-arch-dashboard-btn"
+          onClick={onOpenArchitectureDashboard}
+          title="Live Architecture & Data Persistence Dashboard (PostgreSQL / SQLite, Web UI, Pixel 8 Pro & Pixel 10 Pro XL)"
+        >
+          <Network size={12} />
+          <span>Arch</span>
+        </button>
+      )}
 
       <button
         type="button"

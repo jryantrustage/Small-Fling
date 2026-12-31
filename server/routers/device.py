@@ -1562,6 +1562,15 @@ async def push_primary_overlay_now(req: Request):
     return {**res, "evaluation": ev}
 
 
+@router.get("/api/architecture/dashboard")
+async def get_architecture_dashboard_endpoint(
+    refresh: bool = Query(False, description="Bypass 12s cache and re-probe PostgreSQL, SQLite, and Pixel 8 / Pixel 10 ADB state"),
+):
+    from services.architecture_dashboard_service import get_architecture_dashboard_snapshot
+    return await asyncio.to_thread(get_architecture_dashboard_snapshot, bool(refresh))
+
+
+
 
 
 

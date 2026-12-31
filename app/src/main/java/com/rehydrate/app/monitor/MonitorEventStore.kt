@@ -25,6 +25,7 @@ object MonitorEventStore {
     private const val KEY_LAST_SNAPSHOT_JSON = "last_broadcast_snapshot_json"
     private const val KEY_DISMISSED_ALERT_KEYS = "dismissed_alert_keys_json"
     private const val KEY_ESCALATED_ALERTS = "escalated_alert_priorities_json"
+    private const val KEY_HIDE_ARCH_ON_LAUNCH = "hide_arch_dashboard_on_launch"
     private const val MAX_LOCAL_NOTIFICATIONS = 50
     private const val MAX_PERSISTED_DISMISSED = 250
     const val DEFAULT_LAN_HOST = "192.168.86.97:8000"
@@ -51,6 +52,9 @@ object MonitorEventStore {
 
     private val _customServerHost = MutableStateFlow("")
     val customServerHost = _customServerHost.asStateFlow()
+
+    private val _hideArchDashboardOnLaunch = MutableStateFlow(false)
+    val hideArchDashboardOnLaunch = _hideArchDashboardOnLaunch.asStateFlow()
 
     private val _deepLink = MutableStateFlow<DeepLinkRequest?>(null)
     val deepLink = _deepLink.asStateFlow()
@@ -85,8 +89,58 @@ object MonitorEventStore {
             if (!escalatedRaw.isNullOrBlank()) {
                 _escalatedPriorities.value = parsePriorityMapJson(escalatedRaw)
             }
+            _hideArchDashboardOnLaunch.value = prefs.getBoolean(KEY_HIDE_ARCH_ON_LAUNCH, false)
             initialized = true
         }
+    }
+
+    fun setHideArchDashboardOnLaunch(context: Context, hide: Boolean) {
+        initialize(context)
+        synchronized(lock) {
+            _hideArchDashboardOnLaunch.value = hide
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_HIDE_ARCH_ON_LAUNCH, hide)
+                .apply()
+        }
+    }
+
+    fun getLocalPersistenceSummary(context: Context): LocalDevicePersistenceSummary {
+        initialize(context)
+        val appCtx = context.applicationContext
+        val prefsDir = java.io.File(appCtx.applicationInfo.dataDir, "shared_prefs")
+        val monFile = java.io.File(prefsDir, "$PREFS_NAME.xml")
+        val legFile = java.io.File(prefsDir, "$LEGACY_PREFS_NAME.xml")
+        val monBytes = if (monFile.exists()) monFile.length() else 0L
+        val legBytes = if (legFile.exists()) legFile.length() else 0L
+        val monPrefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val legPrefs = appCtx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        val keys = (monPrefs.all.keys + legPrefs.all.keys).sorted()
+        val rt = Runtime.getRuntime()
+        val usedHeapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
+        val maxHeapMb = (rt.maxMemory() / (1024L * 1024L)).toInt()
+        val snap = _lastBroadcastSession.value
+        val snapSummary = snap?.let { s ->
+            listOf(s.projectName, s.partLabel, s.lineLabel, s.status).filter { it.isNotBlank() }.joinToString(" · ")
+        }.orEmpty()
+        return LocalDevicePersistenceSummary(
+            deviceModel = android.os.Build.MODEL.orEmpty(),
+            androidVersion = android.os.Build.VERSION.RELEASE.orEmpty(),
+            monitorPrefsBytes = monBytes,
+            legacyPrefsBytes = legBytes,
+            totalPrefsBytes = monBytes + legBytes,
+            cachedNotificationsCount = _localNotifications.value.size,
+            dismissedAlertsCount = _dismissedAlertKeys.value.size,
+            escalatedAlertsCount = _escalatedPriorities.value.size,
+            discoveredBackendUrl = _discoveredBackendUrl.value,
+            customServerHost = _customServerHost.value,
+            cachedSnapshotSummary = snapSummary,
+            hideArchDashboardOnLaunch = _hideArchDashboardOnLaunch.value,
+            keysPresent = keys,
+            usedJavaHeapMb = usedHeapMb,
+            maxJavaHeapMb = maxHeapMb
+        )
     }
 
     fun updateDiscoveredBackendUrl(context: Context, rawUrl: String?) {

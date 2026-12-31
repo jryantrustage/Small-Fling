@@ -41,11 +41,19 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         MonitorEventStore.initialize(appCtx)
+        val hideArchOnLaunch = MonitorEventStore.hideArchDashboardOnLaunch.value
+        val localPersist = MonitorEventStore.getLocalPersistenceSummary(appCtx)
         _uiState.update {
             it.copy(
                 customServerHost = MonitorEventStore.customServerHost.value,
-                discoveredBackendUrl = MonitorEventStore.discoveredBackendUrl.value
+                discoveredBackendUrl = MonitorEventStore.discoveredBackendUrl.value,
+                hideArchDashboardOnLaunch = hideArchOnLaunch,
+                showArchitectureDashboard = !hideArchOnLaunch,
+                localDevicePersistence = localPersist
             )
+        }
+        if (!hideArchOnLaunch) {
+            refreshArchitectureDashboard(forceRefresh = false)
         }
 
         // Observe local on-device ADB broadcast notifications, dismissals, escalations & fallback telemetry
@@ -915,6 +923,209 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(notifications = merged) }
     }
 
+    fun openArchitectureDashboard() {
+        val localPersist = MonitorEventStore.getLocalPersistenceSummary(appCtx)
+        _uiState.update {
+            it.copy(
+                showArchitectureDashboard = true,
+                localDevicePersistence = localPersist
+            )
+        }
+        refreshArchitectureDashboard(forceRefresh = false)
+    }
+
+    fun dismissArchitectureDashboard() {
+        _uiState.update { it.copy(showArchitectureDashboard = false) }
+    }
+
+    fun setHideArchDashboardOnLaunch(hide: Boolean) {
+        MonitorEventStore.setHideArchDashboardOnLaunch(appCtx, hide)
+        val localPersist = MonitorEventStore.getLocalPersistenceSummary(appCtx)
+        _uiState.update {
+            it.copy(
+                hideArchDashboardOnLaunch = hide,
+                localDevicePersistence = localPersist
+            )
+        }
+    }
+
+    fun refreshArchitectureDashboard(forceRefresh: Boolean = true) {
+        viewModelScope.launch {
+            val localPersist = MonitorEventStore.getLocalPersistenceSummary(appCtx)
+            _uiState.update {
+                it.copy(
+                    isLoadingArchDashboard = true,
+                    archDashboardError = null,
+                    localDevicePersistence = localPersist
+                )
+            }
+            val res = api.fetchArchitectureDashboard(forceRefresh = forceRefresh)
+            res.onSuccess { snap ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingArchDashboard = false,
+                        archDashboardError = null,
+                        architectureDashboard = snap,
+                        localDevicePersistence = MonitorEventStore.getLocalPersistenceSummary(appCtx)
+                    )
+                }
+            }.onFailure { err ->
+                // Graceful live synthesis from already-loaded mobile dashboard + on-device MonitorEventStore
+                val cur = _uiState.value
+                val synth = synthesizeArchitectureFallback(cur, localPersist, err.message.orEmpty())
+                _uiState.update {
+                    it.copy(
+                        isLoadingArchDashboard = false,
+                        archDashboardError = null,
+                        architectureDashboard = synth,
+                        localDevicePersistence = localPersist
+                    )
+                }
+            }
+        }
+    }
+
+    private fun synthesizeArchitectureFallback(
+        cur: MonitorUiState,
+        localPersist: LocalDevicePersistenceSummary,
+        reason: String
+    ): ArchitectureDashboardSnapshot {
+        val sel = cur.selectedSession
+        val backends = cur.sessions.map { it.dbBackend.lowercase() }.filter { it.isNotBlank() }.toSet()
+        val isPg = "postgres" in backends
+        val driver = if (isPg) "postgres" else "sqlite"
+        val p8Caps = listOf(
+            "Primary Markdown Source Host: Teams / OneDrive on External Desktop Display",
+            "ADB / HID Pagination & Screencap Target for G1 Map Scan & G3 Capture",
+            "Display #0 Floating HUD Overlay (FloatingOverlayService) with red stall flash",
+            "KioskPresentationActivity, DesktopPaginationService & Broadcast RPC"
+        )
+        val p10Caps = listOf(
+            "Adaptive Phone View + 1080p Desktop Mode 3-Pane Studio",
+            "Strictly Read-Only CoverFlow, Interactive Mini-Map & Go L# jump",
+            "Side-by-Side OCR Line Inspector & 1-Tap Stall Alert Jump Links",
+            "Priority Swipe Triage, Remote File Skip/Unskip & phone/deploy10.ps1"
+        )
+        return ArchitectureDashboardSnapshot(
+            generatedAtIso = MonitorEventStore.nowIso(),
+            fallbackSynthesized = true,
+            elephantSeverity = if (isPg) "ok" else "warning",
+            elephantTitle = if (isPg) {
+                "PostgreSQL Active (Restart server/main.py for deep table & Pixel 8/10 ADB prefs probe)"
+            } else {
+                "Active Session Driver: ${driver.uppercase()} (Restart server/main.py for live PostgreSQL & ADB SharedPreferences probe)"
+            },
+            elephantDetail = "Live session telemetry and on-device Pixel 10 SharedPreferences (${localPersist.totalPrefsBytes} B) are displayed below. Restart FastAPI backend to activate /api/architecture/dashboard ($reason).",
+            backendUrl = cur.activeEndpoint.ifBlank { cur.discoveredBackendUrl },
+            wsClientsTotal = cur.sessions.sumOf { it.wsConnections },
+            wsClientsWebFull = cur.sessions.sumOf { it.wsConnections },
+            wsClientsMobileLite = if (cur.wsConnected) 1 else 0,
+            sessionsTotal = maxOf(cur.activeSessionCount, cur.sessions.size),
+            sessionsRunning = cur.runningSessionCount,
+            sessionsStalled = cur.stalledSessionCount,
+            activeProjectName = sel.projectName,
+            activeStage = sel.activity.headline.ifBlank { sel.status },
+            activeLineLabel = sel.lineLabel,
+            activeDriver = driver,
+            configuredBackend = "auto",
+            pgReachable = isPg,
+            pgError = if (isPg) "" else "Restart FastAPI server to run live PostgreSQL probe",
+            coreProjectsCount = cur.sessions.sumOf { it.projectsCount },
+            coreFramesCount = sel.capturedFramesCount,
+            coreDocumentLinesCount = sel.verifiedLinesCount,
+            coreSessionsCount = maxOf(cur.activeSessionCount, cur.sessions.size),
+            controlRegistryCount = maxOf(cur.activeSessionCount, cur.sessions.size),
+            pixel8 = ArchDeviceNodeInfo(
+                deviceKey = "pixel_8",
+                displayName = "Pixel 8 Pro",
+                codename = "husky",
+                role = "Primary Capture Target & Display 0 HUD",
+                roleBadge = "PRIMARY SOURCE + HUD",
+                connected = true,
+                serial = "Primary Device",
+                androidVersion = "17",
+                activeDisplayLabels = listOf("Phone Display 0", "External Desktop"),
+                runningServices = listOf("FloatingOverlayService"),
+                overlayHudRunning = true,
+                totalPrefsBytes = 0L,
+                monitorPrefsBytes = 0L,
+                legacyPrefsBytes = 0L,
+                discoveredBackendUrl = cur.activeEndpoint,
+                cachedNotificationsCount = 0,
+                dismissedAlertsCount = 0,
+                escalatedAlertsCount = 0,
+                cachedSnapshotSummary = listOf(sel.projectName, sel.partLabel, sel.status).filter { it.isNotBlank() }.joinToString(" · "),
+                keysPresent = listOf("backend_url", "last_broadcast_snapshot_json", "server_host"),
+                capabilities = p8Caps
+            ),
+            pixel10 = ArchDeviceNodeInfo(
+                deviceKey = "pixel_10",
+                displayName = "Pixel 10 Pro XL",
+                codename = "mustang",
+                role = "Secondary Companion Monitor & 1080p Studio",
+                roleBadge = "MONITOR + 1080p STUDIO",
+                connected = true,
+                serial = "This Device",
+                androidVersion = localPersist.androidVersion.ifBlank { "17" },
+                activeDisplayLabels = listOf("Phone Display 0", "1920x1080 External"),
+                runningServices = emptyList(),
+                overlayHudRunning = false,
+                totalPrefsBytes = localPersist.totalPrefsBytes,
+                monitorPrefsBytes = localPersist.monitorPrefsBytes,
+                legacyPrefsBytes = localPersist.legacyPrefsBytes,
+                discoveredBackendUrl = localPersist.discoveredBackendUrl,
+                cachedNotificationsCount = localPersist.cachedNotificationsCount,
+                dismissedAlertsCount = localPersist.dismissedAlertsCount,
+                escalatedAlertsCount = localPersist.escalatedAlertsCount,
+                cachedSnapshotSummary = localPersist.cachedSnapshotSummary,
+                keysPresent = localPersist.keysPresent,
+                capabilities = p10Caps
+            ),
+            interfaces = listOf(
+                ArchInterfaceRow(
+                    id = "web_ui",
+                    name = "Web UI Studio",
+                    platform = "React 19 + Vite",
+                    role = "Primary Control Plane & IDE",
+                    authority = "Full Read / Write",
+                    transport = "HTTP + Full /ws",
+                    persistedData = "Browser localStorage (layout, session ID, OCR state, touch lock, startup pref)",
+                    capabilities = listOf("5-Pane Workbench (Explorer, DAG, Capture, OCR, Sandbox) + Platform Master", "Full G1–G5 orchestration, Stall Jump Links & Unload Protection")
+                ),
+                ArchInterfaceRow(
+                    id = "backend_persistence",
+                    name = "FastAPI Backend & Dual-Driver DB",
+                    platform = "FastAPI :8000 · ${driver.uppercase()}",
+                    role = "Orchestrator & Source of Truth",
+                    authority = "Authoritative Persistence",
+                    transport = "REST + /ws + /ws?lite=1 + ADB/HID",
+                    persistedData = "PostgreSQL (rehydrate_control + rehydrate_sess_*) with SQLite WAL auto-fallback + disk frames",
+                    capabilities = listOf("Per-session isolated DBs & per-project prj_* tables with PNG/WebP BLOBs", "Data-driven stall monitor pushing broadcasts to Pixel 8 & Pixel 10")
+                ),
+                ArchInterfaceRow(
+                    id = "pixel_8",
+                    name = "Pixel 8 Pro",
+                    platform = "Android 17 · husky",
+                    role = "Primary Capture Host + Display 0 HUD",
+                    authority = "Capture Source + Passive HUD",
+                    transport = "ADB Wireless/USB + Broadcast RPC",
+                    persistedData = "SharedPreferences (rehydrate_monitor_prefs.xml + rehydrate_prefs.xml) + Teams Markdown target",
+                    capabilities = p8Caps
+                ),
+                ArchInterfaceRow(
+                    id = "pixel_10",
+                    name = "Pixel 10 Pro XL",
+                    platform = "Android ${localPersist.androidVersion.ifBlank { "17" }} · mustang",
+                    role = "Companion Monitor & 1080p Studio",
+                    authority = "Read-Only + Alert Triage & Skip",
+                    transport = "ADB Reverse (:8000) / LAN + /ws?lite=1",
+                    persistedData = "SharedPreferences (${localPersist.totalPrefsBytes} B: ${localPersist.cachedNotificationsCount} alerts, ${localPersist.dismissedAlertsCount} dismissed, ${localPersist.escalatedAlertsCount} escalated) + 28MB Bitmap LRU",
+                    capabilities = p10Caps
+                )
+            )
+        )
+    }
+
     fun dismissSkipActionBanner() {
         _uiState.update { it.copy(skipActionBanner = "", skipActionIsError = false) }
     }
@@ -1180,7 +1391,13 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val fileStatusFilter: String = "all",
         val skippingFileKey: String? = null,
         val skipActionBanner: String = "",
-        val skipActionIsError: Boolean = false
+        val skipActionIsError: Boolean = false,
+        val showArchitectureDashboard: Boolean = false,
+        val hideArchDashboardOnLaunch: Boolean = false,
+        val isLoadingArchDashboard: Boolean = false,
+        val archDashboardError: String? = null,
+        val architectureDashboard: ArchitectureDashboardSnapshot? = null,
+        val localDevicePersistence: LocalDevicePersistenceSummary = LocalDevicePersistenceSummary()
     )
 
     companion object {

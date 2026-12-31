@@ -1939,6 +1939,192 @@ class RehydrateApiClient {
         }.getOrDefault(System.currentTimeMillis())
     }
 
+    /**
+     * Fetches live PostgreSQL / SQLite persistence, Pixel 8 & Pixel 10 ADB SharedPreferences,
+     * and interface capability summary from `GET /api/architecture/dashboard`.
+     */
+    suspend fun fetchArchitectureDashboard(forceRefresh: Boolean = false): Result<ArchitectureDashboardSnapshot> =
+        withContext(Dispatchers.IO) {
+            val candidates = buildOrderedCandidates()
+            var lastError: Exception = IOException("No reachable Rehydrate server")
+            val q = if (forceRefresh) "?refresh=true" else ""
+            for (base in candidates) {
+                try {
+                    val req = Request.Builder()
+                        .url("$base/api/architecture/dashboard$q")
+                        .header("X-Rehydrate-Session", "default")
+                        .get()
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            lastError = IOException("HTTP ${resp.code} from $base")
+                            return@use
+                        }
+                        val raw = resp.body?.string().orEmpty()
+                        if (raw.isBlank()) {
+                            lastError = IOException("Empty architecture dashboard response")
+                            return@use
+                        }
+                        val parsed = parseArchitectureDashboard(raw)
+                        activeBaseUrl = base
+                        return@withContext Result.success(parsed)
+                    }
+                } catch (ex: Exception) {
+                    lastError = ex
+                }
+            }
+            Result.failure(lastError)
+        }
+
+    private fun parseArchitectureDashboard(raw: String): ArchitectureDashboardSnapshot {
+        val root = JSONObject(raw)
+        val ele = root.optJSONObject("elephant_summary") ?: JSONObject()
+        val be = root.optJSONObject("backend") ?: JSONObject()
+        val beSess = be.optJSONObject("sessions") ?: JSONObject()
+        val pers = root.optJSONObject("persistence") ?: JSONObject()
+        val pg = pers.optJSONObject("postgres") ?: JSONObject()
+        val sq = pers.optJSONObject("sqlite") ?: JSONObject()
+        val coreDb = sq.optJSONObject("core_db") ?: JSONObject()
+        val coreM = sq.optJSONObject("core_metrics") ?: JSONObject()
+        val ctrlDb = sq.optJSONObject("control_db") ?: JSONObject()
+        val sessDbs = sq.optJSONObject("session_dbs") ?: JSONObject()
+        val disk = pers.optJSONObject("disk") ?: JSONObject()
+        val diskFrames = disk.optJSONObject("frames_png") ?: JSONObject()
+        val diskThumbs = disk.optJSONObject("thumbnails_webp") ?: JSONObject()
+        val diskSb = disk.optJSONObject("sandbox_workspaces") ?: JSONObject()
+        val devs = root.optJSONObject("devices") ?: JSONObject()
+
+        val pgDbsArr = pg.optJSONArray("databases") ?: JSONArray()
+        val pgDbs = (0 until pgDbsArr.length()).mapNotNull { i ->
+            val o = pgDbsArr.optJSONObject(i) ?: return@mapNotNull null
+            ArchPgDatabaseInfo(
+                name = o.optString("name", ""),
+                role = o.optString("role", "session"),
+                sizeMb = o.optDouble("size_mb", 0.0),
+                tableCount = o.optInt("table_count", 0),
+                totalRows = o.optInt("total_rows", 0)
+            )
+        }
+
+        val topSessArr = sessDbs.optJSONArray("top_dbs") ?: JSONArray()
+        val topSess = (0 until topSessArr.length()).mapNotNull { i ->
+            val o = topSessArr.optJSONObject(i) ?: return@mapNotNull null
+            ArchSessionDbInfo(
+                name = o.optString("name", ""),
+                sizeMb = o.optDouble("size_mb", 0.0),
+                tableCount = o.optInt("table_count", 0),
+                dynamicProjectTables = o.optInt("dynamic_project_tables", 0),
+                mapFiles = o.optInt("map_files", 0),
+                frameImages = o.optInt("frame_images", 0),
+                fileVerificationRuns = o.optInt("file_verification_runs", 0)
+            )
+        }
+
+        fun parseDev(o: JSONObject?): ArchDeviceNodeInfo? {
+            if (o == null) return null
+            val prefs = o.optJSONObject("persisted_ui_data") ?: JSONObject()
+            val dispsArr = o.optJSONArray("active_displays") ?: JSONArray()
+            val dispLabels = (0 until dispsArr.length()).mapNotNull { i ->
+                val d = dispsArr.optJSONObject(i) ?: return@mapNotNull null
+                val w = d.optInt("width", 0)
+                val h = d.optInt("height", 0)
+                if (w > 0 && h > 0) "${w}x${h}" else d.optString("label", "").takeIf { it.isNotBlank() }
+            }
+            return ArchDeviceNodeInfo(
+                deviceKey = o.optString("device_key", ""),
+                displayName = o.optString("display_name", ""),
+                codename = o.optString("codename", ""),
+                role = o.optString("role", ""),
+                roleBadge = o.optString("role_badge", ""),
+                connected = o.optBoolean("connected", false),
+                serial = o.optString("serial", ""),
+                androidVersion = o.optString("android_version", ""),
+                activeDisplayLabels = dispLabels,
+                runningServices = parseStringList(o.optJSONArray("running_services")),
+                overlayHudRunning = o.optBoolean("overlay_hud_running", false),
+                totalPrefsBytes = prefs.optLong("total_prefs_bytes", 0L),
+                monitorPrefsBytes = prefs.optLong("monitor_prefs_bytes", 0L),
+                legacyPrefsBytes = prefs.optLong("legacy_prefs_bytes", 0L),
+                discoveredBackendUrl = prefs.optString("discovered_backend_url", ""),
+                cachedNotificationsCount = prefs.optInt("cached_notifications_count", 0),
+                dismissedAlertsCount = prefs.optInt("dismissed_alerts_count", 0),
+                escalatedAlertsCount = prefs.optInt("escalated_alerts_count", 0),
+                cachedSnapshotSummary = prefs.optString("cached_snapshot_summary", ""),
+                keysPresent = parseStringList(prefs.optJSONArray("keys_present")),
+                capabilities = parseStringList(o.optJSONArray("capabilities"))
+            )
+        }
+
+        val ifArr = root.optJSONArray("interfaces") ?: JSONArray()
+        val ifRows = (0 until ifArr.length()).mapNotNull { i ->
+            val o = ifArr.optJSONObject(i) ?: return@mapNotNull null
+            ArchInterfaceRow(
+                id = o.optString("id", ""),
+                name = o.optString("name", ""),
+                platform = o.optString("platform", ""),
+                role = o.optString("role", ""),
+                authority = o.optString("authority", ""),
+                transport = o.optString("transport", ""),
+                persistedData = o.optString("persisted_data", ""),
+                capabilities = parseStringList(o.optJSONArray("capabilities"))
+            )
+        }
+
+        return ArchitectureDashboardSnapshot(
+            generatedAtIso = root.optString("generated_at_iso", ""),
+            fallbackSynthesized = false,
+            elephantSeverity = ele.optString("severity", "warning"),
+            elephantTitle = ele.optString("title", ""),
+            elephantDetail = ele.optString("detail", ""),
+            backendUrl = be.optString("backend_url", ""),
+            wsClientsTotal = be.optInt("ws_clients_total", 0),
+            wsClientsWebFull = be.optInt("ws_clients_web_full", 0),
+            wsClientsMobileLite = be.optInt("ws_clients_mobile_lite", 0),
+            sessionsTotal = beSess.optInt("total", 0),
+            sessionsRunning = beSess.optInt("running", 0),
+            sessionsStalled = beSess.optInt("stalled", 0),
+            activeProjectName = beSess.optString("active_project_name", ""),
+            activeStage = beSess.optString("active_stage", ""),
+            activeLineLabel = beSess.optString("line_label", ""),
+            activeDriver = pers.optString("active_driver", "sqlite"),
+            configuredBackend = pers.optString("configured_backend", "auto"),
+            pgReachable = pg.optBoolean("reachable", false),
+            pgHost = pg.optString("host", "127.0.0.1"),
+            pgPort = pg.optInt("port", 5432),
+            pgControlDb = pg.optString("control_db", "rehydrate_control"),
+            pgSessionPrefix = pg.optString("session_db_prefix", "rehydrate_sess_"),
+            pgTotalSizeMb = pg.optDouble("total_size_mb", 0.0),
+            pgTotalRows = pg.optInt("total_rows", 0),
+            pgError = pg.optString("error", ""),
+            pgDatabases = pgDbs,
+            coreDbName = coreDb.optString("name", "rehydrate.db"),
+            coreDbSizeMb = coreDb.optDouble("size_mb", 0.0),
+            coreDbTableCount = coreDb.optInt("table_count", 0),
+            coreProjectsCount = coreM.optInt("projects", 0),
+            coreFramesCount = coreM.optInt("frames", 0),
+            coreDocumentLinesCount = coreM.optInt("document_lines", 0),
+            coreVfsFilesCount = coreM.optInt("vfs_files", 0),
+            corePlatformMasterCount = coreM.optInt("platform_master_files", 0),
+            coreAuditsCount = coreM.optInt("platform_scan_file_audits", 0),
+            coreSessionsCount = coreM.optInt("sessions", 0),
+            coreDagNodesCount = coreM.optInt("dag_nodes", 0),
+            coreDagEdgesCount = coreM.optInt("dag_edges", 0),
+            controlRegistryCount = ctrlDb.optInt("session_registry_count", 0),
+            sessionDbFilesCount = sessDbs.optInt("total_db_files", 0),
+            sessionDbsTotalGb = sessDbs.optDouble("total_size_gb", 0.0),
+            totalSqliteSizeMb = sq.optDouble("total_sqlite_size_mb", 0.0),
+            topSessionDbs = topSess,
+            diskFramesCount = diskFrames.optInt("file_count", 0),
+            diskFramesMb = diskFrames.optDouble("size_mb", 0.0),
+            diskThumbsCount = diskThumbs.optInt("file_count", 0),
+            diskThumbsMb = diskThumbs.optDouble("size_mb", 0.0),
+            diskSandboxesCount = diskSb.optInt("file_count", 0),
+            pixel8 = parseDev(devs.optJSONObject("pixel_8")),
+            pixel10 = parseDev(devs.optJSONObject("pixel_10")),
+            interfaces = ifRows
+        )
+    }
+
     companion object {
         private val WS_TYPE_REGEX = Regex(""""type"\s*:\s*"([^"]+)"""")
 

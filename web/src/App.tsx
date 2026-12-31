@@ -103,6 +103,11 @@ import {
   type UnloadImpactItem,
 } from './components/workspace/UnloadProtectionModal';
 import {
+  ArchitectureDashboardModal,
+  readHideArchDashboardOnLaunch,
+  writeHideArchDashboardOnLaunch,
+} from './components/workspace/ArchitectureDashboardModal';
+import {
   BackendStatusBanners,
   StudioNavbar,
   type WorkspaceMode,
@@ -116,6 +121,8 @@ function AppContent() {
   const { confirm, alert: showAlert } = useConfirm();
 
   // Core workspace & project state
+  const [hideArchDashboardOnStartup, setHideArchDashboardOnStartup] = useState<boolean>(() => readHideArchDashboardOnLaunch());
+  const [showArchDashboardModal, setShowArchDashboardModal] = useState<boolean>(() => !readHideArchDashboardOnLaunch());
   const [projects, setProjects] = useState<ProjectData[]>([]);
   const [activeProject, setActiveProject] = useState<ProjectData | null>(null);
   const [projectInitProgress, setProjectInitProgress] = useState<ProjectInitProgressState | null>(null);
@@ -2239,6 +2246,7 @@ function AppContent() {
           }
         }}
         onOpenSettings={() => setShowConfigModal(true)}
+        onOpenArchitectureDashboard={() => setShowArchDashboardModal(true)}
         onOpenMapAtTarget={handleOpenMapAtTarget}
         onOpenPartAtLine={(tgt) => { void handleOpenPartAtLine(tgt); }}
       />
@@ -2512,6 +2520,17 @@ function AppContent() {
           <textarea rows={4} style={{ width: '100%', background: '#0a0d12', border: '1px solid #30363d', borderRadius: '6px', padding: '10px', color: '#fff', fontFamily: 'monospace', fontSize: '12px' }} value={frameActions.editText} onChange={(e) => frameActions.setEditText(e.target.value)} />
         </Modal>
       )}
+
+      <ArchitectureDashboardModal
+        isOpen={showArchDashboardModal}
+        apiBase={API_BASE}
+        hideOnStartup={hideArchDashboardOnStartup}
+        onChangeHideOnStartup={(hide) => {
+          setHideArchDashboardOnStartup(hide);
+          writeHideArchDashboardOnLaunch(hide);
+        }}
+        onClose={() => setShowArchDashboardModal(false)}
+      />
 
       <StudioSettingsModal
         isOpen={showConfigModal}

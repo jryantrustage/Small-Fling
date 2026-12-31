@@ -134,6 +134,7 @@ internal fun DesktopWorkbenchScreen(
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
     onDismissSkipBanner: () -> Unit,
     onToggleOverlayHud: () -> Unit,
+    onOpenArchitectureDashboard: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val detail = state.selectedSession
@@ -250,6 +251,7 @@ internal fun DesktopWorkbenchScreen(
             },
             onCycleLayoutPreference = onCycleLayoutPreference,
             onToggleHud = onToggleOverlayHud,
+            onOpenArchitectureDashboard = onOpenArchitectureDashboard,
             onRefresh = onRefresh,
             onOpenSettings = onOpenSettings
         )
@@ -527,6 +529,7 @@ private fun DesktopStudioNavbar(
     onOpenAlertsPane: () -> Unit,
     onCycleLayoutPreference: () -> Unit,
     onToggleHud: () -> Unit,
+    onOpenArchitectureDashboard: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -705,6 +708,20 @@ private fun DesktopStudioNavbar(
                 maxLines = 1,
                 softWrap = false
             )
+        }
+
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(MonitorPalette.Sky.copy(alpha = 0.14f))
+                .border(1.dp, MonitorPalette.Sky.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                .clickable { onOpenArchitectureDashboard() }
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(Icons.Default.AccountTree, contentDescription = "Architecture Dashboard", tint = MonitorPalette.Sky, modifier = Modifier.size(11.dp))
+            Text("Arch", color = MonitorPalette.Sky, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
         }
 
         Row(

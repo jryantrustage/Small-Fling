@@ -6,6 +6,9 @@ const TINY_PNG_BUFFER = Buffer.from(TINY_PNG_BASE64, 'base64');
 
 test.describe('Stall Alert Links -> Map & Part OCR Drawers', () => {
   test('opens MapOcrSlideoutDrawer at Pg 65 / L1344 and PartFrameOcrSlideoutDrawer at L11844', async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('rehydrate_hide_arch_dashboard_on_launch', 'true');
+    });
     const projectCommonPt2 = {
       id: 'proj_commonui_pt2',
       name: 'CommonUI_develop_part2.md',
