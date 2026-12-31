@@ -932,9 +932,12 @@ class PartMetadataScanNode(BaseDagNode):
                         opened_map_fn = str(open_map_res.get("opened_file_name") or t_map_fn)
                         live_captured_map_fn = opened_map_fn
 
-                        # Clear any stale UNPARSED previous snapshot & cached thumbnails for THIS exact bundle
-                        # before fresh live capture starts (NEVER unlink an already-parsed valid `_map.json`
-                        # ahead of capture so an aborted/failed rescan can never destroy valid parsed data!).
+                        # Check for resumable partial on-disk map frames (e.g. after a prior gap block
+                        # such as CommonUI_develop_map.md's 503 verified frames covering L1..L10,466)
+                        # BEFORE clearing stale snapshots, so G1.2 preserves verified progress and closes
+                        # only the remaining missing range(s) via arrowing UP/DOWN!
+                        resume_partial_frames_run: List[Dict[str, Any]] = []
+                        resume_eof_line_run: int = 0
                         if _map_matches_bundle_identity(opened_map_fn, bundle_id, bundle_name):
                             try:
                                 db_path_clr = getattr(db, "DB_PATH", None)
@@ -946,31 +949,59 @@ class PartMetadataScanNode(BaseDagNode):
                                             prev_snap_chk = json.loads(stale_snap.read_text(encoding="utf-8"))
                                             if is_bundle_map_snapshot_successfully_parsed(prev_snap_chk):
                                                 should_unlink_stale = False
+                                            elif (
+                                                reuse_disk_map
+                                                and not force_rescan_map
+                                                and isinstance(prev_snap_chk, dict)
+                                                and str(prev_snap_chk.get("map_file_name") or "").strip().lower() == opened_map_fn.strip().lower()
+                                                and isinstance(prev_snap_chk.get("map_frames"), list)
+                                                and prev_snap_chk["map_frames"]
+                                            ):
+                                                valid_prev_frames = [
+                                                    dict(pf)
+                                                    for pf in prev_snap_chk["map_frames"]
+                                                    if isinstance(pf, dict)
+                                                    and int(pf.get("top_line") or 0) > 0
+                                                    and int(pf.get("bottom_line") or pf.get("safe_bottom_line") or 0) >= int(pf.get("top_line") or 0)
+                                                    and (not pf.get("file_path") or Path(str(pf["file_path"])).exists())
+                                                ]
+                                                if valid_prev_frames:
+                                                    resume_partial_frames_run = valid_prev_frames
+                                                    resume_eof_line_run = max(
+                                                        int(prev_snap_chk.get("map_eof_total_lines") or 0),
+                                                        int(prev_snap_chk.get("map_end_line") or 0),
+                                                    )
+                                                    should_unlink_stale = False
+                                                    actions_log.append(
+                                                        f"[Bundle Map] Preserving {len(valid_prev_frames)} verified partial map frame(s) "
+                                                        f"for '{opened_map_fn}' (EOF=L{resume_eof_line_run:,}) to close remaining gaps via arrowing UP/DOWN"
+                                                    )
                                         except Exception:
                                             should_unlink_stale = True
                                         if should_unlink_stale:
                                             stale_snap.unlink(missing_ok=True)
-                                    thumbs_dir = Path(__file__).resolve().parents[1] / "data" / "thumbnails"
-                                    if thumbs_dir.exists():
-                                        m_slug_clr = re.sub(r"[^a-z0-9]+", "_", opened_map_fn.lower()).strip("_")
-                                        if m_slug_clr:
-                                            for st_th in thumbs_dir.glob(f"p0_map_{m_slug_clr}_pg*.*"):
-                                                try:
-                                                    st_th.unlink(missing_ok=True)
-                                                except Exception:
-                                                    pass
+                                    if not resume_partial_frames_run:
+                                        thumbs_dir = Path(__file__).resolve().parents[1] / "data" / "thumbnails"
+                                        if thumbs_dir.exists():
+                                            m_slug_clr = re.sub(r"[^a-z0-9]+", "_", opened_map_fn.lower()).strip("_")
+                                            if m_slug_clr:
+                                                for st_th in thumbs_dir.glob(f"p0_map_{m_slug_clr}_pg*.*"):
+                                                    try:
+                                                        st_th.unlink(missing_ok=True)
+                                                    except Exception:
+                                                        pass
                                 from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
                                 invalidate_bundle_map_summaries_cache()
                             except Exception:
                                 pass
 
-                        live_map_frames_run: List[Dict[str, Any]] = []
+                        live_map_frames_run: List[Dict[str, Any]] = list(resume_partial_frames_run)
                         live_bms_run: Dict[str, Any] = {
                             "bundle_id": bundle_id,
                             "bundle_name": bundle_name,
                             "map_file_name": opened_map_fn,
-                            "map_frames_captured": 0,
-                            "map_eof_total_lines": 0,
+                            "map_frames_captured": len(live_map_frames_run),
+                            "map_eof_total_lines": resume_eof_line_run,
                             "live_capturing": True,
                             "parse_mode": "capturing_live",
                             "total_parts": initial_total_parts,
@@ -996,7 +1027,7 @@ class PartMetadataScanNode(BaseDagNode):
                             pass
 
                         async def _on_map_attempt(att: int, max_att: int, _mfn: str = opened_map_fn) -> None:
-                            if att > 1:
+                            if att > 1 and not resume_partial_frames_run:
                                 live_map_frames_run.clear()
                                 live_bms_run["map_frames_captured"] = 0
                             pms_node.update({
@@ -1182,6 +1213,8 @@ class PartMetadataScanNode(BaseDagNode):
                             on_page_captured_cb=_on_map_page,
                             on_capture_complete_cb=_on_map_capture_complete,
                             on_ocr_progress_cb=_on_map_ocr_progress,
+                            resume_partial_frames=resume_partial_frames_run or None,
+                            resume_eof_line=resume_eof_line_run,
                         )
                     _ingest_map_scan_result(map_scan_res)
 

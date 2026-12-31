@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Maximize2, Minimize2, RefreshCw, ZoomIn, Copy, Check, Monitor, Smartphone } from 'lucide-react';
+import { Maximize2, Minimize2, RefreshCw, ZoomIn, Copy, Check, Monitor, Smartphone, Pointer, PointerOff } from 'lucide-react';
 import { BoundingBoxesOverlay } from './BoundingBoxesOverlay';
 import type { AlignmentData, DeviceInfoData } from '../types';
 
@@ -24,6 +24,9 @@ export interface LiveResponsiveViewportProps {
   onToggleHeadlessMode?: () => void;
   paused?: boolean;
   onStreamActivity?: () => void;
+  /** Controlled touch control flag (defaults to false / disabled when uncontrolled) */
+  touchControlEnabled?: boolean;
+  onToggleTouchControl?: (nextEnabled: boolean) => void;
 }
 
 export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
@@ -47,6 +50,8 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   onToggleHeadlessMode,
   paused = false,
   onStreamActivity,
+  touchControlEnabled,
+  onToggleTouchControl,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -69,6 +74,20 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   const [isSendingPhoneKey, setIsSendingPhoneKey] = useState<boolean>(false);
   const [phoneStreamBurstTick, setPhoneStreamBurstTick] = useState<number>(0);
   const [showPhoneKeypad, setShowPhoneKeypad] = useState<boolean>(true);
+  // Touch control is DISABLED by default so stray clicks on the Capture screen never touch the desktop
+  const [internalTouchControlEnabled, setInternalTouchControlEnabled] = useState<boolean>(false);
+
+  const effectiveTouchControlEnabled =
+    touchControlEnabled !== undefined ? touchControlEnabled : internalTouchControlEnabled;
+
+  const handleToggleTouchControl = useCallback(() => {
+    const next = !effectiveTouchControlEnabled;
+    if (onToggleTouchControl) {
+      onToggleTouchControl(next);
+    } else {
+      setInternalTouchControlEnabled(next);
+    }
+  }, [effectiveTouchControlEnabled, onToggleTouchControl]);
 
   // Synchronize internal live mode with controlled prop or allow local toggle
   const [internalLiveMode, setInternalLiveMode] = useState<'desktop' | 'phone'>(liveMode);
@@ -300,6 +319,9 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   }, [activeFallbackUrl, activeStreamUrl]);
 
   const handleStageClick = useCallback(async (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!effectiveTouchControlEnabled) {
+      return;
+    }
     const imgEl = e.currentTarget;
     const rect = imgEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -371,7 +393,7 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
     } catch (err) {
       console.warn('Display tap dispatch failed:', err);
     }
-  }, [effectiveLiveMode, baseW, baseH, viewMode, deviceInfo?.active_serial, onRefreshStream, triggerPhoneRealtimeRefresh]);
+  }, [effectiveTouchControlEnabled, effectiveLiveMode, baseW, baseH, viewMode, deviceInfo?.active_serial, onRefreshStream, triggerPhoneRealtimeRefresh]);
 
   const handleSendPhoneKeypad = useCallback(async (
     payload: { action?: string; key?: string; text?: string; pin?: string; submit_enter?: boolean; focus_pin_box?: boolean; tap_ok?: boolean; reset_lockout_guard?: boolean },
@@ -569,7 +591,11 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                 fontSize: '9.5px',
                 color: 'var(--text-secondary)',
               }}
-              title="Click anywhere on the live screen below to send a touch tap"
+              title={
+                effectiveTouchControlEnabled
+                  ? 'Touch Control ON — click anywhere on the live screen below to send a touch tap'
+                  : 'Touch Control is disabled — enable Touch Control to send touch commands'
+              }
             >
               <span
                 style={{
@@ -667,6 +693,36 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                   <span>{showPhoneKeypad ? 'Hide Keypad' : 'Keypad'}</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                className={`btn btn-xs btn-outline live-touch-control-btn ${effectiveTouchControlEnabled ? 'active' : ''}`}
+                data-testid="live-touch-control-toggle"
+                data-touch-enabled={effectiveTouchControlEnabled ? 'true' : 'false'}
+                aria-pressed={effectiveTouchControlEnabled}
+                onClick={handleToggleTouchControl}
+                title={
+                  effectiveTouchControlEnabled
+                    ? 'Touch Control is ENABLED — clicks on the live capture screen send touch commands to the device. Click to disable.'
+                    : 'Touch Control is DISABLED (default) — clicks on the live capture screen will NOT send touch commands. Click to enable.'
+                }
+                style={{
+                  height: '22px',
+                  padding: '1px 7px',
+                  fontSize: '9.5px',
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  background: effectiveTouchControlEnabled ? 'rgba(0, 255, 157, 0.16)' : 'rgba(15, 23, 42, 0.85)',
+                  borderColor: effectiveTouchControlEnabled ? 'rgba(0, 255, 157, 0.6)' : 'rgba(148, 163, 184, 0.28)',
+                  color: effectiveTouchControlEnabled ? '#00ff9d' : '#94a3b8',
+                  cursor: 'pointer',
+                }}
+              >
+                {effectiveTouchControlEnabled ? <Pointer size={10} /> : <PointerOff size={10} />}
+                <span>{effectiveTouchControlEnabled ? 'TOUCH ON' : 'TOUCH OFF'}</span>
+              </button>
 
               <button
                 type="button"
@@ -771,6 +827,34 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
             opacity: 0.7,
           }}
         >
+          <button
+            type="button"
+            data-testid="live-touch-control-toggle-fullscreen"
+            aria-pressed={effectiveTouchControlEnabled}
+            onClick={handleToggleTouchControl}
+            style={{
+              height: '24px',
+              padding: '0 8px',
+              fontSize: '10px',
+              fontWeight: 700,
+              background: effectiveTouchControlEnabled ? 'rgba(0, 255, 157, 0.2)' : 'rgba(9, 13, 22, 0.85)',
+              border: `1px solid ${effectiveTouchControlEnabled ? 'rgba(0, 255, 157, 0.6)' : 'rgba(255, 255, 255, 0.22)'}`,
+              borderRadius: '4px',
+              color: effectiveTouchControlEnabled ? '#00ff9d' : '#94a3b8',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+            }}
+            title={
+              effectiveTouchControlEnabled
+                ? 'Touch Control ON — click to disable screen touch commands'
+                : 'Touch Control OFF — click to enable screen touch commands'
+            }
+          >
+            {effectiveTouchControlEnabled ? <Pointer size={11} /> : <PointerOff size={11} />}
+            <span>{effectiveTouchControlEnabled ? 'Touch ON' : 'Touch OFF'}</span>
+          </button>
           <button
             type="button"
             onClick={() => handleSwitchMode(effectiveLiveMode === 'desktop' ? 'phone' : 'desktop')}
@@ -1018,9 +1102,13 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                   objectFit: viewMode === 'fill' ? 'cover' : 'contain',
                   display: 'block',
                   pointerEvents: 'auto',
-                  cursor: 'pointer',
+                  cursor: effectiveTouchControlEnabled ? 'pointer' : 'default',
                 }}
-                title={`Click anywhere on ${effectiveLiveMode === 'phone' ? 'Phone Display #0' : 'Desktop Display'} to send an accurate touch tap`}
+                title={
+                  effectiveTouchControlEnabled
+                    ? `Click anywhere on ${effectiveLiveMode === 'phone' ? 'Phone Display #0' : 'Desktop Display'} to send an accurate touch tap`
+                    : 'Touch Control is disabled — enable Touch Control above to send touch commands'
+                }
               />
               {tapRipple && (
                 <span
