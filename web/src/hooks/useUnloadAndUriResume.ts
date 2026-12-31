@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import type { MutableRefObject } from 'react';
 import type { ProjectData } from '../types';
 import type { TelemetryEvent } from '../TelemetryToaster';
+import type { UnloadPromptRequest, UnloadTriggerKind } from '../components/workspace/UnloadProtectionModal';
 import { api } from '../utils/apiClient';
 import { getCurrentSessionId } from '../utils/sessionClient';
 import {
@@ -92,19 +94,96 @@ export function useUnloadAndUriResume(params: UseUnloadAndUriResumeParams) {
     kind: 'info' | 'success' | 'warning';
     message: string;
   } | null>(null);
+  const [unloadPrompt, setUnloadPrompt] = useState<UnloadPromptRequest | null>(null);
+  const [deferredViteReload, setDeferredViteReload] = useState<{ detail: string } | null>(null);
 
-  // 1. Page Unload & Accidental Back-Navigation Guard
+  const allowUnloadOnceRef = useRef(false);
+  const pendingViteReloadResolveRef = useRef<(() => void) | null>(null);
+
+  const openUnloadPrompt = useCallback((trigger: UnloadTriggerKind, detail?: string, syncPaint = false) => {
+    const next: UnloadPromptRequest = { trigger, detail, openedAt: Date.now() };
+    if (syncPaint) {
+      try {
+        flushSync(() => setUnloadPrompt(next));
+        return;
+      } catch {
+        // Fallback if already inside a React render/commit
+      }
+    }
+    setUnloadPrompt(next);
+  }, []);
+
+  const requestSafeReload = useCallback((detail?: string) => {
+    openUnloadPrompt('manual_reload', detail);
+  }, [openUnloadPrompt]);
+
+  const handleStayOnPage = useCallback(() => {
+    setUnloadPrompt((cur) => {
+      if (cur?.trigger === 'vite_reload') {
+        setDeferredViteReload({
+          detail: cur.detail || 'Dev server updated — reload when ready to pick up the latest build.',
+        });
+      }
+      return null;
+    });
+  }, []);
+
+  const handleConfirmUnload = useCallback(() => {
+    const cur = unloadPrompt;
+    allowUnloadOnceRef.current = true;
+    setUnloadPrompt(null);
+    setDeferredViteReload(null);
+
+    if (cur?.trigger === 'back_navigation') {
+      window.history.go(-2);
+      return;
+    }
+
+    if (pendingViteReloadResolveRef.current) {
+      const resolve = pendingViteReloadResolveRef.current;
+      pendingViteReloadResolveRef.current = null;
+      resolve();
+      // Safety fallback in case Vite's listener had already settled
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 250);
+      return;
+    }
+
+    window.location.reload();
+  }, [unloadPrompt]);
+
+  // 1. Page Unload, Keyboard Reload, Vite HMR Full-Reload, & Back-Navigation Guard
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (allowUnloadOnceRef.current) return;
       event.preventDefault();
-      // Required by Chromium / Edge / Firefox to display the native "Leave site?" confirmation dialog
+      // Required by Chromium / Edge / Firefox to display the native browser confirmation sheet
       event.returnValue = '';
+      // Also surface Rehydrate's rich context modal immediately so the user sees exact live activity
+      // and impact if they cancel the generic browser sheet (or behind it where supported)
+      openUnloadPrompt('browser_unload', undefined, true);
       return '';
     };
 
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const isF5 = event.key === 'F5';
+      const isModR = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'r';
+      if (!isF5 && !isModR) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const shortcutLabel = isF5
+        ? 'Keyboard reload shortcut intercepted (F5)'
+        : event.shiftKey
+        ? 'Hard reload shortcut intercepted (Ctrl/Cmd+Shift+R)'
+        : 'Keyboard reload shortcut intercepted (Ctrl/Cmd+R)';
+      openUnloadPrompt('keyboard_reload', shortcutLabel);
+    };
+
     window.addEventListener('beforeunload', handleBeforeUnload, { capture: true });
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
 
     // Push a single history sentinel so accidental browser Back / mouse-Back does not immediately unload the SPA
     try {
@@ -118,6 +197,7 @@ export function useUnloadAndUriResume(params: UseUnloadAndUriResumeParams) {
     } catch {}
 
     const handlePopState = () => {
+      if (allowUnloadOnceRef.current) return;
       try {
         window.history.pushState(
           { __rehydrateUnloadGuard: true },
@@ -125,18 +205,50 @@ export function useUnloadAndUriResume(params: UseUnloadAndUriResumeParams) {
           window.location.href
         );
       } catch {}
-      setResumeStatusBanner({
-        kind: 'warning',
-        message: 'Navigation away from Rehydrate was prevented to protect active capture and workspace state.',
-      });
+      openUnloadPrompt('back_navigation', 'Browser back navigation was intercepted');
     };
 
     window.addEventListener('popstate', handlePopState);
+
+    // Intercept Vite dev-server full reloads & restarts so Vite waits for Rehydrate's modal
+    // instead of blindly calling location.reload() and triggering Chrome's generic "Reload site?" prompt.
+    let cleanupHot: (() => void) | null = null;
+    if (import.meta.hot) {
+      const onViteFullReload = (payload?: { path?: string }) => {
+        if (allowUnloadOnceRef.current) return;
+        const pathLabel = payload?.path ? `Updated ${payload.path}` : 'Vite dev server requested a full page reload';
+        return new Promise<void>((resolve) => {
+          pendingViteReloadResolveRef.current = resolve;
+          openUnloadPrompt('vite_reload', pathLabel);
+        });
+      };
+
+      const onViteWsDisconnect = () => {
+        if (allowUnloadOnceRef.current) return;
+        return new Promise<void>((resolve) => {
+          pendingViteReloadResolveRef.current = resolve;
+          openUnloadPrompt(
+            'vite_reload',
+            'Vite dev server restarted or reconnected — reload when ready to apply updates'
+          );
+        });
+      };
+
+      import.meta.hot.on('vite:beforeFullReload', onViteFullReload);
+      import.meta.hot.on('vite:ws:disconnect', onViteWsDisconnect);
+      cleanupHot = () => {
+        import.meta.hot?.off('vite:beforeFullReload', onViteFullReload);
+        import.meta.hot?.off('vite:ws:disconnect', onViteWsDisconnect);
+      };
+    }
+
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload, { capture: true });
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
       window.removeEventListener('popstate', handlePopState);
+      cleanupHot?.();
     };
-  }, []);
+  }, [openUnloadPrompt]);
 
   // Auto-dismiss transient resume status banners after 9s
   useEffect(() => {
@@ -419,5 +531,11 @@ export function useUnloadAndUriResume(params: UseUnloadAndUriResumeParams) {
     dismissResumeStatusBanner: () => setResumeStatusBanner(null),
     handleConfirmSwitchToDesktop,
     handleKeepUriProjectOnly,
+    unloadPrompt,
+    deferredViteReload,
+    dismissDeferredViteReload: () => setDeferredViteReload(null),
+    requestSafeReload,
+    handleStayOnPage,
+    handleConfirmUnload,
   };
 }

@@ -499,30 +499,32 @@ const rehydrateViteLogger: typeof baseViteLogger = {
 // `timeout_keep_alive` (and far below the configured 65s value), guaranteeing Vite NEVER
 // hands `http-proxy` a stale keep-alive socket that Uvicorn is simultaneously closing with FIN.
 const FREE_SOCKET_IDLE_TIMEOUT_MS = 3_500
-const idleSocketTimers = new WeakMap<net.Socket, ReturnType<typeof setTimeout>>()
+const idleSocketTimers = new WeakMap<net.Socket, { timer: ReturnType<typeof setTimeout>; onClose: () => void }>()
 
 function clearIdleSocketTimer(socket: net.Socket): void {
-  const timer = idleSocketTimers.get(socket)
-  if (timer) {
-    clearTimeout(timer)
+  const entry = idleSocketTimers.get(socket)
+  if (entry) {
+    clearTimeout(entry.timer)
+    socket.off('close', entry.onClose)
     idleSocketTimers.delete(socket)
   }
 }
 
-class IdleEvictingKeepAliveAgent extends http.Agent {
+export class IdleEvictingKeepAliveAgent extends http.Agent {
   override keepSocketAlive(socket: net.Socket): void {
     const keep = (super.keepSocketAlive(socket) as unknown as boolean) ?? true
     if (keep && !socket.destroyed) {
       clearIdleSocketTimer(socket)
+      const onClose = () => clearIdleSocketTimer(socket)
       const timer = setTimeout(() => {
-        idleSocketTimers.delete(socket)
+        clearIdleSocketTimer(socket)
         if (!socket.destroyed) {
           socket.destroy()
         }
       }, FREE_SOCKET_IDLE_TIMEOUT_MS)
       timer.unref()
-      idleSocketTimers.set(socket, timer)
-      socket.once('close', () => clearIdleSocketTimer(socket))
+      idleSocketTimers.set(socket, { timer, onClose })
+      socket.once('close', onClose)
     }
     return keep as unknown as void
   }

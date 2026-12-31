@@ -74,7 +74,8 @@ export const Modal: React.FC<ModalProps> = ({
 
   if (!isOpen) return null;
 
-  const HeaderIcon = IconProp ? (typeof IconProp === 'function' ? React.createElement(IconProp as LucideIcon, { size: 18 }) : IconProp)
+  const HeaderIcon = IconProp
+    ? (React.isValidElement(IconProp) ? IconProp : React.createElement(IconProp as React.ElementType, { size: 18 }))
     : effectiveVariant === 'danger' ? <AlertTriangle size={18} />
     : effectiveVariant === 'warning' ? <AlertCircle size={18} />
     : ['info', 'success'].includes(effectiveVariant) ? <Info size={18} /> : null;

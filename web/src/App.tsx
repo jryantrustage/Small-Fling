@@ -97,6 +97,12 @@ import { StudioSettingsModal, type StudioSettingsTab } from './components/settin
 import { HeadlessConsoleView } from './components/workspace/HeadlessConsoleView';
 import { StartupLivePreviewWorkspace } from './components/workspace/StartupLivePreviewWorkspace';
 import {
+  UnloadProtectionModal,
+  type UnloadActivityContext,
+  type UnloadActivityItem,
+  type UnloadImpactItem,
+} from './components/workspace/UnloadProtectionModal';
+import {
   BackendStatusBanners,
   StudioNavbar,
   type WorkspaceMode,
@@ -1312,6 +1318,291 @@ function AppContent() {
   // While analyzing another project read-only, keep the Comprehensive DAG Flow locked onto the uninterrupted capturing project!
   const dagTargetProject = lifecycle.isAnalyzingDuringCapture && capturingProject ? capturingProject : activeProject;
 
+  const unloadActivityContext = useMemo<UnloadActivityContext>(() => {
+    const primaryProj = dagTargetProject || activeProject;
+    const projectLabel =
+      primaryProj?.part_file_name ||
+      primaryProj?.bundle_name ||
+      primaryProj?.name ||
+      liveMapMeta?.mapFileName ||
+      'Rehydrate Workspace';
+    const partLabel = primaryProj?.part_number
+      ? `Part ${primaryProj.part_number}${primaryProj.total_parts ? `/${primaryProj.total_parts}` : ''}`
+      : '';
+    const runningCodes = Array.from(
+      new Set([
+        ...(lifecycle.runningDagGroupCodes || []),
+        ...(latestDagStatus?.running_group_codes || []),
+      ].filter(Boolean))
+    );
+    const activeNodeId =
+      latestDagStatus?.dag?.current_active_node ||
+      latestDagStatus?.active_node ||
+      '';
+    const activeNodeObj = activeNodeId ? latestDagStatus?.dag?.nodes?.[activeNodeId] : null;
+    const activeNodeLabel = String(activeNodeObj?.label || activeNodeId || '').trim();
+
+    const lineProgressLabel =
+      globalCurrentLine > 0 && globalTargetLines > 0
+        ? `Ln ${globalCurrentLine.toLocaleString()} / ${globalTargetLines.toLocaleString()}`
+        : globalCurrentLine > 0
+        ? `Ln ${globalCurrentLine.toLocaleString()}`
+        : '';
+
+    const activities: UnloadActivityItem[] = [];
+
+    const isLiveMapScanning = Boolean(liveMapMeta || lifecycle.isDagP0Active);
+    if (isLiveMapScanning) {
+      const mName = liveMapMeta?.mapFileName || `${primaryProj?.bundle_name || 'Bundle'}_map.md`;
+      const mFrames = liveMapFrames.length;
+      const mEof = liveMapMeta?.eofLines || 0;
+      activities.push({
+        id: 'map_scan',
+        kind: 'map',
+        badge: 'G1 MAP SCAN',
+        title: `Scanning ${mName}`,
+        detail: `Capturing & parsing bundle map screenshots${mEof > 0 ? ` across ${mEof.toLocaleString()} lines` : ''}.`,
+        progressLabel: mFrames > 0 ? `${mFrames.toLocaleString()} pg` : 'Initializing',
+      });
+    }
+
+    if (isCaptureLoopRunning) {
+      const capProj = capturingProject || activeProject;
+      const capName = capProj?.part_file_name || capProj?.name || projectLabel;
+      const capFrames = frames.length || capProj?.frame_count || 0;
+      activities.push({
+        id: 'part_capture',
+        kind: 'capture',
+        badge: 'G3 CAPTURE',
+        title: `Live Image Capture · ${capName}`,
+        detail: `Capturing markdown pages on ${devDisplayName}${activeNodeLabel ? ` (${activeNodeLabel})` : ''}${capFrames > 0 ? ` · ${capFrames.toLocaleString()} frames recorded` : ''}.`,
+        progressLabel: lineProgressLabel || `${capFrames.toLocaleString()} frames`,
+        percent: globalPercent,
+      });
+    }
+
+    if (lifecycle.isAnyDagRunning && !isCaptureLoopRunning && !isLiveMapScanning) {
+      const groupsMap = latestDagStatus?.dag?.groups || {};
+      const stageNote = Object.values(groupsMap)
+        .map((g: any) => (g && (g.status === 'running' || g.status === 'active') ? g.stage || g.label : ''))
+        .filter(Boolean)
+        .join(' · ');
+      activities.push({
+        id: 'dag_pipeline',
+        kind: 'dag',
+        badge: runningCodes.length > 0 ? runningCodes.join(' · ') : 'DAG ACTIVE',
+        title: activeNodeLabel ? `DAG Pipeline Running · ${activeNodeLabel}` : 'DAG Pipeline Execution Active',
+        detail: stageNote || telemetry.status_message || 'Background OCR, marker detection, or reproduction nodes are actively running.',
+        progressLabel: lineProgressLabel || undefined,
+        percent: globalPercent > 0 ? globalPercent : undefined,
+      });
+    }
+
+    if (sequentialRescanStatus.is_running) {
+      const curIdx = sequentialRescanStatus.current_index || 0;
+      const totFrames = sequentialRescanStatus.total_frames || 0;
+      const pct = totFrames > 0 ? Math.min(100, Math.round((curIdx / totFrames) * 100)) : 0;
+      activities.push({
+        id: 'seq_rescan',
+        kind: 'ocr',
+        badge: 'OCR RESCAN',
+        title: 'Sequential Frame OCR Rescan Underway',
+        detail: `Re-running OCR verification on frame ${curIdx.toLocaleString()} of ${totFrames.toLocaleString()}${sequentialRescanStatus.current_top_line ? ` (Ln ${sequentialRescanStatus.current_top_line.toLocaleString()})` : ''}.`,
+        progressLabel: totFrames > 0 ? `${curIdx}/${totFrames} (${pct}%)` : undefined,
+        percent: pct,
+      });
+    }
+
+    if (projectInitProgress?.status === 'running' || lifecycle.isScanningFolderBundle || lifecycle.isAutoCreatingProject) {
+      activities.push({
+        id: 'bundle_init',
+        kind: 'map',
+        badge: 'INITIALIZING',
+        title: lifecycle.isScanningFolderBundle
+          ? 'Scanning OneDrive Markdown Folder'
+          : 'Initializing Bundle & Project Metadata',
+        detail: projectInitProgress?.stage || 'Discovering bundle parts and hydrating SQLite project records.',
+        progressLabel: projectInitProgress?.percent ? `${projectInitProgress.percent}%` : undefined,
+        percent: projectInitProgress?.percent || undefined,
+      });
+    }
+
+    if (lifecycle.isExportingMarkdown || lifecycle.isExportingProject) {
+      activities.push({
+        id: 'export_download',
+        kind: 'export',
+        badge: 'DOWNLOAD',
+        title: lifecycle.isExportingMarkdown ? 'Exporting Stitched Markdown (.md)' : 'Exporting Project Archive (.zip)',
+        detail: 'Browser download request is currently in flight — reloading will abort this download.',
+      });
+    }
+
+    if (lifecycle.isAnalyzingDuringCapture) {
+      activities.push({
+        id: 'readonly_analysis',
+        kind: 'analysis',
+        badge: 'READ-ONLY VIEW',
+        title: `Inspecting ${activeProject?.part_file_name || activeProject?.name || 'another part'}`,
+        detail: `Viewing a separate part read-only while ${capturingProject?.part_file_name || capturingProject?.name || 'the active part'} captures in the background.`,
+      });
+    }
+
+    const isViteFailover = polling.connectionBannerKind === 'vite_failover';
+    if (isViteFailover) {
+      activities.push({
+        id: 'vite_failover',
+        kind: 'failover',
+        badge: 'FAILOVER MODE',
+        title: 'Vite Dev Server Unreachable — Direct Backend Failover Active',
+        detail: polling.backendUnreachableReason || 'Connected directly to FastAPI on port 8000 while Vite dev server reconnects.',
+      });
+    }
+
+    const isActiveWork = Boolean(
+      isAnyPipelineRunning ||
+      lifecycle.isExportingMarkdown ||
+      lifecycle.isExportingProject ||
+      isLiveMapScanning
+    );
+
+    if (activities.length === 0) {
+      activities.push({
+        id: 'workspace_idle',
+        kind: 'idle',
+        badge: 'IDLE',
+        title: 'Workspace Idle — No Active Pipeline Running',
+        detail: primaryProj
+          ? `Viewing ${projectLabel}${partLabel ? ` (${partLabel})` : ''}${lineProgressLabel ? ` at ${lineProgressLabel}` : ''}. Safe to reload at any time.`
+          : 'No capture, OCR, or export job is currently running. Safe to reload.',
+      });
+    }
+
+    const safeItems: string[] = [];
+    if (isActiveWork) {
+      safeItems.push(
+        'Server-side capture loops, G1–G5 DAG stages, and ADB device automation continue running uninterrupted on FastAPI.'
+      );
+      safeItems.push(
+        'All captured PNG frames, verified OCR lines, and _map.json snapshots are already persisted in SQLite and disk storage.'
+      );
+      safeItems.push(
+        'Your URL (?session, project, part, line) stays synced so Rehydrate automatically reconnects and verifies Teams alignment on return.'
+      );
+    } else {
+      safeItems.push('All SQLite projects, captured frames, OCR lines, and _map.json snapshots remain safely persisted.');
+      safeItems.push('Pane layout, explorer tree expansions, and current project/line URL parameters are preserved.');
+    }
+
+    const impactItems: UnloadImpactItem[] = [];
+    if (isViteFailover) {
+      impactItems.push({
+        severity: 'danger',
+        text: 'Vite dev server is currently unreachable — reloading the page right now may fail to load the UI until port 5173 restarts.',
+      });
+    }
+    if (lifecycle.isExportingMarkdown || lifecycle.isExportingProject) {
+      impactItems.push({
+        severity: 'danger',
+        text: 'Your in-flight browser download (Markdown / ZIP export) will be aborted immediately before saving.',
+      });
+    }
+    if (lifecycle.isAutoCreatingProject || lifecycle.isScanningFolderBundle) {
+      impactItems.push({
+        severity: 'warn',
+        text: 'The pending UI initialization request will detach; wait for the new project card to appear once the page reloads.',
+      });
+    }
+    if (isActiveWork) {
+      impactItems.push({
+        severity: 'warn',
+        text: 'Live WebSocket telemetry, MJPEG device preview stream, and in-memory event log history will briefly disconnect and reconnect.',
+      });
+    } else {
+      impactItems.push({
+        severity: 'info',
+        text: 'WebSocket telemetry and live device preview stream will briefly re-establish on reload (~1–2s).',
+      });
+    }
+    if (mapSlideoutState?.open || partFrameSlideoutState?.open || showConfigModal) {
+      impactItems.push({
+        severity: 'warn',
+        text: 'Open drawers, modals, and any unsaved inline OCR line edits or search filters will reset to default.',
+      });
+    } else {
+      impactItems.push({
+        severity: 'info',
+        text: 'Unsaved in-memory filter inputs, ephemeral telemetry toasts, and modal drafts will reset.',
+      });
+    }
+
+    const severity: UnloadActivityContext['severity'] =
+      isViteFailover || lifecycle.isExportingMarkdown || lifecycle.isExportingProject || lifecycle.isScanHaltedOrPaused
+        ? 'warning'
+        : isActiveWork
+        ? 'active'
+        : 'idle';
+
+    const headline = isViteFailover
+      ? 'Live Failover Active — Reload May Fail Until Vite Returns'
+      : isCaptureLoopRunning
+      ? 'Live Markdown Capture Loop Running'
+      : isLiveMapScanning
+      ? 'Bundle _map.md Scan Underway'
+      : sequentialRescanStatus.is_running
+      ? 'Sequential OCR Frame Rescan Underway'
+      : lifecycle.isAnyDagRunning
+      ? 'DAG Processing Pipeline Running'
+      : lifecycle.isExportingMarkdown || lifecycle.isExportingProject
+      ? 'Browser Export Download In Progress'
+      : 'Workspace Idle — Safe to Reload';
+
+    return {
+      isActiveWork,
+      severity,
+      headline,
+      projectLabel,
+      partLabel,
+      lineProgressLabel,
+      percent: isActiveWork ? globalPercent : 0,
+      runningGroupCodes: runningCodes,
+      activeNodeLabel,
+      activities,
+      safeItems,
+      impactItems,
+    };
+  }, [
+    dagTargetProject,
+    activeProject,
+    capturingProject,
+    liveMapMeta,
+    liveMapFrames.length,
+    lifecycle.runningDagGroupCodes,
+    lifecycle.isDagP0Active,
+    lifecycle.isAnyDagRunning,
+    lifecycle.isScanningFolderBundle,
+    lifecycle.isAutoCreatingProject,
+    lifecycle.isExportingMarkdown,
+    lifecycle.isExportingProject,
+    lifecycle.isAnalyzingDuringCapture,
+    lifecycle.isScanHaltedOrPaused,
+    latestDagStatus,
+    globalCurrentLine,
+    globalTargetLines,
+    globalPercent,
+    isCaptureLoopRunning,
+    isAnyPipelineRunning,
+    frames.length,
+    devDisplayName,
+    telemetry.status_message,
+    sequentialRescanStatus,
+    projectInitProgress,
+    polling.connectionBannerKind,
+    polling.backendUnreachableReason,
+    mapSlideoutState?.open,
+    partFrameSlideoutState?.open,
+    showConfigModal,
+  ]);
+
   const centerDagElement = (
     <FlowDag
       variant="center_canvas"
@@ -1961,6 +2252,34 @@ function AppContent() {
         onRetryNow={() => { polling.triggerRetryNow(); }}
       />
 
+      {uriResume.deferredViteReload && !uriResume.unloadPrompt && (
+        <div
+          className="deferred-vite-reload-banner"
+          data-testid="deferred-vite-reload-banner"
+          role="status"
+        >
+          <span>{uriResume.deferredViteReload.detail}</span>
+          <div className="deferred-vite-reload-actions">
+            <button
+              type="button"
+              className="deferred-vite-reload-btn"
+              data-testid="deferred-vite-reload-now-btn"
+              onClick={() => uriResume.requestSafeReload(uriResume.deferredViteReload?.detail)}
+            >
+              <span>Review &amp; Reload</span>
+            </button>
+            <button
+              type="button"
+              className="uri-resume-banner-close"
+              onClick={uriResume.dismissDeferredViteReload}
+              aria-label="Dismiss deferred reload notice"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {uriResume.resumeStatusBanner && (
         <div
           className={`uri-resume-status-banner ${uriResume.resumeStatusBanner.kind}`}
@@ -2394,6 +2713,13 @@ function AppContent() {
       <CapturedFramesReportModal isOpen={isFramesReportOpen} onClose={() => setIsFramesReportOpen(false)} frames={frames} totalVerifiedLines={documentData.total_lines} />
       <OcrDiagnosticsReportModal isOpen={isOcrReportOpen} onClose={() => setIsOcrReportOpen(false)} documentData={documentData} frames={frames} />
       <HeadlessTelemetryModal isOpen={isHeadlessTelemetryOpen} onClose={() => setIsHeadlessTelemetryOpen(false)} telemetry={headlessTelemetry} apiBase={API_BASE} onInspectLines={() => setInspectorMode('ocr_inspect')} onOpenOcrReport={() => setIsOcrReportOpen(true)} />
+
+      <UnloadProtectionModal
+        prompt={uriResume.unloadPrompt}
+        context={unloadActivityContext}
+        onStay={uriResume.handleStayOnPage}
+        onConfirmUnload={uriResume.handleConfirmUnload}
+      />
 
       {uriResume.resumePrompt && (
         <Modal
