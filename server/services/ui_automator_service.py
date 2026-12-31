@@ -2508,6 +2508,8 @@ async def ocr_and_parse_captured_map_frames(
         parse_bundle_map_markdown,
     )
     from services.map_ocr_engine import (
+        apply_leading_wrap_continuations,
+        compute_map_viewport_hash,
         cross_validate_map_lines_before_parse,
         reconcile_stitched_map_lines_with_schema,
         scan_map_frame_fast,
@@ -2534,17 +2536,47 @@ async def ocr_and_parse_captured_map_frames(
     eff_workers = max(1, min(8, eff_workers or 4))
     eff_batch = max(1, min(32, eff_batch or 16))
 
+    # Deduplicate byte/viewport-identical input frames BEFORE OCR so redundant duplicate PNGs
+    # (same viewport hash AND same/unprobed line range) never waste ONNX inference or pollute `map_frames`!
+    deduped_input_pages: List[Dict[str, Any]] = []
+    seen_input_keys: set[Tuple[Any, ...]] = set()
+    pre_dups_removed = 0
+    for pg_raw in (captured_pages or []):
+        if not isinstance(pg_raw, dict):
+            continue
+        vh = str(pg_raw.get("_vp_hash") or "").strip()
+        fp_chk = str(pg_raw.get("file_path") or "").strip()
+        if not vh and fp_chk:
+            p_chk = Path(fp_chk)
+            if p_chk.exists() and p_chk.is_file() and p_chk.stat().st_size > 64:
+                vh = compute_map_viewport_hash(p_chk)
+        in_tl = int(pg_raw.get("top_line") or 0)
+        in_bl = int(pg_raw.get("bottom_line") or 0)
+        if vh:
+            dedup_k: Tuple[Any, ...] = (vh, in_tl, in_bl) if (in_tl > 0 and in_bl >= in_tl) else (vh,)
+            if dedup_k in seen_input_keys:
+                pre_dups_removed += 1
+                continue
+            seen_input_keys.add(dedup_k)
+        pg_copy = dict(pg_raw)
+        if vh:
+            pg_copy["_vp_hash"] = vh
+        deduped_input_pages.append(pg_copy)
+    duplicates_skipped = int(duplicates_skipped or 0) + pre_dups_removed
+
     map_lines_by_num: Dict[int, str] = {}
     map_line_conf: Dict[int, float] = {}
     map_line_score: Dict[int, float] = {}
     map_line_frame: Dict[int, str] = {}
     map_line_page: Dict[int, int] = {}
+    map_line_clipped: Dict[int, bool] = {}
+    leading_wraps_by_target: Dict[int, Tuple[str, float]] = {}
     map_frames: List[Dict[str, Any]] = []
     saw_map_start = bool(saw_map_start_in_capture)
     saw_map_end = bool(saw_map_end_in_capture)
     map_start_line = 0
     map_end_line = 0
-    total_pages = len(captured_pages)
+    total_pages = len(deduped_input_pages)
     processed_pages = 0
 
     scan_sem = asyncio.Semaphore(eff_workers)
@@ -2575,7 +2607,7 @@ async def ocr_and_parse_captured_map_frames(
             pass
 
     for b_start in range(0, total_pages, eff_batch):
-        b_slice = captured_pages[b_start : b_start + eff_batch]
+        b_slice = deduped_input_pages[b_start : b_start + eff_batch]
         b_results = await asyncio.gather(*(_scan_one_page(pg_it) for pg_it in b_slice))
 
         for pg_item, ext_pg in zip(b_slice, b_results):
@@ -2595,6 +2627,16 @@ async def ocr_and_parse_captured_map_frames(
                 saw_map_end = True
                 if int(ext_pg.get("codescan_map_end_line") or 0) > 0:
                     map_end_line = max(map_end_line, int(ext_pg["codescan_map_end_line"]))
+
+            lw_item = ext_pg.get("leading_wrap_continuation")
+            if isinstance(lw_item, dict):
+                lw_tln = int(lw_item.get("target_line") or 0)
+                lw_txt = str(lw_item.get("text") or "").strip()
+                lw_cnf = float(lw_item.get("confidence", 0.9) or 0.9)
+                if lw_tln > 0 and lw_txt:
+                    prev_lw = leading_wraps_by_target.get(lw_tln)
+                    if prev_lw is None or (len(lw_txt), lw_cnf) > (len(prev_lw[0]), prev_lw[1]):
+                        leading_wraps_by_target[lw_tln] = (lw_txt, lw_cnf)
 
             page_has_map_start = bool(ext_pg.get("has_codescan_map_start"))
             page_has_map_end = bool(ext_pg.get("has_codescan_map_end"))
@@ -2622,6 +2664,7 @@ async def ocr_and_parse_captured_map_frames(
                     map_line_score[ln] = row_sc
                     map_line_frame[ln] = fid
                     map_line_page[ln] = pg_num
+                    map_line_clipped[ln] = is_clip
 
             top_ln = int(ext_pg.get("top_line") or pg_item.get("top_line") or 0)
             bot_ln = int(ext_pg.get("bottom_line") or pg_item.get("bottom_line") or 0)
@@ -2650,6 +2693,34 @@ async def ocr_and_parse_captured_map_frames(
             except Exception:
                 pass
 
+    # Deduplicate identical `(top_line, bottom_line)` frames cleanly before returning `map_frames`
+    if len(map_frames) > 1:
+        canon_frames_by_key: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+        for idx_mf, mf_item in enumerate(map_frames):
+            tl_m = int(mf_item.get("top_line") or 0)
+            bl_m = int(mf_item.get("bottom_line") or 0)
+            key_m: Tuple[Any, ...] = ("range", tl_m, bl_m) if (tl_m > 0 and bl_m >= tl_m) else ("idx", idx_mf)
+            prev_m = canon_frames_by_key.get(key_m)
+            if prev_m is None:
+                canon_frames_by_key[key_m] = mf_item
+            else:
+                duplicates_skipped += 1
+                if int(mf_item.get("lines_count") or 0) > int(prev_m.get("lines_count") or 0):
+                    canon_frames_by_key[key_m] = mf_item
+        if len(canon_frames_by_key) < len(map_frames):
+            map_frames = sorted(
+                canon_frames_by_key.values(),
+                key=lambda f: (int(f.get("top_line") or 999999), int(f.get("page_index") or 0)),
+            )
+            fid_to_disp = {}
+            for disp_i, f_it in enumerate(map_frames, start=1):
+                f_it["page_index"] = disp_i
+                fid_to_disp[str(f_it.get("frame_id") or "")] = disp_i
+            for ln_k in list(map_line_page.keys()):
+                lfid = map_line_frame.get(ln_k, "")
+                if lfid in fid_to_disp:
+                    map_line_page[ln_k] = fid_to_disp[lfid]
+
     # Merge any missing trailing lines from upfront Ctrl+End probe (e.g. Offline icon hid CODESCAN_MAP_END)
     if not saw_map_end and eof_probe_rows:
         last_fid = map_frames[-1]["frame_id"] if map_frames else ""
@@ -2667,6 +2738,14 @@ async def ocr_and_parse_captured_map_frames(
                 map_end_line = max(map_end_line, eln)
                 if map_frames:
                     map_frames[-1]["has_codescan_map_end"] = True
+
+    # Stitch Row-0 orphan wrapped continuations onto bare / Offline-clipped target lines BEFORE cross-validation
+    apply_leading_wrap_continuations(
+        map_lines_by_num,
+        leading_wraps_by_target,
+        map_line_conf=map_line_conf,
+        map_line_clipped=map_line_clipped,
+    )
 
     # Structural cross-validation BEFORE JSON parsing (`code_scan_index.path` vs `<projectName>/<dir.path>/<file.name>`)
     map_lines_by_num = cross_validate_map_lines_before_parse(map_lines_by_num)
@@ -4179,12 +4258,13 @@ async def scan_bundle_map_pages(
             coarse_hops_used = 0
             max_coarse_hops = 3
             for att_i in range(1, max_arrow_attempts + 1):
-                # Already covering `required_line` cleanly without skipping!
+                # Already covering `required_line` cleanly ABOVE the Offline pill (safe_bottom_line) without skipping!
                 is_eof_vis = bool(
                     fill_cur_probe.get("has_codescan_map_end")
                     or (eff_capture_eof > 0 and cur_b >= eff_capture_eof)
                 )
-                if cur_t > 0 and cur_t <= required_line and (cur_b >= required_line or is_eof_vis):
+                eff_vis_bot = cur_b if is_eof_vis else (cur_sb if cur_sb >= cur_t else cur_b)
+                if cur_t > 0 and cur_t <= required_line and (eff_vis_bot >= required_line or is_eof_vis):
                     return True, fill_cur_snap, fill_cur_img, fill_cur_probe, cur_t, cur_sb, cur_b
 
                 caret_idx = fill_cur_probe.get("caret_row_idx")
@@ -4325,7 +4405,8 @@ async def scan_bundle_map_pages(
                 fill_cur_probe.get("has_codescan_map_end")
                 or (eff_capture_eof > 0 and cur_b >= eff_capture_eof)
             )
-            if not (cur_t > 0 and cur_t <= required_line and (cur_b >= required_line or is_eof_vis)):
+            eff_vis_bot = cur_b if is_eof_vis else (cur_sb if cur_sb >= cur_t else cur_b)
+            if not (cur_t > 0 and cur_t <= required_line and (eff_vis_bot >= required_line or is_eof_vis)):
                 try:
                     nav_f = await navigate_to_target_top_line(
                         target_top=target_top,
@@ -4360,7 +4441,8 @@ async def scan_bundle_map_pages(
                 fill_cur_probe.get("has_codescan_map_end")
                 or (eff_capture_eof > 0 and cur_b >= eff_capture_eof)
             )
-            aligned_ok = bool(cur_t > 0 and cur_t <= required_line and (cur_b >= required_line or is_eof_vis))
+            eff_vis_bot = cur_b if is_eof_vis else (cur_sb if cur_sb >= cur_t else cur_b)
+            aligned_ok = bool(cur_t > 0 and cur_t <= required_line and (eff_vis_bot >= required_line or is_eof_vis))
             return aligned_ok, fill_cur_snap, fill_cur_img, fill_cur_probe, cur_t, cur_sb, cur_b
 
         for g_lo, g_hi in list(capture_gap_ranges)[:50]:
@@ -4400,17 +4482,42 @@ async def scan_bundle_map_pages(
                     )
                     eff_fill_bot = fb if is_fill_eof else (fsb if fsb >= ft else fb)
                     gained = sum(1 for ln in range(ft, eff_fill_bot + 1) if ln not in covered_lines)
-                    if gained <= 0:
-                        # Also check full raw bottom if safe_bottom matched covered lines at EOF
+                    if gained <= 0 and is_fill_eof:
+                        # Only fall back to full raw bottom (`fb`) at actual EOF (never credit Offline-zone lines mid-file!)
                         gained_raw = sum(1 for ln in range(ft, fb + 1) if ln not in covered_lines)
                         if gained_raw > 0:
                             eff_fill_bot = fb
                             gained = gained_raw
 
+                    fill_vp_hash = compute_map_viewport_hash(f_img)
+                    is_dup_fill_frame = bool(
+                        fill_vp_hash
+                        and fill_vp_hash in seen_vp_hashes
+                        and (
+                            gained <= 0
+                            or (ft, eff_fill_bot) in seen_line_ranges
+                            or (ft, fsb) in seen_line_ranges
+                        )
+                    )
+                    if is_dup_fill_frame:
+                        # Viewport-hash deduplication: NEVER write a byte/viewport-identical duplicate PNG to disk!
+                        duplicates_skipped += 1
+                        if is_fill_eof and gained > 0:
+                            covered_lines.update(range(ft, eff_fill_bot + 1))
+                            frontier_line = max(frontier_line, fsb, eff_fill_bot)
+                            capture_eof_line = max(capture_eof_line, eff_fill_bot)
+                            break
+                        no_progress_streak += 1
+                        if no_progress_streak >= 4:
+                            break
+                        continue
+
                     if gained > 0:
                         no_progress_streak = 0
                         fill_pg = len(captured_pages) + 1
                         fill_fid, fill_fp_str, _ = _save_temp_png(fill_pg, f_snap)
+                        if fill_vp_hash:
+                            seen_vp_hashes.add(fill_vp_hash)
                         covered_lines.update(range(ft, eff_fill_bot + 1))
                         seen_line_ranges.add((ft, eff_fill_bot))
                         surgical_fills_count += 1
@@ -4435,7 +4542,7 @@ async def scan_bundle_map_pages(
                             "has_codescan_map_end": bool(fill_probe.get("has_codescan_map_end")),
                             "captured_at": datetime.now().isoformat(),
                             "_full_ocr_result": fill_probe.get("full_ocr_result"),
-                            "_vp_hash": compute_map_viewport_hash(f_img),
+                            "_vp_hash": fill_vp_hash,
                         }
                         captured_pages.append(fill_rec)
                         if on_page_captured_cb is not None:

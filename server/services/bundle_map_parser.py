@@ -2710,14 +2710,14 @@ def resolve_bundle_map_artifact(
         ocr_map_lines = []
         ocr_lines_source = "blocked_by_gaps"
         needs_reocr = False
-    elif snap_data is None and map_frames:
-        # Captured PNG screenshots exist on disk, but no stitched OCR snapshot was saved yet.
+    elif snap_data is None and map_frames and not raw_schema_has_real_parts:
+        # Captured PNG screenshots exist on disk, but no stitched OCR snapshot or hydrated DB schema was saved yet.
         # NEVER fabricate fake zero-filled JSON or fake P1..PN line badges — flag `needs_reocr` honestly!
         ocr_map_lines = []
         ocr_lines_source = "unscanned_captures"
         needs_reocr = True
-    elif parts and has_real_map_part_content:
-        # Hydrated snapshot/parts with REAL parsed files/lines/directoryStructure (no raw OCR lines):
+    elif (parts and has_real_map_part_content) or (raw_schema_has_real_parts and recreated_map_json):
+        # Hydrated snapshot/parts/DB schema with REAL parsed files/lines/directoryStructure (no raw OCR lines):
         # render canonical markdown WITHOUT fake P1..PN page badges
         rebuilt_md = render_stitched_map_markdown(recreated_map_json, project_name=resolved_bname)
         st_lines = rebuilt_md.splitlines()
@@ -2840,7 +2840,10 @@ def resolve_bundle_map_artifact(
         "map_files": list((snap_data or {}).get("map_files") or ([eff_map_fn] if eff_map_fn else [])),
         "map_snapshot_path": snap_path,
         "captured_at": str((snap_data or {}).get("captured_at") or (map_frames[0]["captured_at"] if map_frames else "")),
-        "parse_mode": str((snap_data or {}).get("parse_mode") or ("snapshot" if snap_data else ("frames_only" if map_frames else "hydrated"))),
+        "parse_mode": str(
+            (snap_data or {}).get("parse_mode")
+            or ("snapshot" if snap_data else ("hydrated" if raw_schema_has_real_parts else ("frames_only" if map_frames else "hydrated")))
+        ),
         "ocr_lines_source": ocr_lines_source,
         "stop_gate_triggered": bool((snap_data or {}).get("stop_gate_triggered", map_end_ln > 0)),
         "stop_gate_reason": str((snap_data or {}).get("stop_gate_reason") or ("codescan_map_end_reached" if map_end_ln > 0 else "")),

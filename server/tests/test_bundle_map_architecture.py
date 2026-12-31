@@ -1158,12 +1158,13 @@ def test_reocr_endpoint_and_unscanned_captures_never_fabricate_zeros(tmp_path, m
 
     with patch("services.map_ocr_engine.scan_map_frame_fast", side_effect=_fake_fast), \
          patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
-        resp = asyncio.run(
+        raw_resp = asyncio.run(
             reocr_bundle_map_endpoint(
                 "bundle_demo_reocr",
                 {"bundle_name": "Demo", "map_file_name": "Demo_map.md", "hydrate_sqlite": True},
             )
         )
+    resp = json.loads(raw_resp.body.decode("utf-8")) if hasattr(raw_resp, "body") else raw_resp
 
     assert resp["status"] == "ok"
     assert resp["reocr"]["parts_parsed"] == 2

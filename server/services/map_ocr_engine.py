@@ -1780,15 +1780,21 @@ def scan_map_frame_fast(
         if "codescan_map_" in low_ns or "scan_map_" in low_ns:
             return False
         # Never swallow a recognized canonical JSON property (`"lines": 68,`, `"#": 31,`, etc.)
+        # or a clipped numeric KV line like `"ines":78.`
         m_c = _RE_JSON_KV.match(cur_raw_s)
         if m_c and _resolve_canonical_map_key(m_c.group(1), m_c.group(2)) is not None:
             return False
         m_nc = _RE_JSON_KV_NO_COLON.match(cur_raw_s)
         if m_nc and _resolve_canonical_map_key(m_nc.group(1), m_nc.group(2)) is not None:
             return False
+        if re.match(r'^"[^"]{2,24}"\s*[:;.\-]\s*\d+[,.;:]?\s*$', cur_raw_s):
+            return False
 
         prev_s = str(prev_acc_raw or "").strip()
         if not prev_s:
+            return False
+        # Never swallow another row once `prev_s` is ALREADY a complete closed `"key": "value",` line!
+        if prev_s.startswith('"') and ":" in prev_s and prev_s.count('"') >= 4 and (prev_s.count('"') % 2 == 0) and prev_s.endswith(('"', '",', '".', '":', '";')):
             return False
         # 1. Key-only previous line (`"path":`, `"path"`, `"name":`, `"name"`, or any dangling `:`)
         #    Recognize continuation EVEN WHEN the Offline pill masked the opening `"Co` and shifted
@@ -1976,7 +1982,12 @@ def scan_map_frame_fast(
                 grp["members"].append((rm_idx, piece_raw, piece_conf, piece_kind))
                 prev_acc = grp["acc_raw"].rstrip()
                 if prev_acc.endswith(":"):
-                    grp["acc_raw"] = f"{prev_acc} {piece_raw}"
+                    if not piece_raw.startswith('"') and (
+                        piece_raw.endswith(('"', '",', '".', '":', '";')) or "/" in piece_raw or "\\" in piece_raw
+                    ):
+                        grp["acc_raw"] = f'{prev_acc} "{piece_raw}'
+                    else:
+                        grp["acc_raw"] = f"{prev_acc} {piece_raw}"
                 else:
                     grp["acc_raw"] = f"{prev_acc}{piece_raw}"
                 grp["y_bottom"] = max(int(grp["y_bottom"]), int(rm["y_bottom"]))
@@ -2728,27 +2739,174 @@ def _is_digit_subsequence(short_digits: str, full_digits: str) -> bool:
     return all(ch in it for ch in short_digits)
 
 
+_OCR_SQUIGGLE_CONFUSION_PAIRS = frozenset({
+    ("x", "y"), ("y", "x"),
+    ("e", "f"), ("f", "e"),
+    ("a", "o"), ("o", "a"),
+    ("e", "c"), ("c", "e"),
+    ("t", "f"), ("f", "t"),
+    ("i", "l"), ("l", "i"),
+    ("1", "l"), ("l", "1"),
+    ("0", "o"), ("o", "0"),
+    ("u", "v"), ("v", "u"),
+    ("d", "o"), ("o", "d"),
+    ("n", "m"), ("m", "n"),
+    ("g", "q"), ("q", "g"),
+    ("p", "q"), ("q", "p"),
+    ("e", "a"), ("a", "e"),
+    ("s", "5"), ("5", "s"),
+    ("i", "1"), ("1", "i"),
+    ("r", "n"), ("n", "r"),
+    ("h", "n"), ("n", "h"),
+    ("c", "o"), ("o", "c"),
+})
+
+
+def _levenshtein_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (0 if ca == cb else 1)))
+        prev = curr
+    return prev[-1]
+
+
+def apply_leading_wrap_continuations(
+    map_lines_by_num: Dict[int, str],
+    leading_wraps_by_target: Dict[int, Tuple[str, float]],
+    *,
+    map_line_conf: Optional[Dict[int, float]] = None,
+    map_line_clipped: Optional[Dict[int, bool]] = None,
+) -> int:
+    """
+    Stitches Row-0 orphan soft-wrapped continuations captured at the top of Frame N+1
+    (e.g. clean unoccluded `"CommonUI/src/..."` on `pg914.png`, `pg972.png`, `pg1166.png`)
+    onto `target_line = top_line - 1` when `target_line` is:
+      1. A bare dangling key ending in `:` (e.g. `                "path":`)
+      2. An unclosed string (`count('"') % 2 == 1`) that the continuation completes
+      3. An `Offline`-pill-clipped `"path"`/`"name"` line whose quoted value is a clipped
+         suffix of the clean unoccluded continuation (e.g. `"ommonUI/..."` -> `"CommonUI/..."`).
+    Returns the number of lines repaired/upgraded.
+    """
+    if not map_lines_by_num or not leading_wraps_by_target:
+        return 0
+    repaired = 0
+    re_bare_kv = re.compile(r'^(\s*)"([A-Za-z0-9_#]+)"\s*:\s*,?\s*$')
+    re_kv_str = re.compile(r'^(\s*)"([A-Za-z0-9_#]+)"\s*:\s*"([^"]*)"([,.:;]?)\s*$')
+
+    for target_ln, (wrap_raw, wrap_conf) in sorted(leading_wraps_by_target.items()):
+        w_txt = str(wrap_raw or "").strip()
+        if not w_txt or target_ln not in map_lines_by_num:
+            continue
+        existing = str(map_lines_by_num.get(target_ln) or "")
+        ex_s = existing.strip()
+        if not ex_s:
+            continue
+        indent = existing[: len(existing) - len(existing.lstrip())]
+
+        # Case 1: Bare dangling key ending in `:` (e.g. `"path":`)
+        m_bare = re_bare_kv.match(existing)
+        if m_bare:
+            k_name = m_bare.group(2)
+            w_val = w_txt
+            if not w_val.startswith('"') and (
+                w_val.endswith(('"', '",', '".', '":', '";')) or "/" in w_val or "\\" in w_val
+            ):
+                w_val = '"' + w_val
+            merged = canonicalize_map_line(
+                f'"{k_name}": {w_val}',
+                indent_prefix=indent,
+                allow_close_unterminated=True,
+            )
+            map_lines_by_num[target_ln] = merged
+            if map_line_conf is not None:
+                map_line_conf[target_ln] = max(float(map_line_conf.get(target_ln, 0.0) or 0.0), float(wrap_conf or 0.9))
+            if map_line_clipped is not None:
+                map_line_clipped[target_ln] = False
+            repaired += 1
+            continue
+
+        # Case 2: Unclosed quoted string on `target_line` (odd quote count)
+        if ex_s.startswith('"') and (ex_s.count('"') % 2 == 1) and not w_txt.startswith('"'):
+            merged = canonicalize_map_line(
+                f"{ex_s}{w_txt}",
+                indent_prefix=indent,
+                allow_close_unterminated=True,
+            )
+            map_lines_by_num[target_ln] = merged
+            if map_line_conf is not None:
+                map_line_conf[target_ln] = max(float(map_line_conf.get(target_ln, 0.0) or 0.0), float(wrap_conf or 0.9))
+            if map_line_clipped is not None:
+                map_line_clipped[target_ln] = False
+            repaired += 1
+            continue
+
+        # Case 3: Existing `"path"`/`"name"`/`"fileName"` value came from an Offline-clipped row
+        # and the clean Row-0 continuation starts with `"` and ends with `"`/`",` and is strictly
+        # cleaner/longer (e.g. `ommonUI/...` or `mmonUI/...` -> `CommonUI/...`)!
+        m_kv = re_kv_str.match(existing)
+        if m_kv and m_kv.group(2) in ("path", "name", "fileName") and w_txt.startswith('"') and w_txt.endswith(('"', '",')):
+            ex_val = m_kv.group(3)
+            w_inner = w_txt.rstrip(",")[1:-1] if len(w_txt.rstrip(",")) >= 2 else ""
+            was_clipped = bool(map_line_clipped.get(target_ln, False)) if map_line_clipped is not None else False
+            is_clipped_suffix = bool(
+                w_inner
+                and ex_val
+                and len(w_inner) > len(ex_val)
+                and (
+                    w_inner.lower().endswith(ex_val.lower())
+                    or (
+                        "/" in ex_val
+                        and "/" in w_inner
+                        and ex_val.split("/", 1)[1].lower() == w_inner.split("/", 1)[1].lower()
+                        and w_inner.split("/", 1)[0].lower().endswith(ex_val.split("/", 1)[0].lower())
+                    )
+                )
+            )
+            if is_clipped_suffix or (was_clipped and w_inner and difflib.SequenceMatcher(None, ex_val.lower(), w_inner.lower()).ratio() >= 0.72):
+                merged = canonicalize_map_line(
+                    f'"{m_kv.group(2)}": {w_txt}',
+                    indent_prefix=indent,
+                    allow_close_unterminated=True,
+                )
+                map_lines_by_num[target_ln] = merged
+                if map_line_conf is not None:
+                    map_line_conf[target_ln] = max(float(map_line_conf.get(target_ln, 0.0) or 0.0), float(wrap_conf or 0.9))
+                if map_line_clipped is not None:
+                    map_line_clipped[target_ln] = False
+                repaired += 1
+    return repaired
+
+
 def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> Dict[int, str]:
     """
     Deterministic closed-schema structural cross-validator run BEFORE `parse_bundle_map_markdown`:
-      - Repairs any residual missing-colon integer lines (`"#" 111.` -> `"#": 111,`, `"#" 31,` -> `"#": 31,`)
-        and malformed trailing `":` / `".` / mid-string `", ` on `"path"` / `"name"` lines.
+      - Repairs any residual missing-colon integer lines (`"#" 111.` -> `"#": 111,`, `"#" 31,` -> `"#": 31,`),
+        bare value-less `"path":` lines, and malformed trailing `":` / `".` / mid-string `", ` on `"path"` / `"name"` lines.
+      - Runs a directory-block majority-vote + bundle-wide canonical path-segment frequency pre-pass
+        so red-squiggle directory drifts (`DxnamicEorm` / `DxnamicEarm` -> `DynamicForm`) are repaired
+        BOTH on `directoryStructure[].path` AND across every child `code_scan_index.path` instead of
+        blindly overwriting clean child paths!
+      - Repairs Windows `\\` backslash OCR corruptions (`C:\\DevAnalysis\\...` OCR'd as `c:\\DevAnalysisll...\\IdebugProxy.ts`)
+        from the bundle's majority Windows drive prefix + clean `directoryStructure[].path` + `files[].name`.
       - Tracks `projectName`, current `directoryStructure[].path`, current `files[].name`,
         `startLine`, and `endLine`.
-      - Performs **bidirectional** `"name"` <-> `code_scan_index.path` cross-validation:
-          * If `"name"` suffered a 1-char OCR drop/insert (`mailConsentModal` vs `EmailConsentModal`,
-            `XternalFooter` vs `ExternalFooter`, `cInsurance...` vs `ccInsurance...`, `sSummaryPage`
-            vs `SummaryPage`) while `code_scan_index.path` has the clean basename, repairs `"name"`
-            instead of overwriting the valid path!
-          * Otherwise, deterministically repairs `code_scan_index.path` (case, `_test_` vs `__test__`,
-            `.ison` / `. json`, `1ocked`, trailing `":`/`.`, mid-string wrap `", `, or truncated wrap
-            prefix like `...cUstom-` / `...stori`) to exact `<projectName>/<dir.path>/<file.name>`!
+      - Performs **bidirectional** `"name"` <-> `code_scan_index.path` cross-validation.
       - Cross-checks impossible bounds (`endLine < startLine`, e.g. `999 < 9771`) against
         Analyzer's deterministic `startLine + lines + 3` formula when OCR digits are an exact
         subsequence (e.g. `999` -> `9999`).
     """
     if not map_lines_by_num:
         return {}
+    from collections import Counter
+
     out = dict(map_lines_by_num)
     ordered_lns = sorted(out.keys())
 
@@ -2843,6 +3001,232 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
                     out[r1] = "    },"
             idx_j = j_end
 
+    re_proj = re.compile(r'^\s*"projectName"\s*:\s*"([^"]+)"')
+    re_path_strict = re.compile(r'^(\s*)"path"\s*:\s*"([^"]*)"([,.:;]?)\s*$')
+    re_path_relaxed = re.compile(r'^(\s*)"path"\s*:\s*"(.+?)\s*$')
+    re_path_bare = re.compile(r'^(\s*)"path"\s*:\s*,?\s*$')
+    re_name = re.compile(r'^(\s*)"name"\s*:\s*"([^"]+)"([,.:;]?)\s*$')
+    re_csi = re.compile(r'^\s*"code_scan_index"\s*:\s*\{')
+    re_start_line = re.compile(r'^\s*"startLine"\s*:\s*(\d+)')
+    re_end_line = re.compile(r'^(\s*)"endLine"\s*:\s*(\d+)')
+    re_lines = re.compile(r'^\s*"lines"\s*:\s*(\d+)')
+    re_no_colon_hash = re.compile(r'^(\s*)"#"\s+(\d+)\s*[,.:;]?\s*$')
+    re_win_drive = re.compile(r'^([A-Za-z]):([\\/])')
+
+    def _clean_path_val(raw_tail: str) -> str:
+        # Collapse mid-string `", ` / `". ` wrap glitch and strip trailing quote + punctuation
+        v = re.sub(r'"\s*[,.:;]\s+', "", raw_tail)
+        v = re.sub(r'"\s*[,.:;]?\s*$', "", v)
+        v = re.sub(r"\s*/\s*", "/", v)
+        v = re.sub(r"\.\s+(json|tsx|ts|jsx|js|yml|yaml|css|scss|md|sql|html)\b", r".\1", v, flags=re.IGNORECASE)
+        return v.strip()
+
+    # Pass 1.5: Directory-block majority-vote + bundle-wide canonical path-segment frequency table
+    # AND bundle path-style detection (Windows `C:\\...` vs POSIX `<projectName>/...` vs relative).
+    pre_proj_name = ""
+    pre_in_csi = False
+    dir_blocks: List[Dict[str, Any]] = []
+    cur_blk: Optional[Dict[str, Any]] = None
+    pre_cur_fname = ""
+    win_drive_counts: Counter = Counter()
+    total_csi_paths = 0
+    proj_prefixed_csi_paths = 0
+    posix_csi_paths = 0
+
+    for ln in ordered_lns:
+        txt = str(out.get(ln) or "")
+        s = txt.strip()
+        if not s:
+            continue
+        m_p = re_proj.match(txt)
+        if m_p:
+            pre_proj_name = m_p.group(1).strip()
+            continue
+        if re_csi.match(txt):
+            pre_in_csi = True
+            continue
+        if s in ("}", "},"):
+            if pre_in_csi:
+                pre_in_csi = False
+            else:
+                pre_cur_fname = ""
+            continue
+        if not pre_in_csi:
+            m_n = re_name.match(txt)
+            if m_n:
+                pre_cur_fname = m_n.group(2).strip()
+                continue
+            m_dp = re_path_strict.match(txt)
+            m_dp_bare = None if m_dp else re_path_bare.match(txt)
+            if m_dp or m_dp_bare:
+                cur_blk = {
+                    "ln": ln,
+                    "indent": (m_dp or m_dp_bare).group(1),
+                    "raw_dir": m_dp.group(2).strip().strip("/") if m_dp else "",
+                    "child_dirs": [],
+                }
+                dir_blocks.append(cur_blk)
+                continue
+        else:
+            m_ps = re_path_strict.match(txt)
+            m_pr = None if m_ps else re_path_relaxed.match(txt)
+            if m_ps or m_pr:
+                val_c = m_ps.group(2).strip() if m_ps else _clean_path_val(m_pr.group(2))
+                if not val_c:
+                    continue
+                total_csi_paths += 1
+                m_wd = re_win_drive.match(val_c)
+                if m_wd:
+                    win_drive_counts[m_wd.group(1).upper()] += 1
+                else:
+                    posix_csi_paths += 1
+                    norm_v = val_c.replace("\\", "/")
+                    if pre_proj_name and norm_v.lower().startswith(pre_proj_name.lower() + "/"):
+                        proj_prefixed_csi_paths += 1
+                    if cur_blk is not None and "/" in norm_v:
+                        v_no_proj = norm_v
+                        if pre_proj_name and v_no_proj.lower().startswith(pre_proj_name.lower() + "/"):
+                            v_no_proj = v_no_proj[len(pre_proj_name) + 1 :]
+                        # Strip Offline-clipped project prefixes (`mmonUI/...`, `ommonUI/...`) so clean inner dirs still vote!
+                        first_seg = norm_v.split("/", 1)[0]
+                        if (
+                            pre_proj_name
+                            and first_seg.lower() != pre_proj_name.lower()
+                            and len(first_seg) >= 3
+                            and pre_proj_name.lower().endswith(first_seg.lower())
+                        ):
+                            v_no_proj = norm_v[len(first_seg) + 1 :]
+                        if "/" in v_no_proj:
+                            c_dir, c_base = v_no_proj.rsplit("/", 1)
+                            # Only count children whose tail looks like a real filename
+                            if c_dir and (not pre_cur_fname or c_base.lower() == pre_cur_fname.lower() or "." in c_base):
+                                cur_blk["child_dirs"].append(c_dir.strip("/"))
+
+    bundle_uses_win_paths = bool(
+        total_csi_paths > 0
+        and sum(win_drive_counts.values()) >= max(1, int(total_csi_paths * 0.5))
+    )
+    bundle_win_drive = f"{win_drive_counts.most_common(1)[0][0]}:" if win_drive_counts else ""
+    bundle_uses_proj_prefix = bool(
+        not bundle_uses_win_paths
+        and pre_proj_name
+        and (posix_csi_paths == 0 or proj_prefixed_csi_paths >= max(1, int(posix_csi_paths * 0.4)))
+    )
+
+    # Layer 1: Per-directory-block majority vote (declared dir_path vs child code_scan_index dirs)
+    # Require >=2 independent agreeing children (`top_cnt >= 2 and top_cnt > raw_cnt`) and
+    # non-case-only difference (so a single corrupted child or uppercase-glitched children like
+    # `OrganiSms`/`_teSt` NEVER overwrite a clean `directoryStructure[].path` header!).
+    for blk in dir_blocks:
+        raw_dir = blk["raw_dir"]
+        c_dirs = [cd for cd in blk["child_dirs"] if cd]
+        consensus_dir = raw_dir
+        if not raw_dir and c_dirs:
+            consensus_dir = Counter(c_dirs).most_common(1)[0][0]
+        elif raw_dir and raw_dir != "." and c_dirs:
+            top_cd, top_cnt = Counter(c_dirs).most_common(1)[0]
+            raw_cnt = sum(1 for cd in c_dirs if cd == raw_dir)
+            if (
+                top_cd != raw_dir
+                and top_cd.lower() != raw_dir.lower()
+                and top_cd.count("/") == raw_dir.count("/")
+                and top_cnt >= 2
+                and top_cnt > raw_cnt
+                and not ("__" in raw_dir and "__" not in top_cd)
+            ):
+                sim_d = difflib.SequenceMatcher(None, raw_dir.lower(), top_cd.lower()).ratio()
+                if sim_d >= 0.72:
+                    consensus_dir = top_cd
+        blk["consensus_dir"] = consensus_dir
+
+    # Layer 2: Bundle-wide canonical path-segment frequency table across ALL directory blocks & children
+    dir_block_seg_counts: Counter = Counter()
+    all_seg_counts: Counter = Counter()
+    for blk in dir_blocks:
+        c_dir = blk.get("consensus_dir") or ""
+        if c_dir and c_dir != ".":
+            for seg in c_dir.split("/"):
+                if seg:
+                    dir_block_seg_counts[seg] += 1
+                    all_seg_counts[seg] += 1
+        for cd in blk["child_dirs"]:
+            for seg in cd.split("/"):
+                if seg:
+                    all_seg_counts[seg] += 1
+
+    def _is_ocr_squiggle_confusion_match(rare_s: str, canon_s: str) -> bool:
+        if rare_s == canon_s:
+            return False
+        rl, cl = rare_s.lower(), canon_s.lower()
+        # Never collapse singular/plural folders (`Form` vs `Forms`, `_tests_` vs `__test__`)
+        r_core, c_core = rl.strip("_"), cl.strip("_")
+        if r_core + "s" == c_core or c_core + "s" == r_core:
+            return False
+        # Never collapse versioned/numbered folders (`v1` vs `v2`, `Step1` vs `Step2`)
+        r_digs = re.sub(r"\D+", "", rare_s)
+        c_digs = re.sub(r"\D+", "", canon_s)
+        if r_digs != c_digs and not (
+            (len(r_digs) <= 1 and len(c_digs) == 0 and "1" in rare_s)
+            or (len(c_digs) <= 1 and len(r_digs) == 0 and "1" in canon_s)
+        ):
+            return False
+        if abs(len(rare_s) - len(canon_s)) > 1:
+            return False
+        ed = _levenshtein_distance(rare_s, canon_s)
+        sim = difflib.SequenceMatcher(None, rl, cl).ratio()
+        if ed <= 2 and sim >= 0.78:
+            return True
+        if len(rare_s) == len(canon_s) and len(rare_s) >= 8 and ed == 3 and sim >= 0.72:
+            diffs = [(a.lower(), b.lower()) for a, b in zip(rare_s, canon_s) if a != b]
+            if diffs and all((a == b or (a, b) in _OCR_SQUIGGLE_CONFUSION_PAIRS) for a, b in diffs):
+                return True
+        return False
+
+    canonical_seg_map: Dict[str, str] = {}
+    all_dir_segs = list(dir_block_seg_counts.keys())
+    for seg, d_cnt in dir_block_seg_counts.items():
+        if len(seg) < 5 or d_cnt > 3:
+            continue
+        best_canon = ""
+        best_rank = (-999, -1, 0.0)
+        for cand in all_dir_segs:
+            if cand == seg:
+                continue
+            c_dcnt = dir_block_seg_counts[cand]
+            c_acnt = all_seg_counts[cand]
+            # Candidate must be strongly better supported in distinct directory blocks (or >=5x total occurrences,
+            # or an exact same-length red-squiggle OCR-pair match for a 1-off segment vs >=3 clean occurrences)
+            strong_dir_support = bool(c_dcnt >= max(4, d_cnt * 2))
+            strong_total_support = bool(c_dcnt >= 2 and c_acnt >= max(10, all_seg_counts[seg] * 5))
+            exact_squiggle_support = bool(
+                d_cnt == 1
+                and all_seg_counts[seg] == 1
+                and c_acnt >= 3
+                and len(seg) == len(cand)
+                and len(seg) >= 7
+                and all((a == b or (a.lower(), b.lower()) in _OCR_SQUIGGLE_CONFUSION_PAIRS) for a, b in zip(seg, cand))
+            )
+            if not (strong_dir_support or strong_total_support or exact_squiggle_support):
+                continue
+            if not _is_ocr_squiggle_confusion_match(seg, cand):
+                continue
+            ed = _levenshtein_distance(seg, cand)
+            sim = difflib.SequenceMatcher(None, seg.lower(), cand.lower()).ratio()
+            rank = (-ed, c_dcnt, sim)
+            if rank > best_rank:
+                best_rank = rank
+                best_canon = cand
+        if best_canon:
+            canonical_seg_map[seg] = best_canon
+
+    # Apply Layer 1 + Layer 2 canonical directory paths directly back to `directoryStructure[].path` lines
+    for blk in dir_blocks:
+        c_dir = blk.get("consensus_dir") or ""
+        if c_dir and c_dir != "." and canonical_seg_map:
+            c_dir = "/".join(canonical_seg_map.get(seg, seg) for seg in c_dir.split("/"))
+        if c_dir and c_dir != blk["raw_dir"]:
+            out[blk["ln"]] = f'{blk["indent"]}"path": "{c_dir}",'
+
     proj_name = ""
     cur_dir_path = ""
     cur_dir_path_ln = 0
@@ -2855,24 +3239,6 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
     cur_end_line_ln = 0
     cur_end_line_indent = ""
     in_csi = False
-
-    re_proj = re.compile(r'^\s*"projectName"\s*:\s*"([^"]+)"')
-    re_path_strict = re.compile(r'^(\s*)"path"\s*:\s*"([^"]*)"([,.:;]?)\s*$')
-    re_path_relaxed = re.compile(r'^(\s*)"path"\s*:\s*"(.+?)\s*$')
-    re_name = re.compile(r'^(\s*)"name"\s*:\s*"([^"]+)"([,.:;]?)\s*$')
-    re_csi = re.compile(r'^\s*"code_scan_index"\s*:\s*\{')
-    re_start_line = re.compile(r'^\s*"startLine"\s*:\s*(\d+)')
-    re_end_line = re.compile(r'^(\s*)"endLine"\s*:\s*(\d+)')
-    re_lines = re.compile(r'^\s*"lines"\s*:\s*(\d+)')
-    re_no_colon_hash = re.compile(r'^(\s*)"#"\s+(\d+)\s*[,.:;]?\s*$')
-
-    def _clean_path_val(raw_tail: str) -> str:
-        # Collapse mid-string `", ` / `". ` wrap glitch and strip trailing quote + punctuation
-        v = re.sub(r'"\s*[,.:;]\s+', "", raw_tail)
-        v = re.sub(r'"\s*[,.:;]?\s*$', "", v)
-        v = re.sub(r"\s*/\s*", "/", v)
-        v = re.sub(r"\.\s+(json|tsx|ts|jsx|js|yml|yaml|css|scss|md|sql|html)\b", r".\1", v, flags=re.IGNORECASE)
-        return v.strip()
 
     def _name_is_single_char_glitch_of(name_val: str, csi_base: str, dir_path: str) -> bool:
         if not name_val or not csi_base or name_val == csi_base:
@@ -2896,6 +3262,19 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
         if len(name_val) == len(csi_base) + 1 and nl[1:] == cl and nl[0] == nl[1]:
             return True
         return False
+
+    def _build_expected_csi_path(dir_path: str, file_name: str, win_drive_override: str = "") -> str:
+        rel_p = f"{dir_path}/{file_name}" if (dir_path and dir_path != ".") else file_name
+        eff_drive = win_drive_override or (bundle_win_drive if bundle_uses_win_paths else "")
+        if eff_drive:
+            # Valid JSON escaped Windows backslashes (`\\` in raw JSON text -> `\` after json.loads)
+            win_rel = "\\\\".join(seg for seg in rel_p.replace("\\", "/").split("/") if seg)
+            return f"{eff_drive}\\\\{win_rel}"
+        if proj_name and bundle_uses_proj_prefix:
+            return f"{proj_name}/{rel_p}".replace("//", "/")
+        if proj_name and not rel_p.lower().startswith(proj_name.lower() + "/"):
+            return f"{proj_name}/{rel_p}".replace("//", "/")
+        return rel_p.replace("//", "/")
 
     for ln in ordered_lns:
         txt = str(out.get(ln) or "")
@@ -2999,12 +3378,34 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
                             cur_end_line = exp_end
                 continue
 
+            # Repair bare value-less `"path":` lines deterministically from tracked project/dir/file!
+            m_pb = re_path_bare.match(txt)
+            if m_pb and cur_file_name and (proj_name or cur_dir_path):
+                expected_bare = _build_expected_csi_path(cur_dir_path, cur_file_name)
+                out[ln] = f'{m_pb.group(1)}"path": "{expected_bare}",'
+                continue
+
             m_ps = re_path_strict.match(txt)
             m_pr = None if m_ps else re_path_relaxed.match(txt)
             if m_ps or m_pr:
                 indent = (m_ps or m_pr).group(1)
                 val_clean = m_ps.group(2).strip() if m_ps else _clean_path_val(m_pr.group(2))
                 had_syntax_glitch = bool(m_pr is not None or (m_ps is not None and m_ps.group(3) != ","))
+
+                # Windows `\\` backslash OCR corruption repair (e.g. `c:\DevAnalysisll...\server\IdebugProxy.ts`)
+                m_val_win = re_win_drive.match(val_clean)
+                is_win_val = bool(m_val_win is not None or (bundle_uses_win_paths and cur_dir_path and cur_file_name))
+                if is_win_val and cur_file_name:
+                    eff_drive = f"{m_val_win.group(1).upper()}:" if m_val_win else (bundle_win_drive or "C:")
+                    expected_win = _build_expected_csi_path(cur_dir_path, cur_file_name, win_drive_override=eff_drive)
+                    if val_clean != expected_win or had_syntax_glitch:
+                        # Compare normalized alphanumeric skeletons to confirm this is the same path with `\\` OCR noise
+                        val_skel = re.sub(r"[^a-z0-9.]+", "", val_clean.lower())
+                        exp_skel = re.sub(r"[^a-z0-9.]+", "", expected_win.lower())
+                        win_sim = difflib.SequenceMatcher(None, val_skel, exp_skel).ratio() if (val_skel and exp_skel) else 0.0
+                        if win_sim >= 0.62 or not val_clean or val_clean.lower().endswith(cur_file_name.lower()):
+                            out[ln] = f'{indent}"path": "{expected_win}",'
+                            continue
 
                 if proj_name and cur_file_name:
                     csi_base = val_clean.rsplit("/", 1)[-1] if "/" in val_clean else val_clean
@@ -3043,7 +3444,7 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
                         cur_file_name = csi_base
                         out[cur_file_name_ln] = f'{cur_file_name_indent}"name": "{cur_file_name}",'
 
-                    # Bidirectional check 3: repair case-only lowercase drift on `directoryStructure[].path` from `code_scan_index.path`
+                    # Bidirectional check 4: repair case-only lowercase drift on `directoryStructure[].path` from `code_scan_index.path`
                     if cur_dir_path_ln > 0 and cur_dir_path and cur_dir_path != "." and "/" in val_clean:
                         val_no_proj = val_clean
                         if val_no_proj.lower().startswith(proj_name.lower() + "/"):
@@ -3070,9 +3471,16 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
                         vl = val_clean.lower()
                         el = expected_full.lower()
                         sim = difflib.SequenceMatcher(None, vl, el).ratio()
-                        # Match by similarity, suffix match, OR truncated wrap prefix match (e.g. `...cUstom-`, `...stori`)
+                        # Match by similarity, suffix match (including Offline-clipped prefixes like `mmonUI/...`),
+                        # OR truncated wrap prefix match (e.g. `...cUstom-`, `...stori`)
                         is_prefix_trunc = bool(len(vl) >= 16 and el.startswith(vl))
-                        is_suffix_match = bool(len(vl) >= 8 and expected_rel.lower().endswith(vl.lstrip("/")))
+                        is_suffix_match = bool(
+                            len(vl) >= 8
+                            and (
+                                expected_rel.lower().endswith(vl.lstrip("/"))
+                                or el.endswith(vl.lstrip("/"))
+                            )
+                        )
                         if sim >= 0.68 or is_prefix_trunc or is_suffix_match:
                             out[ln] = f'{indent}"path": "{expected_full}",'
                         elif had_syntax_glitch:
@@ -3388,7 +3796,9 @@ def validate_bundle_map_integrity(
             sl = int(f_obj.get("startLine") or 0)
             el = int(f_obj.get("endLine") or 0)
             fname = str(f_obj.get("name") or "").strip()
-            fpath = str(csi.get("path") or "").replace("\\", "/")
+            fpath = str(csi.get("path") or "").strip().replace("\\", "/")
+            fpath_norm = re.sub(r"^\./+", "", re.sub(r"/+", "/", re.sub(r"^[A-Za-z]:/+", "", fpath))).strip("/")
+            dpath_norm = re.sub(r"^\./+", "", re.sub(r"/+", "/", re.sub(r"^[A-Za-z]:/+", "", dpath.replace("\\", "/")))).strip("/")
 
             sum_f_lines += flines
             sum_f_bytes += fbytes
@@ -3399,8 +3809,20 @@ def validate_bundle_map_integrity(
             else:
                 valid_intervals.append((sl, el, fname))
 
-            if fname and fpath and not fpath.lower().endswith(f"/{fname.lower()}") and fpath.lower() != fname.lower():
-                file_invariant_errors.append(f"Part {pno} #{fnum}: name '{fname}' != path '{fpath}'")
+            if not fname or not fpath or fpath.endswith(("/", ":")):
+                file_invariant_errors.append(f"Part {pno} #{fnum}: missing or dangling path/name (name='{fname}', path='{fpath}')")
+            else:
+                if not fpath_norm.lower().endswith(f"/{fname.lower()}") and fpath_norm.lower() != fname.lower():
+                    file_invariant_errors.append(f"Part {pno} #{fnum}: name '{fname}' != path '{fpath}'")
+                elif dpath_norm and dpath_norm.lower() not in (".", "root"):
+                    expected_dir_file = f"{dpath_norm}/{fname}".lower()
+                    if not (
+                        fpath_norm.lower().endswith(f"/{expected_dir_file}")
+                        or fpath_norm.lower() == expected_dir_file
+                    ):
+                        file_invariant_errors.append(
+                            f"Part {pno} #{fnum}: path '{fpath}' != dir '{dpath}' + name '{fname}'"
+                        )
 
         # Check pairwise non-overlap in actual file startLine order (directoryStructure groups alphabetically by folder)
         valid_intervals.sort(key=lambda iv: (iv[0], iv[1]))
@@ -3601,19 +4023,23 @@ def reocr_bundle_map_from_captured_frames(
     map_file_name: str = "",
     *,
     hydrate_sqlite: bool = True,
+    targeted_only: bool = False,
 ) -> Dict[str, Any]:
     """
     Re-runs the tuned precision `_map.md` OCR engine across all captured `p0_map_*.png`
-    screenshots on disk for `bundle_id`, deduplicates overlapping frames (preferring newest
-    higher-confidence captures), stitches all unique line numbers `1..N`, rebuilds `map.json`,
-    runs the 8-check mathematical self-audit, persists `<bundle_id>_map.json`, and optionally
-    hydrates SQLite part projects if the map parsed cleanly.
+    screenshots on disk for `bundle_id` (or ONLY suspect + neighbor frames when `targeted_only=True`
+    and an existing 100%-continuous snapshot already exists), deduplicates overlapping frames,
+    stitches Row-0 `leading_wrap_continuation`s and all unique line numbers `1..N`, cross-validates,
+    rebuilds `map.json`, runs the 8-check mathematical self-audit, persists `<bundle_id>_map.json`,
+    invalidates summaries cache, hydrates SQLite part projects, syncs the dynamic session DB, and
+    updates `state.multipart_bundle_state["bundle_map_summary"]` when matching.
     """
     import db
     from services.bundle_map_parser import (
         build_recreated_map_json,
         discover_map_frames_on_disk,
         get_bundle_maps_dir,
+        invalidate_bundle_map_summaries_cache,
         parse_bundle_map_markdown,
     )
 
@@ -3657,6 +4083,8 @@ def reocr_bundle_map_from_captured_frames(
     map_line_frame: Dict[int, str] = {}
     map_line_page: Dict[int, int] = {}
     map_line_mtime: Dict[int, float] = {}
+    map_line_clipped: Dict[int, bool] = {}
+    leading_wraps_by_target: Dict[int, Tuple[str, float]] = {}
     scanned_frames_by_id: Dict[str, Dict[str, Any]] = {}
     frame_vp_hash_by_id: Dict[str, str] = {}
     frame_mtime_by_id: Dict[str, float] = {}
@@ -3665,39 +4093,187 @@ def reocr_bundle_map_from_captured_frames(
     map_start_line = 0
     map_end_line = 0
     saw_map_end = False
+    used_targeted_mode = False
 
-    for f_info in ordered_for_scan:
+    # Fast targeted mode: when requested (or automatically on large >200-frame bundles whose
+    # existing snapshot already has 100% continuous `ocr_map_lines` with <=60 suspect lines),
+    # seed from snapshot and re-OCR ONLY suspect frames + their immediate neighbor frames!
+    existing_snap_path = get_bundle_maps_dir() / f"{bid}_map.json"
+    frames_to_scan = ordered_for_scan
+    if existing_snap_path.exists() and (targeted_only or len(ordered_for_scan) > 200):
+        try:
+            prev_snap = json.loads(existing_snap_path.read_text(encoding="utf-8"))
+            prev_lines = [
+                r for r in (prev_snap.get("ocr_map_lines") or [])
+                if isinstance(r, dict) and int(r.get("line_number") or 0) > 0
+            ]
+            prev_eof = max(
+                int(prev_snap.get("map_eof_total_lines") or 0),
+                int(prev_snap.get("map_end_line") or 0),
+                max((int(r["line_number"]) for r in prev_lines), default=0),
+            )
+            prev_gaps = (
+                compute_missing_line_ranges([int(r["line_number"]) for r in prev_lines], start_line=1, end_line=prev_eof)
+                if (prev_lines and prev_eof > 0)
+                else [[1, 1]]
+            )
+            if prev_lines and prev_eof > 0 and len(prev_gaps) == 0:
+                suspect_lns: set[int] = set()
+                re_bare_p = re.compile(r'^\s*"path"\s*:\s*,?\s*$')
+                re_csi_t = re.compile(r'^\s*"code_scan_index"\s*:\s*\{')
+                in_csi_t = False
+                for r in sorted(prev_lines, key=lambda x: int(x["line_number"])):
+                    ln_p = int(r["line_number"])
+                    txt_p = str(r.get("text") or "")
+                    s_p = txt_p.strip()
+                    if not s_p:
+                        continue
+                    if re_csi_t.match(txt_p):
+                        in_csi_t = True
+                    elif s_p in ("}", "},") and in_csi_t:
+                        in_csi_t = False
+                    if (
+                        (not _RE_VALID_MAP_SCHEMA_LINE.match(s_p) and not s_p.startswith(("# ", "> ")))
+                        or re_bare_p.match(txt_p)
+                        or (not in_csi_t and "dxnamic" in s_p.lower())
+                        or (s_p.startswith('"') and s_p.count('"') % 2 == 1)
+                    ):
+                        suspect_lns.add(ln_p)
+                if targeted_only or len(suspect_lns) <= 60:
+                    used_targeted_mode = True
+                    map_start_line = int(prev_snap.get("map_start_line") or 0)
+                    map_end_line = int(prev_snap.get("map_end_line") or prev_eof)
+                    saw_map_end = bool(prev_snap.get("stop_gate_triggered"))
+                    for r in prev_lines:
+                        ln_p = int(r["line_number"])
+                        txt_p = str(r.get("text") or "")
+                        conf_p = float(r.get("confidence", 0.95) or 0.95)
+                        fid_p = str(r.get("frame_id") or "")
+                        pg_p = int(r.get("page_index") or 0)
+                        map_lines_by_num[ln_p] = txt_p
+                        map_line_conf[ln_p] = conf_p
+                        map_line_score[ln_p] = score_map_ocr_row(txt_p, conf_p, is_bottom_clipped=(ln_p in suspect_lns))
+                        map_line_frame[ln_p] = fid_p
+                        map_line_page[ln_p] = pg_p
+                        map_line_mtime[ln_p] = 0.0
+                        map_line_clipped[ln_p] = bool(ln_p in suspect_lns)
+
+                    # Seed frame metadata from snapshot + map disk frames by frame_id and page_index
+                    prev_frames_by_fid = {
+                        str(mf.get("frame_id") or ""): dict(mf)
+                        for mf in (prev_snap.get("map_frames") or [])
+                        if isinstance(mf, dict) and mf.get("frame_id")
+                    }
+                    disk_by_fid = {str(df.get("frame_id") or Path(str(df.get("file_path") or "")).stem): df for df in ordered_for_scan}
+                    disk_by_pg = {int(df.get("page_index") or 0): df for df in ordered_for_scan if int(df.get("page_index") or 0) > 0}
+                    for fid_d, df_d in disk_by_fid.items():
+                        pf_m = prev_frames_by_fid.get(fid_d)
+                        if pf_m is not None:
+                            scanned_frames_by_id[fid_d] = {**df_d, **pf_m, "file_path": df_d.get("file_path") or pf_m.get("file_path")}
+                        else:
+                            scanned_frames_by_id[fid_d] = dict(df_d)
+                        frame_mtime_by_id[fid_d] = _mtime_of(df_d)
+
+                    target_fids: set[str] = set()
+                    for s_ln in suspect_lns:
+                        s_fid = map_line_frame.get(s_ln, "")
+                        if s_fid and s_fid in disk_by_fid:
+                            target_fids.add(s_fid)
+                        # Include any snapshot frame whose [top_line..bottom_line] covers s_ln or s_ln+1
+                        for fid_k, mf_k in scanned_frames_by_id.items():
+                            tl_k = int(mf_k.get("top_line") or 0)
+                            bl_k = int(mf_k.get("bottom_line") or 0)
+                            if tl_k > 0 and bl_k >= tl_k and (tl_k - 1) <= s_ln <= (bl_k + 1):
+                                target_fids.add(fid_k)
+                    # Add immediate neighbor page indices (±2) to catch Row-0 leading_wrap_continuation frames!
+                    expanded_fids = set(target_fids)
+                    for tfid in list(target_fids):
+                        t_pg = int((disk_by_fid.get(tfid) or {}).get("page_index") or 0)
+                        if t_pg > 0:
+                            for off in (-2, -1, 1, 2):
+                                nb = disk_by_pg.get(t_pg + off)
+                                if nb:
+                                    expanded_fids.add(str(nb.get("frame_id") or Path(str(nb.get("file_path") or "")).stem))
+                    frames_to_scan = [
+                        df for df in ordered_for_scan
+                        if str(df.get("frame_id") or Path(str(df.get("file_path") or "")).stem) in expanded_fids
+                    ]
+        except Exception as tgt_err:
+            logger.debug(f"[map_ocr_engine] Targeted re-OCR fallback to full scan for {bid}: {tgt_err}")
+            used_targeted_mode = False
+            frames_to_scan = ordered_for_scan
+            map_lines_by_num.clear()
+            map_line_conf.clear()
+            map_line_score.clear()
+            map_line_frame.clear()
+            map_line_page.clear()
+            map_line_mtime.clear()
+            map_line_clipped.clear()
+            scanned_frames_by_id.clear()
+            frame_mtime_by_id.clear()
+
+    # Phase A: Fast viewport-hash deduplication (<3ms per PNG) so identical screenshots skip ONNX inference
+    pending_frames: List[Tuple[Dict[str, Any], Path, str, int, float, str]] = []
+    unique_jobs: Dict[str, Tuple[Path, str, int]] = {}
+    for f_info in frames_to_scan:
         fp = Path(str(f_info.get("file_path") or ""))
         if not fp.exists():
             continue
         fid = str(f_info.get("frame_id") or fp.stem)
         pg_idx = int(f_info.get("page_index") or 0)
         mt = _mtime_of(f_info)
-
-        # Fast viewport-hash deduplication: identical screenshots skip redundant ONNX inference (<3ms)
         vp_hash = compute_map_viewport_hash(fp)
         frame_vp_hash_by_id[fid] = vp_hash
         frame_mtime_by_id[fid] = mt
-
-        if vp_hash and vp_hash in ext_by_vp_hash:
-            ext = ext_by_vp_hash[vp_hash]
-            deduplicated_frames += 1
+        pending_frames.append((f_info, fp, fid, pg_idx, mt, vp_hash))
+        job_key = vp_hash or f"__fid_{fid}"
+        if job_key not in unique_jobs:
+            unique_jobs[job_key] = (fp, fid, pg_idx)
         else:
-            ext = scan_map_frame_fast(
-                fp,
-                fallback_top_line=1 if pg_idx == 1 else 0,
-                fallback_file_name=map_file_name,
-                frame_id=fid,
-                page_index=pg_idx,
-            )
-            if vp_hash:
-                ext_by_vp_hash[vp_hash] = ext
+            deduplicated_frames += 1
+
+    # Phase B: Execute OCR over unique viewports (bounded 4-worker parallel pool for large bundles)
+    def _run_one_job(item: Tuple[str, Tuple[Path, str, int]]) -> Tuple[str, Dict[str, Any]]:
+        jkey, (jfp, jfid, jpg) = item
+        res_ext = scan_map_frame_fast(
+            jfp,
+            fallback_top_line=1 if jpg == 1 else 0,
+            fallback_file_name=map_file_name,
+            frame_id=jfid,
+            page_index=jpg,
+        )
+        return jkey, res_ext
+
+    if len(unique_jobs) > 4:
+        import os as _os
+        from concurrent.futures import ThreadPoolExecutor
+        workers = min(4, max(1, (_os.cpu_count() or 4) // 2))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="map_reocr") as pool:
+            for jkey, res_ext in pool.map(_run_one_job, list(unique_jobs.items())):
+                ext_by_vp_hash[jkey] = res_ext
+    else:
+        for item in unique_jobs.items():
+            jkey, res_ext = _run_one_job(item)
+            ext_by_vp_hash[jkey] = res_ext
+
+    for f_info, fp, fid, pg_idx, mt, vp_hash in pending_frames:
+        ext = ext_by_vp_hash.get(vp_hash or f"__fid_{fid}") or {}
         rows = [r for r in (ext.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
         if ext.get("has_codescan_map_start") and map_start_line == 0:
             map_start_line = int(ext.get("codescan_map_start_line") or 0)
         if ext.get("has_codescan_map_end"):
             saw_map_end = True
             map_end_line = max(map_end_line, int(ext.get("codescan_map_end_line") or 0))
+
+        lw_item = ext.get("leading_wrap_continuation")
+        if isinstance(lw_item, dict):
+            lw_tln = int(lw_item.get("target_line") or 0)
+            lw_txt = str(lw_item.get("text") or "").strip()
+            lw_cnf = float(lw_item.get("confidence", 0.9) or 0.9)
+            if lw_tln > 0 and lw_txt:
+                prev_lw = leading_wraps_by_target.get(lw_tln)
+                if prev_lw is None or (len(lw_txt), lw_cnf) > (len(prev_lw[0]), prev_lw[1]):
+                    leading_wraps_by_target[lw_tln] = (lw_txt, lw_cnf)
 
         for r in rows:
             ln = int(r["line_number"])
@@ -3712,8 +4288,9 @@ def reocr_bundle_map_from_captured_frames(
             should_take = (
                 prev_txt is None
                 or (txt.strip() and not prev_txt.strip())
-                or (mt > prev_mt + 60.0 and not is_clip and txt.strip() and conf >= 0.80)
-                or (abs(mt - prev_mt) <= 60.0 and row_score >= prev_score)
+                or (used_targeted_mode and row_score > prev_score)
+                or (not used_targeted_mode and mt > prev_mt + 60.0 and not is_clip and txt.strip() and conf >= 0.80)
+                or (not used_targeted_mode and abs(mt - prev_mt) <= 60.0 and row_score >= prev_score)
             )
             if should_take:
                 map_lines_by_num[ln] = txt
@@ -3722,6 +4299,7 @@ def reocr_bundle_map_from_captured_frames(
                 map_line_frame[ln] = fid
                 map_line_page[ln] = pg_idx
                 map_line_mtime[ln] = mt
+                map_line_clipped[ln] = is_clip
 
         scanned_frames_by_id[fid] = {
             **f_info,
@@ -3733,6 +4311,14 @@ def reocr_bundle_map_from_captured_frames(
             "has_codescan_map_end": bool(ext.get("has_codescan_map_end")),
             "scan_mode": str(ext.get("scan_mode") or "map_fast_batched"),
         }
+
+    # Stitch any Row-0 orphan wrapped continuations onto bare / Offline-clipped target lines BEFORE cross-validation
+    apply_leading_wrap_continuations(
+        map_lines_by_num,
+        leading_wraps_by_target,
+        map_line_conf=map_line_conf,
+        map_line_clipped=map_line_clipped,
+    )
 
     # Structural pre-parse path cross-validation (`code_scan_index.path` vs `<projectName>/<dir.path>/<file.name>`)
     map_lines_by_num = cross_validate_map_lines_before_parse(map_lines_by_num)
@@ -3909,6 +4495,97 @@ def reocr_bundle_map_from_captured_frames(
         hydrated_parts_count = int(hyd_res.get("hydrated_parts_count") or 0)
         created_parts_count = int(hyd_res.get("created_parts_count") or 0)
 
+    # Best-effort sync into dynamic session DB (`bundle_maps`, `map_parts`, `map_files`)
+    try:
+        if isinstance(recreated_json, dict) and recreated_json.get("parts"):
+            from services.session_db_manager import session_db_manager
+            part_pid_map: Dict[int, str] = {}
+            for prow in (db.get_bundle_projects(bid) or []):
+                pno_r = int(prow.get("part_number") or 0)
+                pid_r = str(prow.get("id") or "").strip()
+                if pno_r > 0 and pid_r:
+                    part_pid_map[pno_r] = pid_r
+            session_db_manager.upsert_bundle_map_schema(
+                bid,
+                recreated_json,
+                map_file_name=map_file_name,
+                part_project_ids=part_pid_map or None,
+            )
+    except Exception as sdb_err:
+        logger.debug(f"[map_ocr_engine] Session DB upsert note for {bid}: {sdb_err}")
+
+    # Best-effort sync live `state.multipart_bundle_state["bundle_map_summary"]` if it tracks this bundle
+    try:
+        from services import state
+        mp_state = getattr(state, "multipart_bundle_state", None)
+        if isinstance(mp_state, dict):
+            cur_bms = mp_state.get("bundle_map_summary")
+            cur_bid = str(mp_state.get("bundle_id") or (cur_bms.get("bundle_id") if isinstance(cur_bms, dict) else "") or "").strip()
+            cur_mfn = str(mp_state.get("map_file_name") or (cur_bms.get("map_file_name") if isinstance(cur_bms, dict) else "") or "").strip()
+            same_bundle = bool(cur_bid and cur_bid.lower() == bid.lower())
+            if not same_bundle and hasattr(state, "_identifiers_match_same_bundle"):
+                same_bundle = bool(
+                    (cur_bid and state._identifiers_match_same_bundle(cur_bid, bid))
+                    or (cur_mfn and map_file_name and state._identifiers_match_same_bundle(cur_mfn, map_file_name))
+                )
+            if same_bundle:
+                eff_parts = list(parsed.get("parts") or [])
+                eff_tot_parts = int(recreated_json.get("totalParts") or len(eff_parts) or 0)
+                eff_gate = evaluate_map_integrity_gate(
+                    audit,
+                    gap_count=int(audit.get("gap_count") or 0),
+                    missing_lines_count=int(audit.get("missing_lines_count") or 0),
+                    pre_ocr_gate_passed=bool(int(audit.get("gap_count") or 0) == 0),
+                    ocr_blocked_by_gaps=False,
+                    stop_gate_triggered=bool(saw_map_end or parsed.get("has_map_end")),
+                    parse_mode=str(parsed.get("parse_mode") or ""),
+                    verified_parts_count=len(eff_parts),
+                    total_parts=eff_tot_parts,
+                    map_file_name=map_file_name,
+                )
+                updated_bms = dict(cur_bms) if isinstance(cur_bms, dict) else {}
+                md_bytes = len(stitched_markdown.encode("utf-8"))
+                updated_bms.update({
+                    "bundle_id": bid,
+                    "bundle_name": bundle_name or auth_proj_name or bid,
+                    "map_file_name": map_file_name,
+                    "map_snapshot_file": f"{bid}_map.json",
+                    "map_size_bytes": md_bytes,
+                    "map_size_kb": round(md_bytes / 1024.0, 1) if md_bytes > 0 else 0.0,
+                    "map_frames_captured": len(ordered_frames),
+                    "stitched_lines_count": len(ocr_map_lines),
+                    "map_start_line": map_start_line or int(parsed.get("map_start_line") or 0),
+                    "map_end_line": map_end_line or int(parsed.get("map_end_line") or 0),
+                    "map_eof_total_lines": max(map_end_line, max(reconciled_lines.keys(), default=0)),
+                    "gap_count": int(audit.get("gap_count") or 0),
+                    "capture_gap_count": int(audit.get("gap_count") or 0),
+                    "missing_lines_count": int(audit.get("missing_lines_count") or 0),
+                    "gap_ranges": list(audit.get("missing_line_ranges") or []),
+                    "pre_ocr_gate_passed": bool(int(audit.get("gap_count") or 0) == 0),
+                    "ocr_blocked_by_gaps": False,
+                    "stop_gate_triggered": bool(saw_map_end or parsed.get("has_map_end")),
+                    "parse_mode": str(parsed.get("parse_mode") or ""),
+                    "total_parts": eff_tot_parts,
+                    "verified_parts_count": len(eff_parts),
+                    "failed_parts_count": max(0, eff_tot_parts - len(eff_parts)),
+                    "total_project_files": int(recreated_json.get("totalProjectFiles") or parsed.get("total_project_files") or 0),
+                    "total_bundle_size_bytes": int(recreated_json.get("totalSizeBytes") or parsed.get("total_size_bytes") or 0),
+                    "total_bundle_lines": int(recreated_json.get("totalLines") or parsed.get("total_lines") or 0),
+                    "total_bundle_chars": int(recreated_json.get("totalChars") or parsed.get("total_chars") or 0),
+                    "audit": audit,
+                    "map_integrity_passed": bool(eff_gate.get("passed")),
+                    "map_integrity_gate": eff_gate,
+                    "captured_at": datetime.now().isoformat(),
+                })
+                mp_state["bundle_map_summary"] = updated_bms
+    except Exception as st_err:
+        logger.debug(f"[map_ocr_engine] Live bundle_map_summary sync note for {bid}: {st_err}")
+
+    try:
+        invalidate_bundle_map_summaries_cache()
+    except Exception:
+        pass
+
     dur_ms = round((time.perf_counter() - t0) * 1000, 1)
     return {
         "status": "ok",
@@ -3916,9 +4593,11 @@ def reocr_bundle_map_from_captured_frames(
         "bundle_id": bid,
         "bundle_name": bundle_name,
         "map_file_name": map_file_name,
+        "targeted_mode": used_targeted_mode,
+        "frames_reocr_count": len(frames_to_scan),
         "frames_scanned": len(ordered_frames),
         "raw_disk_frames": len(scanned_frames_by_id),
-        "unique_viewports_scanned": len(scanned_frames_by_id) - deduplicated_frames,
+        "unique_viewports_scanned": len(frames_to_scan) - deduplicated_frames,
         "deduplicated_frames": deduplicated_frames,
         "duplicates_removed": duplicates_removed,
         "unique_lines_stitched": len(ocr_map_lines),
