@@ -41,6 +41,11 @@ import type { MapDrawerOpenPayload } from './components/sidebar/SidebarBundleMap
 import { BundleMapInspectorWorkspace } from './components/map/BundleMapInspectorWorkspace';
 import { MapOcrSlideoutDrawer } from './components/map/MapOcrSlideoutDrawer';
 import type { MapDrawerViewMode } from './components/map/mapArtifactUtils';
+import {
+  PartFrameOcrSlideoutDrawer,
+  type PartFrameDrawerOpenPayload,
+  type PartFrameDrawerViewMode,
+} from './components/frames/PartFrameOcrSlideoutDrawer';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
 import { FrameTracePanel } from './components/FrameTracePanel';
@@ -128,6 +133,17 @@ function AppContent() {
     mapFileName: string;
     frameIndex: number;
     viewMode: MapDrawerViewMode;
+  } | null>(null);
+  const [partFrameSlideoutState, setPartFrameSlideoutState] = useState<{
+    open: boolean;
+    projectId?: string;
+    bundleId?: string;
+    partNumber: number;
+    partFileName?: string;
+    fileEntry?: CodescanIndexEntry | null;
+    frames: FrameData[];
+    frameIndex: number;
+    viewMode: PartFrameDrawerViewMode;
   } | null>(null);
   const [multipartState, setMultipartState] = useState<MultipartBundleState>({
     auto_chain_enabled: true, is_multipart: false, base_prefix: '', current_part: null, total_parts: null,
@@ -856,6 +872,7 @@ function AppContent() {
     if (payload.artifact) {
       setMapArtifactsByBundle((prev) => ({ ...prev, [payload.bundleId]: payload.artifact! }));
     }
+    setPartFrameSlideoutState(null);
     lifecycle.setSelectedBundleMap({
       bundleId: payload.bundleId,
       bundleName: payload.bundleName,
@@ -882,6 +899,7 @@ function AppContent() {
         lifecycle.setSelectedBundleMap(null);
         return null;
       }
+      setPartFrameSlideoutState(null);
       lifecycle.setSelectedBundleMap({
         bundleId: payload.bundleId,
         bundleName: payload.bundleName,
@@ -902,6 +920,26 @@ function AppContent() {
     setMapSlideoutState(null);
     lifecycle.setSelectedBundleMap(null);
   }, [lifecycle]);
+
+  const handleOpenPartFrameDrawer = useCallback((payload: PartFrameDrawerOpenPayload) => {
+    setMapSlideoutState(null);
+    lifecycle.setSelectedBundleMap(null);
+    setPartFrameSlideoutState((prev) => ({
+      open: true,
+      projectId: payload.projectId,
+      bundleId: payload.bundleId,
+      partNumber: payload.partNumber,
+      partFileName: payload.partFileName,
+      fileEntry: payload.fileEntry ?? null,
+      frames: payload.frames,
+      frameIndex: Number.isFinite(payload.frameIndex) ? payload.frameIndex : 0,
+      viewMode: payload.initialView || (prev?.open ? prev.viewMode : 'image_ocr'),
+    }));
+  }, [lifecycle]);
+
+  const handleClosePartFrameDrawer = useCallback(() => {
+    setPartFrameSlideoutState(null);
+  }, []);
 
   const handleOpenBundleMapTile = useCallback((sel: SelectedBundleMapTarget) => {
     handleOpenMapDrawer({
@@ -1159,6 +1197,13 @@ function AppContent() {
       onMapArtifactChange={handleMapArtifactChange}
       onToggleMapDrawer={handleToggleMapDrawer}
       onOpenMapDrawer={handleOpenMapDrawer}
+      partFrameDrawerOpenProjectId={partFrameSlideoutState?.open ? partFrameSlideoutState.projectId || null : null}
+      partFrameDrawerOpenFrameId={
+        partFrameSlideoutState?.open
+          ? partFrameSlideoutState.frames[partFrameSlideoutState.frameIndex]?.frame_id || null
+          : null
+      }
+      onOpenPartFrameDrawer={handleOpenPartFrameDrawer}
       isImportingProject={lifecycle.isImportingProject}
       isExportingMarkdown={lifecycle.isExportingMarkdown}
       isExportingProject={lifecycle.isExportingProject}
@@ -1901,6 +1946,53 @@ function AppContent() {
                   }}
                   onArtifactChange={handleMapArtifactChange}
                   onClose={handleCloseMapDrawer}
+                />
+              ) : partFrameSlideoutState?.open ? (
+                <PartFrameOcrSlideoutDrawer
+                  apiBase={API_BASE}
+                  projectId={partFrameSlideoutState.projectId}
+                  partNumber={partFrameSlideoutState.partNumber}
+                  partFileName={partFrameSlideoutState.partFileName}
+                  fileEntry={partFrameSlideoutState.fileEntry}
+                  frames={partFrameSlideoutState.frames}
+                  selectedFrameIndex={partFrameSlideoutState.frameIndex}
+                  viewMode={partFrameSlideoutState.viewMode}
+                  leftOffsetPx={layout.visiblePanes.explorer ? layout.framesPanelWidth + 6 : 0}
+                  totalProjectLines={documentData.total_lines || activeProject?.total_lines || 0}
+                  reprocessingFrameId={frameActions.reprocessingFrameId}
+                  deletingFrameId={frameActions.deletingFrameId}
+                  onChangeFrameIndex={(nextIdx) => {
+                    setPartFrameSlideoutState((prev) => {
+                      if (!prev) return prev;
+                      const clamped = Math.max(0, Math.min(nextIdx, Math.max(0, prev.frames.length - 1)));
+                      const nextFrame = prev.frames[clamped];
+                      if (nextFrame && prev.projectId && prev.projectId === activeProjectRef.current?.id) {
+                        setSelectedFrameId(nextFrame.frame_id);
+                        setOcrInspectImageId(nextFrame.frame_id);
+                      }
+                      return { ...prev, frameIndex: clamped };
+                    });
+                  }}
+                  onChangeViewMode={(nextMode) => {
+                    setPartFrameSlideoutState((prev) => (prev ? { ...prev, viewMode: nextMode } : prev));
+                  }}
+                  onClose={handleClosePartFrameDrawer}
+                  onOpenFullOcrTab={(frame, lineNumber) => {
+                    setSelectedFrameId(frame.frame_id);
+                    setOcrInspectImageId(frame.frame_id);
+                    setInspectorMode('single');
+                    setPendingInspectorTarget({ frameId: frame.frame_id, lineNumber: lineNumber || frame.top_line || 1 });
+                    setPartFrameSlideoutState(null);
+                    layout.openPane('ocr_inspector');
+                  }}
+                  onJumpToAnalyzer={(target) => {
+                    setPendingAnalyzerTarget(target);
+                    layout.openPane('analyzer_sandbox');
+                  }}
+                  onOpenTrace={handleOpenTraceTile}
+                  onReprocessFrame={frameActions.handleReprocessFrame}
+                  onDeleteFrame={frameActions.handleDeleteFrame}
+                  onDocumentUpdated={polling.fetchData}
                 />
               ) : null
             }

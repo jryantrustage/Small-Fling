@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Camera,
@@ -30,6 +30,7 @@ import type {
 import { PartCodescanFilesList } from './PartCodescanFilesList';
 import { ProjectHierarchyProgressPanel } from './ProjectHierarchyProgressPanel';
 import { SidebarBundleMapSection, type MapDrawerOpenPayload } from './SidebarBundleMapSection';
+import type { PartFrameDrawerOpenPayload } from '../frames/PartFrameOcrSlideoutDrawer';
 import { formatBytesCompact, formatSizeKb } from '../../utils/formatters';
 import { loadProjectSelectionChain, saveProjectSelectionChain } from '../../utils/workspaceStateStore';
 
@@ -56,6 +57,9 @@ interface ProjectsSidebarPanelProps {
   onMapArtifactChange?: (bundleId: string, artifact: BundleMapArtifact) => void;
   onToggleMapDrawer?: (payload: MapDrawerOpenPayload) => void;
   onOpenMapDrawer?: (payload: MapDrawerOpenPayload) => void;
+  partFrameDrawerOpenProjectId?: string | null;
+  partFrameDrawerOpenFrameId?: string | null;
+  onOpenPartFrameDrawer?: (payload: PartFrameDrawerOpenPayload) => void;
   isImportingProject: boolean;
   isExportingMarkdown: boolean;
   isExportingProject: boolean;
@@ -256,6 +260,11 @@ interface BundlePartCardProps {
   // Nested Frames props
   apiBase?: string;
   partFrames?: FrameData[];
+  isLoadingPartFrames?: boolean;
+  onRequestPartFrames?: (projectId: string) => void;
+  onOpenPartFrameDrawer?: (payload: PartFrameDrawerOpenPayload) => void;
+  partFrameDrawerOpenProjectId?: string | null;
+  partFrameDrawerOpenFrameId?: string | null;
   selectedFrameId?: string | null;
   reprocessingFrameId?: string | null;
   deletingFrameId?: string | null;
@@ -284,7 +293,7 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
   entries, summary, isVerifying, isLoadingValidation, onVerifyNow, onToggleSkipFile,
   partHeader, directoryStructure, p0Verification, frameCount,
   selectedFileKey, onSelectedFileKeyChange, onSelectFile, onOpenFileInAnalyzer,
-  apiBase, partFrames, selectedFrameId, reprocessingFrameId, deletingFrameId, sequentialRescanStatus,
+  apiBase, partFrames, isLoadingPartFrames, onRequestPartFrames, onOpenPartFrameDrawer, partFrameDrawerOpenProjectId, partFrameDrawerOpenFrameId, selectedFrameId, reprocessingFrameId, deletingFrameId, sequentialRescanStatus,
   onSelectFrame, onDoubleClickFrame, onOpenFrameTrace, onReprocessFrame, onDeleteFrame,
   onStartSequentialRescan, onCancelSequentialRescan, onOpenFramesReport, onReprocessAllFailed,
 }) => (
@@ -366,6 +375,7 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
         totalParts={totalParts}
         projectId={partId}
         bundleId={bundleId}
+        partFileName={fileName}
         isActivePart={isActive}
         isCapturingPart={isCapturingPart}
         activeCaptureLine={activeCaptureLine}
@@ -384,6 +394,11 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
         onOpenFileInAnalyzer={onOpenFileInAnalyzer}
         apiBase={apiBase}
         partFrames={partFrames}
+        isLoadingPartFrames={isLoadingPartFrames}
+        onRequestPartFrames={onRequestPartFrames}
+        onOpenPartFrameDrawer={onOpenPartFrameDrawer}
+        partFrameDrawerOpenProjectId={partFrameDrawerOpenProjectId}
+        partFrameDrawerOpenFrameId={partFrameDrawerOpenFrameId}
         selectedFrameId={selectedFrameId}
         reprocessingFrameId={reprocessingFrameId}
         deletingFrameId={deletingFrameId}
@@ -407,6 +422,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   bundleMapSummaries, dagP0PartsByNum, expandedBundleIds, expandedPartKeys, selectedBundleMap,
   mapDrawerOpenBundleId = null, mapDrawerFrameIndex = 0, mapArtifactsByBundle = {},
   onMapArtifactChange, onToggleMapDrawer, onOpenMapDrawer,
+  partFrameDrawerOpenProjectId = null, partFrameDrawerOpenFrameId = null, onOpenPartFrameDrawer,
   isImportingProject, isExportingMarkdown, isExportingProject, isScanningFolderBundle,
   isAutoCreatingProject = false, deletingProjectId, isDeletingAllProjects = false, verifyingCodescanProjectId, loadingValidationProjectId = null,
   isCaptureLoopRunning = false,
@@ -431,6 +447,52 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
     }
   });
   const [showHierarchyProgress, setShowHierarchyProgress] = useState<boolean>(false);
+  const [readonlyPartFramesByProjectId, setReadonlyPartFramesByProjectId] = useState<Record<string, FrameData[]>>({});
+  const [loadingPartFramesIds, setLoadingPartFramesIds] = useState<Set<string>>(() => new Set());
+  const requestedPartFramesCountRef = useRef<Record<string, number>>({});
+
+  const requestPartFramesReadOnly = useCallback(
+    async (targetProjectId: string, expectedFrameCount?: number) => {
+      if (!targetProjectId || targetProjectId === activeProject?.id) return;
+      const prevRequestedCount = requestedPartFramesCountRef.current[targetProjectId];
+      const nextCount = Number(expectedFrameCount ?? -1);
+      if (prevRequestedCount !== undefined && (nextCount <= prevRequestedCount || nextCount < 0)) {
+        return;
+      }
+      requestedPartFramesCountRef.current[targetProjectId] = Math.max(0, nextCount);
+      setLoadingPartFramesIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetProjectId);
+        return next;
+      });
+      try {
+        const url = `${apiBase || ''}/api/frames?project_id=${encodeURIComponent(targetProjectId)}`;
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          const list: FrameData[] = Array.isArray(data)
+            ? [...data].sort(
+                (a, b) =>
+                  (Number(a.page_index || 0) - Number(b.page_index || 0)) ||
+                  (Number(a.top_line || 0) - Number(b.top_line || 0)) ||
+                  String(a.created_at || '').localeCompare(String(b.created_at || ''))
+              )
+            : [];
+          requestedPartFramesCountRef.current[targetProjectId] = Math.max(list.length, Math.max(0, nextCount));
+          setReadonlyPartFramesByProjectId((prev) => ({ ...prev, [targetProjectId]: list }));
+        }
+      } catch {
+        delete requestedPartFramesCountRef.current[targetProjectId];
+      } finally {
+        setLoadingPartFramesIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetProjectId);
+          return next;
+        });
+      }
+    },
+    [apiBase, activeProject?.id]
+  );
 
   // Restore saved file selection whenever activeProject switches
   useEffect(() => {
@@ -890,7 +952,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                 onSelectFile={onSelectFile}
                                 onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                                 apiBase={apiBase}
-                                partFrames={part.id === activeProject?.id ? activePartFrames : undefined}
+                                partFrames={
+                                  part.id === activeProject?.id
+                                    ? activePartFrames
+                                    : readonlyPartFramesByProjectId[part.id]
+                                }
+                                isLoadingPartFrames={part.id !== activeProject?.id && loadingPartFramesIds.has(part.id)}
+                                onRequestPartFrames={(pid) => void requestPartFramesReadOnly(pid, part.frame_count)}
+                                onOpenPartFrameDrawer={onOpenPartFrameDrawer}
+                                partFrameDrawerOpenProjectId={partFrameDrawerOpenProjectId}
+                                partFrameDrawerOpenFrameId={partFrameDrawerOpenFrameId}
                                 selectedFrameId={selectedFrameId}
                                 reprocessingFrameId={reprocessingFrameId}
                                 deletingFrameId={deletingFrameId}
@@ -954,6 +1025,10 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                               onSelectedFileKeyChange={handleSelectedFileKeyChange}
                               onSelectFile={onSelectFile}
                               onOpenFileInAnalyzer={onOpenFileInAnalyzer}
+                              apiBase={apiBase}
+                              onOpenPartFrameDrawer={onOpenPartFrameDrawer}
+                              partFrameDrawerOpenProjectId={partFrameDrawerOpenProjectId}
+                              partFrameDrawerOpenFrameId={partFrameDrawerOpenFrameId}
                             />
                           );
                         })}
@@ -1079,6 +1154,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                     totalParts={p.total_parts || 1}
                     projectId={p.id}
                     bundleId={p.bundle_id || p.id}
+                    partFileName={p.part_file_name || p.name}
                     isActivePart={isSingleActive}
                     isCapturingPart={Boolean(isSingleActive && isActivelyCapturingAny)}
                     activeCaptureLine={isSingleActive ? liveCaptureLine : 0}
@@ -1096,7 +1172,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                     onSelectFile={onSelectFile}
                     onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                     apiBase={apiBase}
-                    partFrames={p.id === activeProject?.id ? activePartFrames : undefined}
+                    partFrames={
+                      p.id === activeProject?.id
+                        ? activePartFrames
+                        : readonlyPartFramesByProjectId[p.id]
+                    }
+                    isLoadingPartFrames={p.id !== activeProject?.id && loadingPartFramesIds.has(p.id)}
+                    onRequestPartFrames={(pid) => void requestPartFramesReadOnly(pid, p.frame_count)}
+                    onOpenPartFrameDrawer={onOpenPartFrameDrawer}
+                    partFrameDrawerOpenProjectId={partFrameDrawerOpenProjectId}
+                    partFrameDrawerOpenFrameId={partFrameDrawerOpenFrameId}
                     selectedFrameId={selectedFrameId}
                     reprocessingFrameId={reprocessingFrameId}
                     deletingFrameId={deletingFrameId}

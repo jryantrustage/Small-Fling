@@ -493,7 +493,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                         <span className="gutter-callout-label">{liveMode === 'phone' ? 'PHONE DISPLAY:' : 'TOP GUTTER:'}</span>
                         <span className="gutter-callout-value">
                           {liveMode === 'phone'
-                            ? 'Display #0 (Built-in Screen • Click to Tap)'
+                            ? 'Display #0 (Built-in Screen)'
                             : liveWrapTelemetry
                               ? `0-Gutter Wrap · ${liveWrapTelemetry.gutter_badge} (Top ${liveWrapTelemetry.top_pd_badge})`
                               : ((alignmentData.first_line_number || telemetry.current_top_line || latestFrame?.top_line || 0)
