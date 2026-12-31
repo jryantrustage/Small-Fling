@@ -148,8 +148,8 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
 
   const artifact = sharedArtifact && sharedArtifact.bundle_id === bundleId ? sharedArtifact : localArtifact;
 
-  const fetchMapArtifact = useCallback(async () => {
-    if (!bundleId) return;
+  const fetchMapArtifact = useCallback(async (): Promise<BundleMapArtifact | null> => {
+    if (!bundleId) return null;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -162,27 +162,58 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
       const data: BundleMapArtifact = await res.json();
       setLocalArtifact(data);
       onArtifactChange?.(bundleId, data);
+      return data;
     } catch (e: any) {
+      fetchedOnceRef.current = '';
       setErrorMsg(e?.message || 'Failed to load _map.md artifact');
+      return null;
     } finally {
       setLoading(false);
     }
   }, [apiBase, bundleId, bundleName, mapFileName, onArtifactChange]);
 
   // Auto-fetch map artifact when expanded or when map.json images are expanded.
-  // Re-fetch once whenever `mapSummary` reports more frames or a newer `captured_at` than our cached artifact.
+  // Re-fetch whenever `mapSummary` reports more frames, a newer `captured_at`, a `live_capturing`
+  // flip (`true -> false`), or a `parse_mode` / `stitched_lines_count` upgrade.
   const summaryFramesCount = Number(mapSummary?.map_frames_captured || 0);
   const summaryCapturedAt = String(mapSummary?.captured_at || '');
+  const summaryParseMode = String(mapSummary?.parse_mode || '');
+  const summaryStitchedLines = Number(mapSummary?.stitched_lines_count || 0);
+  const summaryLiveCapturing = Boolean(mapSummary?.live_capturing);
+  const artifactHasJson = Boolean(
+    artifact?.recreated_map_json && Object.keys(artifact.recreated_map_json).length > 0
+  );
   useEffect(() => {
     if (!bundleId) return;
     if (!mapChipExpanded && !mapJsonFramesExpanded) return;
-    const key = `${bundleId}:${mapFileName}:${summaryFramesCount}:${summaryCapturedAt}`;
+    const summaryKey = `${bundleId}:${mapFileName}:${summaryFramesCount}:${summaryCapturedAt}:${summaryParseMode}:${summaryStitchedLines}:${summaryLiveCapturing ? '1' : '0'}`;
+    const key = `${summaryKey}:${artifactHasJson ? '1' : '0'}`;
     const artifactFramesCount = artifact?.map_frames?.length || 0;
     const staleFrames = summaryFramesCount > 0 && artifactFramesCount < summaryFramesCount;
-    if (fetchedOnceRef.current === key && artifact && !staleFrames) return;
+    if (
+      artifact &&
+      !staleFrames &&
+      (fetchedOnceRef.current === key ||
+        (artifactHasJson && fetchedOnceRef.current === `${summaryKey}:0`))
+    ) {
+      return;
+    }
     fetchedOnceRef.current = key;
     void fetchMapArtifact();
-  }, [bundleId, mapFileName, mapChipExpanded, mapJsonFramesExpanded, artifact, summaryFramesCount, summaryCapturedAt, fetchMapArtifact]);
+  }, [
+    bundleId,
+    mapFileName,
+    mapChipExpanded,
+    mapJsonFramesExpanded,
+    artifact,
+    artifactHasJson,
+    summaryFramesCount,
+    summaryCapturedAt,
+    summaryParseMode,
+    summaryStitchedLines,
+    summaryLiveCapturing,
+    fetchMapArtifact,
+  ]);
 
   // Subscribe to live WS `_map.md` frame captures during G1 so Explorer updates in real time
   useEffect(() => {
@@ -334,21 +365,22 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
       0
   );
 
+  const recreatedMapJson = artifact?.recreated_map_json;
   const recreatedJsonString = useMemo(() => {
-    if (!artifact?.recreated_map_json) return '{}';
+    if (!artifactHasJson || !recreatedMapJson) return '{}';
     try {
-      return JSON.stringify(artifact.recreated_map_json, null, 2);
+      return JSON.stringify(recreatedMapJson, null, 2);
     } catch {
       return '{}';
     }
-  }, [artifact?.recreated_map_json]);
+  }, [artifactHasJson, recreatedMapJson]);
 
   const recreatedJsonBytes = useMemo(() => {
-    if (!artifact?.recreated_map_json || Object.keys(artifact.recreated_map_json).length === 0) {
-      return effMapBytes;
+    if (!artifactHasJson) {
+      return 0;
     }
     return recreatedJsonString.length;
-  }, [artifact?.recreated_map_json, recreatedJsonString, effMapBytes]);
+  }, [artifactHasJson, recreatedJsonString]);
 
   const toggleMapChipExpanded = (e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -546,32 +578,38 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
   };
 
   const ensureArtifactThen = async (fn: (art: BundleMapArtifact) => void) => {
-    if (artifact) {
+    const hasJson = Boolean(
+      artifact?.recreated_map_json && Object.keys(artifact.recreated_map_json).length > 0
+    );
+    const isActivelyCapturing =
+      mapSummary != null
+        ? Boolean(mapSummary.live_capturing) ||
+          String(mapSummary.parse_mode || '').toLowerCase() === 'capturing_live'
+        : Boolean((artifact as any)?.live_capturing) ||
+          String(artifact?.parse_mode || '').toLowerCase() === 'capturing_live';
+    if (artifact && (hasJson || isActivelyCapturing)) {
       fn(artifact);
       return;
     }
-    try {
-      const qs = new URLSearchParams();
-      if (bundleName) qs.set('bundle_name', bundleName);
-      if (mapFileName) qs.set('map_file_name', mapFileName);
-      const res = await fetch(
-        `${apiBase}/api/projects/bundle/${encodeURIComponent(bundleId)}/map${qs.toString() ? `?${qs.toString()}` : ''}`
-      );
-      if (res.ok) {
-        const data: BundleMapArtifact = await res.json();
-        setLocalArtifact(data);
-        onArtifactChange?.(bundleId, data);
-        fn(data);
-      }
-    } catch {}
+    const fresh = await fetchMapArtifact();
+    if (fresh) {
+      fn(fresh);
+    } else if (artifact) {
+      fn(artifact);
+    }
   };
 
   const handleCopyJson = (e: React.MouseEvent) => {
     e.stopPropagation();
     void ensureArtifactThen(async (art) => {
+      if (!art.recreated_map_json || Object.keys(art.recreated_map_json).length === 0) {
+        setErrorMsg('Recreated map.json is not ready yet — wait for Phase 2 OCR or run Re-OCR.');
+        return;
+      }
       try {
-        const txt = JSON.stringify(art.recreated_map_json || {}, null, 2);
+        const txt = JSON.stringify(art.recreated_map_json, null, 2);
         await navigator.clipboard.writeText(txt);
+        setErrorMsg(null);
         setCopiedKey('json');
         window.setTimeout(() => setCopiedKey((prev) => (prev === 'json' ? null : prev)), 1800);
       } catch {}
@@ -581,7 +619,12 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
   const handleDownloadJson = (e: React.MouseEvent) => {
     e.stopPropagation();
     void ensureArtifactThen((art) => {
-      const txt = JSON.stringify(art.recreated_map_json || {}, null, 2);
+      if (!art.recreated_map_json || Object.keys(art.recreated_map_json).length === 0) {
+        setErrorMsg('Recreated map.json is not ready yet — wait for Phase 2 OCR or run Re-OCR.');
+        return;
+      }
+      setErrorMsg(null);
+      const txt = JSON.stringify(art.recreated_map_json, null, 2);
       triggerTextDownload(`${displayMapName.replace(/\.md$/i, '')}.json`, txt, 'application/json');
     });
   };
@@ -1005,6 +1048,7 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
               isMapDrawerOpen ? 'drawer-active' : ''
             }`}
             data-testid="sidebar-map-json-file-card"
+            data-has-json={artifactHasJson ? 'true' : 'false'}
           >
             <div
               className="sidebar-map-json-row-main"
@@ -1033,10 +1077,18 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
                   });
                 }
               }}
-              title={`Recreated map.json (${effOcrLinesCount.toLocaleString()} OCR lines · ${effParts} parts · ${effFiles} files) — Click to open Map Image & OCR Drawer`}
+              title={
+                artifactHasJson
+                  ? `Recreated map.json (${effOcrLinesCount.toLocaleString()} OCR lines · ${formatBytesCompact(recreatedJsonBytes)} · ${effParts} parts · ${effFiles} files) — Click to open Map Image & OCR Drawer`
+                  : `Recreated map.json (${loading ? 'loading' : summaryLiveCapturing || parseMode === 'capturing_live' || parseMode === 'captured_pending_ocr' ? 'pending Phase 2 OCR' : `not yet parsed: ${parseMode || 'empty'}`}) — Click to inspect or refresh`
+              }
             >
               <div className="sidebar-map-json-top-line">
-                <Braces size={13} color="#34d399" style={{ flexShrink: 0 }} />
+                <Braces
+                  size={13}
+                  color={artifactHasJson ? '#34d399' : loading || summaryLiveCapturing ? '#38bdf8' : '#f59e0b'}
+                  style={{ flexShrink: 0 }}
+                />
                 <span className="sidebar-map-json-name" data-testid="sidebar-map-json-filename">
                   map.json
                 </span>
@@ -1080,9 +1132,21 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
                 </div>
               </div>
               <div className="sidebar-map-json-sub-meta">
-                {effOcrLinesCount > 0 && <span>{effOcrLinesCount.toLocaleString()}L</span>}
-                {recreatedJsonBytes > 0 && <span>{formatBytesCompact(recreatedJsonBytes)}</span>}
-                {effParts > 0 && <span>{effParts}P · {effFiles.toLocaleString()}F</span>}
+                {artifactHasJson ? (
+                  <>
+                    {effOcrLinesCount > 0 && <span>{effOcrLinesCount.toLocaleString()}L</span>}
+                    {recreatedJsonBytes > 0 && <span>{formatBytesCompact(recreatedJsonBytes)}</span>}
+                    {effParts > 0 && <span>{effParts}P · {effFiles.toLocaleString()}F</span>}
+                  </>
+                ) : loading ? (
+                  <span style={{ color: '#7dd3fc' }}>Loading map.json…</span>
+                ) : summaryLiveCapturing ||
+                  parseMode === 'capturing_live' ||
+                  parseMode === 'captured_pending_ocr' ? (
+                  <span style={{ color: '#7dd3fc' }}>Pending Phase 2 OCR…</span>
+                ) : (
+                  <span style={{ color: '#fbbf24' }}>Not yet parsed ({parseMode || 'empty'})</span>
+                )}
               </div>
             </div>
 

@@ -98,10 +98,16 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
 
   const ocrListRef = useRef<HTMLDivElement | null>(null);
   const refetchedEmptyFramesRef = useRef<string>('');
+  const refetchedEmptyJsonKeyRef = useRef<string>('');
+  const viewModeRef = useRef<MapDrawerViewMode>(viewMode);
   const lastNavAppliedRef = useRef<string>('');
   const [highlightedLineNumber, setHighlightedLineNumber] = useState<number | null>(null);
 
-  const fetchMapArtifact = useCallback(async () => {
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
+
+  const fetchMapArtifact = useCallback(async (viewBucketOverride?: 'json' | 'other') => {
     setLoading(true);
     setError(null);
     try {
@@ -112,6 +118,22 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load bundle map`);
       const data: BundleMapArtifact = await res.json();
+      const respHasJson = Boolean(
+        data?.recreated_map_json && Object.keys(data.recreated_map_json).length > 0
+      );
+      const respParseMode = String(data?.parse_mode || '').toLowerCase();
+      const respStitchedLines = Number(
+        data?.totals?.stitched_lines_count ?? data?.ocr_map_lines?.length ?? 0
+      );
+      const viewBucket = viewBucketOverride ?? (viewModeRef.current === 'image_json' ? 'json' : 'other');
+      if (!respHasJson) {
+        refetchedEmptyJsonKeyRef.current = `${bundleId}:${respParseMode}:${respStitchedLines}:${viewBucket}`;
+      } else {
+        refetchedEmptyJsonKeyRef.current = '';
+      }
+      if (!data?.map_frames || data.map_frames.length === 0) {
+        refetchedEmptyFramesRef.current = bundleId;
+      }
       onArtifactChange(bundleId, data);
     } catch (e: any) {
       setError(e?.message || 'Failed to load bundle map');
@@ -122,15 +144,42 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
 
   useEffect(() => {
     const emptyFrames = !artifact?.map_frames || artifact.map_frames.length === 0;
+    const hasJson = Boolean(
+      artifact?.recreated_map_json && Object.keys(artifact.recreated_map_json).length > 0
+    );
+    const parseModeNorm = String(artifact?.parse_mode || '').toLowerCase();
+    const isPendingParseMode =
+      parseModeNorm === 'capturing_live' ||
+      parseModeNorm === 'captured_pending_ocr' ||
+      parseModeNorm === 'frames_only';
+    const stitchedLinesCount = Number(
+      artifact?.totals?.stitched_lines_count ?? artifact?.ocr_map_lines?.length ?? 0
+    );
+    const viewBucket: 'json' | 'other' = viewMode === 'image_json' ? 'json' : 'other';
+    const emptyJsonKey = `${bundleId}:${parseModeNorm}:${stitchedLinesCount}:${viewBucket}`;
+
     if (!artifact || artifact.bundle_id !== bundleId) {
-      void fetchMapArtifact();
+      void fetchMapArtifact(viewBucket);
     } else if (emptyFrames && refetchedEmptyFramesRef.current !== bundleId) {
       refetchedEmptyFramesRef.current = bundleId;
-      void fetchMapArtifact();
+      if (!hasJson) {
+        refetchedEmptyJsonKeyRef.current = emptyJsonKey;
+      }
+      void fetchMapArtifact(viewBucket);
+    } else if (
+      !hasJson &&
+      (!isPendingParseMode || viewMode === 'image_json') &&
+      refetchedEmptyJsonKeyRef.current !== emptyJsonKey
+    ) {
+      refetchedEmptyJsonKeyRef.current = emptyJsonKey;
+      void fetchMapArtifact(viewBucket);
     } else {
+      if (hasJson) {
+        refetchedEmptyJsonKeyRef.current = '';
+      }
       setLoading(false);
     }
-  }, [artifact, bundleId, fetchMapArtifact]);
+  }, [artifact, bundleId, viewMode, fetchMapArtifact]);
 
   // Escape exits maximize first, then closes the slide-out drawer cleanly
   useEffect(() => {
@@ -294,30 +343,71 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
     [filteredOcrLines, ocrWindowStart]
   );
 
+  const recreatedMapJson = artifact?.recreated_map_json;
+  const hasRecreatedJson = useMemo(
+    () => Boolean(recreatedMapJson && Object.keys(recreatedMapJson).length > 0),
+    [recreatedMapJson]
+  );
+
   const recreatedJsonString = useMemo(() => {
-    if (!artifact?.recreated_map_json) return '{}';
+    if (!hasRecreatedJson || !recreatedMapJson) return '{}';
     try {
-      return JSON.stringify(artifact.recreated_map_json, null, 2);
+      return JSON.stringify(recreatedMapJson, null, 2);
     } catch {
       return '{}';
     }
-  }, [artifact?.recreated_map_json]);
+  }, [hasRecreatedJson, recreatedMapJson]);
 
-  const rawJsonLines = useMemo(() => {
+  const jsonViewData = useMemo(() => {
+    if (!hasRecreatedJson || recreatedJsonString === '{}') {
+      return {
+        lines: [] as Array<{ num: number; text: string }>,
+        totalLines: 0,
+        totalMatches: 0,
+        truncated: false,
+        isFiltered: false,
+      };
+    }
     const all = recreatedJsonString.split('\n');
+    const totalLines = all.length;
     const q = jsonSearch.trim().toLowerCase();
     if (!q) {
-      return all.slice(0, 1400).map((text, idx) => ({ num: idx + 1, text }));
+      const limit = 1400;
+      return {
+        lines: all.slice(0, limit).map((text, idx) => ({ num: idx + 1, text })),
+        totalLines,
+        totalMatches: totalLines,
+        truncated: totalLines > limit,
+        isFiltered: false,
+      };
     }
     const matched: Array<{ num: number; text: string }> = [];
+    let totalMatches = 0;
+    const limit = 700;
     for (let i = 0; i < all.length; i++) {
       if (all[i].toLowerCase().includes(q)) {
-        matched.push({ num: i + 1, text: all[i] });
-        if (matched.length >= 700) break;
+        totalMatches += 1;
+        if (matched.length < limit) {
+          matched.push({ num: i + 1, text: all[i] });
+        }
       }
     }
-    return matched;
-  }, [recreatedJsonString, jsonSearch]);
+    return {
+      lines: matched,
+      totalLines,
+      totalMatches,
+      truncated: totalMatches > limit,
+      isFiltered: true,
+    };
+  }, [hasRecreatedJson, recreatedJsonString, jsonSearch]);
+  const rawJsonLines = jsonViewData.lines;
+  const isJsonEmpty = !hasRecreatedJson || recreatedJsonString === '{}';
+  const parseModeLabel = artifact?.parse_mode || 'not_parsed';
+  const isWaitingForPhase2Json =
+    Boolean((artifact as any)?.live_capturing) ||
+    artifact?.ocr_lines_source === 'pending_ocr' ||
+    parseModeLabel === 'capturing_live' ||
+    parseModeLabel === 'captured_pending_ocr';
 
   const handleClickOcrLine = (ln: BundleMapOcrLine) => {
     if (mapFrames.length === 0) return;
@@ -585,20 +675,36 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
               <div className="bundle-map-pane-header">
                 <div className="bundle-map-pane-title">
                   <FileJson size={13} color="#34d399" />
-                  <span>Recreated map.json</span>
+                  <span>
+                    Recreated map.json
+                    {!isJsonEmpty ? ` (${jsonViewData.totalLines.toLocaleString()} ln)` : ''}
+                  </span>
                 </div>
                 <div className="map-drawer-json-actions">
                   <button
                     type="button"
+                    className="smap-action-btn icon-only"
+                    data-testid="map-drawer-json-refresh-btn"
+                    onClick={() => void fetchMapArtifact()}
+                    disabled={loading}
+                    title="Refresh recreated map.json from server"
+                    aria-label="Refresh recreated map.json"
+                  >
+                    <RefreshCw size={10} className={loading ? 'spin' : ''} />
+                  </button>
+                  <button
+                    type="button"
                     className="smap-action-btn"
+                    disabled={isJsonEmpty}
                     onClick={async () => {
+                      if (isJsonEmpty) return;
                       try {
                         await navigator.clipboard.writeText(recreatedJsonString);
                         setCopiedJson(true);
                         window.setTimeout(() => setCopiedJson(false), 1800);
                       } catch {}
                     }}
-                    title="Copy recreated map.json"
+                    title={isJsonEmpty ? 'map.json is not recreated yet' : 'Copy recreated map.json'}
                   >
                     {copiedJson ? <Check size={10} color="#34d399" /> : <Copy size={10} />}
                     <span>{copiedJson ? 'Copied' : 'Copy'}</span>
@@ -606,10 +712,12 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
                   <button
                     type="button"
                     className="smap-action-btn"
-                    onClick={() =>
-                      triggerTextDownload(`${displayMapName.replace(/\.md$/i, '')}.json`, recreatedJsonString, 'application/json')
-                    }
-                    title="Download map.json"
+                    disabled={isJsonEmpty}
+                    onClick={() => {
+                      if (isJsonEmpty) return;
+                      triggerTextDownload(`${displayMapName.replace(/\.md$/i, '')}.json`, recreatedJsonString, 'application/json');
+                    }}
+                    title={isJsonEmpty ? 'map.json is not recreated yet' : 'Download map.json'}
                   >
                     <Download size={10} />
                     <span>Save</span>
@@ -627,13 +735,112 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
                 />
               </div>
               <div className="bundle-map-raw-json" data-testid="map-drawer-raw-json">
-                {rawJsonLines.map((item) => (
-                  <div key={`md_jln_${item.num}`} className="bundle-map-json-line">
-                    <span className="ocr-ln-gutter">{item.num}</span>
-                    <span className="ocr-ln-text">{item.text}</span>
+                {isJsonEmpty && loading ? (
+                  <div className="bundle-map-reocr-banner" data-testid="map-drawer-json-loading-card">
+                    <RefreshCw size={20} color="#38bdf8" className="spin" />
+                    <strong>Loading recreated map.json...</strong>
+                    <p>
+                      Fetching the latest parsed <code>map.json</code> and stitched <code>_map.md</code> snapshot for{' '}
+                      <code>{displayMapName}</code>.
+                    </p>
                   </div>
-                ))}
+                ) : isJsonEmpty && isWaitingForPhase2Json ? (
+                  <div className="bundle-map-reocr-banner" data-testid="map-drawer-json-pending-card">
+                    <RefreshCw size={20} color="#38bdf8" className="spin" />
+                    <strong>Waiting for Phase 2 OCR &amp; JSON parse...</strong>
+                    <p>
+                      {(artifact as any)?.live_capturing || parseModeLabel === 'capturing_live'
+                        ? `Capturing _map.md screenshots (${mapFrames.length} frames so far). `
+                        : `${mapFrames.length} captured _map.md frames are queued for parallel OCR. `}
+                      Recreated <code>map.json</code> will populate automatically once Phase 2 OCR &amp; JSON parsing
+                      completes.
+                    </p>
+                    <button
+                      type="button"
+                      className="bundle-map-action-btn"
+                      data-testid="map-drawer-json-recovery-refresh-btn"
+                      onClick={() => void fetchMapArtifact()}
+                      disabled={loading}
+                    >
+                      <RefreshCw size={12} className={loading ? 'spin' : ''} />
+                      <span>Refresh map.json</span>
+                    </button>
+                  </div>
+                ) : isJsonEmpty ? (
+                  <div className="bundle-map-reocr-banner" data-testid="map-drawer-json-empty-card">
+                    <AlertTriangle size={20} color="#f59e0b" />
+                    <strong>
+                      map.json has not been recreated yet (parse mode: {parseModeLabel})
+                    </strong>
+                    <p>
+                      {artifact?.ocr_lines_source ? (
+                        <>
+                          OCR source: <code>{artifact.ocr_lines_source}</code>.{' '}
+                        </>
+                      ) : null}
+                      Click refresh to pull the latest server snapshot
+                      {mapFrames.length > 0 ? ', or run Re-OCR to rebuild map.json from captured screenshots.' : '.'}
+                    </p>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                        marginTop: '4px',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="bundle-map-action-btn reocr-highlight"
+                        data-testid="map-drawer-json-recovery-refresh-btn"
+                        onClick={() => void fetchMapArtifact()}
+                        disabled={loading}
+                      >
+                        <RefreshCw size={12} className={loading ? 'spin' : ''} />
+                        <span>Refresh map.json</span>
+                      </button>
+                      {needsReocr && mapFrames.length > 0 && (
+                        <button
+                          type="button"
+                          className="bundle-map-action-btn"
+                          onClick={() => void handleReocrFromDrawer()}
+                          disabled={reocring}
+                        >
+                          {reocring ? <RefreshCw size={12} className="spin" /> : <Cpu size={12} />}
+                          <span>{reocring ? 'Re-OCR Running...' : 'Run Re-OCR'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : rawJsonLines.length === 0 ? (
+                  <div className="bundle-map-pane-empty">
+                    <Search size={18} color="#64748b" />
+                    <p>No lines in map.json match &ldquo;{jsonSearch.trim()}&rdquo;.</p>
+                  </div>
+                ) : (
+                  rawJsonLines.map((item) => (
+                    <div key={`md_jln_${item.num}`} className="bundle-map-json-line">
+                      <span className="ocr-ln-gutter">{item.num}</span>
+                      <span className="ocr-ln-text">{item.text}</span>
+                    </div>
+                  ))
+                )}
               </div>
+              {!isJsonEmpty && jsonViewData.truncated && (
+                <div
+                  className="bundle-map-window-bar"
+                  data-testid="map-drawer-json-truncated-footer"
+                  style={{ borderBottom: 'none', borderTop: '1px solid #1b233c' }}
+                >
+                  <span>
+                    {jsonViewData.isFiltered
+                      ? `Showing first ${rawJsonLines.length.toLocaleString()} of ${jsonViewData.totalMatches.toLocaleString()} matching lines (${jsonViewData.totalLines.toLocaleString()} total JSON lines). Refine search or click Copy / Save for the complete file.`
+                      : `Showing first ${rawJsonLines.length.toLocaleString()} of ${jsonViewData.totalLines.toLocaleString()} total JSON lines. Use search to filter or click Copy / Save for the complete file.`}
+                  </span>
+                </div>
+              )}
             </section>
           ) : (
             <section className="map-drawer-pane pane-ocr" data-testid="map-drawer-ocr-pane">

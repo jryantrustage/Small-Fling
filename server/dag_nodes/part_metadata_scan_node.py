@@ -63,6 +63,7 @@ class PartMetadataScanNode(BaseDagNode):
         from services import state
         from services.bundle_map_parser import (
             build_recreated_map_json,
+            get_bundle_maps_dir,
             is_bundle_map_snapshot_successfully_parsed,
             load_parsed_bundle_map_snapshot,
             merge_parsed_bundle_maps,
@@ -838,31 +839,29 @@ class PartMetadataScanNode(BaseDagNode):
                             print(f"[PartMetadataScanNode] Refusing cross-bundle pre-OCR map write: map='{_mfn}' != bundle='{bundle_id}'")
                             return
                         try:
-                            db_path_cp = getattr(db, "DB_PATH", None)
-                            if db_path_cp:
-                                cp_dir = Path(db_path_cp).parent / "bundle_maps"
-                                cp_dir.mkdir(parents=True, exist_ok=True)
-                                cp_file = cp_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
-                                cp_payload = {
-                                    "bundle_id": bundle_id,
-                                    "bundle_name": bundle_name,
-                                    "map_file_name": _mfn,
-                                    "map_files": [_mfn],
-                                    "captured_at": datetime.now().isoformat(),
-                                    "parse_mode": "captured_pending_ocr",
-                                    "ocr_lines_source": "pending_ocr",
-                                    "map_frames_captured": len(cp_frames),
-                                    "pre_ocr_gate_passed": bool(cp_gate_ok),
-                                    "map_eof_total_lines": int(cp_eof or 0),
-                                    "total_parts": initial_total_parts,
-                                    "map_frames": cp_frames,
-                                    "parts": [],
-                                }
-                                cp_file.write_text(json.dumps(cp_payload, indent=2), encoding="utf-8")
-                                nonlocal snapshot_persisted_this_run
-                                snapshot_persisted_this_run = True
-                                from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
-                                invalidate_bundle_map_summaries_cache()
+                            cp_dir = get_bundle_maps_dir()
+                            cp_dir.mkdir(parents=True, exist_ok=True)
+                            cp_file = cp_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                            cp_payload = {
+                                "bundle_id": bundle_id,
+                                "bundle_name": bundle_name,
+                                "map_file_name": _mfn,
+                                "map_files": [_mfn],
+                                "captured_at": datetime.now().isoformat(),
+                                "parse_mode": "captured_pending_ocr",
+                                "ocr_lines_source": "pending_ocr",
+                                "map_frames_captured": len(cp_frames),
+                                "pre_ocr_gate_passed": bool(cp_gate_ok),
+                                "map_eof_total_lines": int(cp_eof or 0),
+                                "total_parts": initial_total_parts,
+                                "map_frames": cp_frames,
+                                "parts": [],
+                            }
+                            cp_file.write_text(json.dumps(cp_payload, indent=2), encoding="utf-8")
+                            nonlocal snapshot_persisted_this_run
+                            snapshot_persisted_this_run = True
+                            from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                            invalidate_bundle_map_summaries_cache()
                         except Exception:
                             pass
 
@@ -872,18 +871,16 @@ class PartMetadataScanNode(BaseDagNode):
                     if map_scan_res is None and reuse_disk_map and not force_rescan_map:
                         cp_frames_hint: Optional[List[Dict[str, Any]]] = None
                         try:
-                            db_path_chk = getattr(db, "DB_PATH", None)
-                            if db_path_chk:
-                                cp_f_chk = Path(db_path_chk).parent / "bundle_maps" / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
-                                if cp_f_chk.exists():
-                                    cp_obj = json.loads(cp_f_chk.read_text(encoding="utf-8"))
-                                    if (
-                                        isinstance(cp_obj, dict)
-                                        and str(cp_obj.get("map_file_name") or "").strip().lower() == t_map_fn.strip().lower()
-                                        and isinstance(cp_obj.get("map_frames"), list)
-                                        and cp_obj["map_frames"]
-                                    ):
-                                        cp_frames_hint = cp_obj["map_frames"]
+                            cp_f_chk = get_bundle_maps_dir() / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                            if cp_f_chk.exists():
+                                cp_obj = json.loads(cp_f_chk.read_text(encoding="utf-8"))
+                                if (
+                                    isinstance(cp_obj, dict)
+                                    and str(cp_obj.get("map_file_name") or "").strip().lower() == t_map_fn.strip().lower()
+                                    and isinstance(cp_obj.get("map_frames"), list)
+                                    and cp_obj["map_frames"]
+                                ):
+                                    cp_frames_hint = cp_obj["map_frames"]
                         except Exception:
                             cp_frames_hint = None
 
@@ -959,56 +956,54 @@ class PartMetadataScanNode(BaseDagNode):
                         resume_eof_line_run: int = 0
                         if _map_matches_bundle_identity(opened_map_fn, bundle_id, bundle_name):
                             try:
-                                db_path_clr = getattr(db, "DB_PATH", None)
-                                if db_path_clr:
-                                    stale_snap = Path(db_path_clr).parent / "bundle_maps" / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
-                                    if stale_snap.exists():
-                                        should_unlink_stale = True
-                                        try:
-                                            prev_snap_chk = json.loads(stale_snap.read_text(encoding="utf-8"))
-                                            if is_bundle_map_snapshot_successfully_parsed(prev_snap_chk):
+                                stale_snap = get_bundle_maps_dir() / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                                if stale_snap.exists():
+                                    should_unlink_stale = True
+                                    try:
+                                        prev_snap_chk = json.loads(stale_snap.read_text(encoding="utf-8"))
+                                        if is_bundle_map_snapshot_successfully_parsed(prev_snap_chk):
+                                            should_unlink_stale = False
+                                        elif (
+                                            reuse_disk_map
+                                            and not force_rescan_map
+                                            and isinstance(prev_snap_chk, dict)
+                                            and str(prev_snap_chk.get("map_file_name") or "").strip().lower() == opened_map_fn.strip().lower()
+                                            and isinstance(prev_snap_chk.get("map_frames"), list)
+                                            and prev_snap_chk["map_frames"]
+                                        ):
+                                            valid_prev_frames = [
+                                                dict(pf)
+                                                for pf in prev_snap_chk["map_frames"]
+                                                if isinstance(pf, dict)
+                                                and int(pf.get("top_line") or 0) > 0
+                                                and int(pf.get("bottom_line") or pf.get("safe_bottom_line") or 0) >= int(pf.get("top_line") or 0)
+                                                and (not pf.get("file_path") or Path(str(pf["file_path"])).exists())
+                                            ]
+                                            if valid_prev_frames:
+                                                resume_partial_frames_run = valid_prev_frames
+                                                resume_eof_line_run = max(
+                                                    int(prev_snap_chk.get("map_eof_total_lines") or 0),
+                                                    int(prev_snap_chk.get("map_end_line") or 0),
+                                                )
                                                 should_unlink_stale = False
-                                            elif (
-                                                reuse_disk_map
-                                                and not force_rescan_map
-                                                and isinstance(prev_snap_chk, dict)
-                                                and str(prev_snap_chk.get("map_file_name") or "").strip().lower() == opened_map_fn.strip().lower()
-                                                and isinstance(prev_snap_chk.get("map_frames"), list)
-                                                and prev_snap_chk["map_frames"]
-                                            ):
-                                                valid_prev_frames = [
-                                                    dict(pf)
-                                                    for pf in prev_snap_chk["map_frames"]
-                                                    if isinstance(pf, dict)
-                                                    and int(pf.get("top_line") or 0) > 0
-                                                    and int(pf.get("bottom_line") or pf.get("safe_bottom_line") or 0) >= int(pf.get("top_line") or 0)
-                                                    and (not pf.get("file_path") or Path(str(pf["file_path"])).exists())
-                                                ]
-                                                if valid_prev_frames:
-                                                    resume_partial_frames_run = valid_prev_frames
-                                                    resume_eof_line_run = max(
-                                                        int(prev_snap_chk.get("map_eof_total_lines") or 0),
-                                                        int(prev_snap_chk.get("map_end_line") or 0),
-                                                    )
-                                                    should_unlink_stale = False
-                                                    actions_log.append(
-                                                        f"[Bundle Map] Preserving {len(valid_prev_frames)} verified partial map frame(s) "
-                                                        f"for '{opened_map_fn}' (EOF=L{resume_eof_line_run:,}) to close remaining gaps via arrowing UP/DOWN"
-                                                    )
-                                        except Exception:
-                                            should_unlink_stale = True
-                                        if should_unlink_stale:
-                                            stale_snap.unlink(missing_ok=True)
-                                    if not resume_partial_frames_run:
-                                        thumbs_dir = Path(__file__).resolve().parents[1] / "data" / "thumbnails"
-                                        if thumbs_dir.exists():
-                                            m_slug_clr = re.sub(r"[^a-z0-9]+", "_", opened_map_fn.lower()).strip("_")
-                                            if m_slug_clr:
-                                                for st_th in thumbs_dir.glob(f"p0_map_{m_slug_clr}_pg*.*"):
-                                                    try:
-                                                        st_th.unlink(missing_ok=True)
-                                                    except Exception:
-                                                        pass
+                                                actions_log.append(
+                                                    f"[Bundle Map] Preserving {len(valid_prev_frames)} verified partial map frame(s) "
+                                                    f"for '{opened_map_fn}' (EOF=L{resume_eof_line_run:,}) to close remaining gaps via arrowing UP/DOWN"
+                                                )
+                                    except Exception:
+                                        should_unlink_stale = True
+                                    if should_unlink_stale:
+                                        stale_snap.unlink(missing_ok=True)
+                                if not resume_partial_frames_run:
+                                    thumbs_dir = Path(__file__).resolve().parents[1] / "data" / "thumbnails"
+                                    if thumbs_dir.exists():
+                                        m_slug_clr = re.sub(r"[^a-z0-9]+", "_", opened_map_fn.lower()).strip("_")
+                                        if m_slug_clr:
+                                            for st_th in thumbs_dir.glob(f"p0_map_{m_slug_clr}_pg*.*"):
+                                                try:
+                                                    st_th.unlink(missing_ok=True)
+                                                except Exception:
+                                                    pass
                                 from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
                                 invalidate_bundle_map_summaries_cache()
                             except Exception:
@@ -1310,66 +1305,64 @@ class PartMetadataScanNode(BaseDagNode):
                         else:
                             eff_gap_cnt_snap = max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0))
                             eff_miss_cnt_snap = max(capture_missing_lines, int((partial_audit or {}).get("missing_lines_count") or 0))
-                        db_path_cfg = getattr(db, "DB_PATH", None)
-                        if db_path_cfg:
-                            maps_dir = Path(db_path_cfg).parent / "bundle_maps"
-                            maps_dir.mkdir(parents=True, exist_ok=True)
-                            snap_file = maps_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
-                            existing_valid_parts = False
-                            if snap_file.exists():
-                                try:
-                                    prev_snap = json.loads(snap_file.read_text(encoding="utf-8"))
-                                    if isinstance(prev_snap, dict) and isinstance(prev_snap.get("parts"), list) and len(prev_snap["parts"]) > 0:
-                                        existing_valid_parts = True
-                                except Exception:
-                                    pass
-                            if not existing_valid_parts:
-                                snap_file.write_text(
-                                    json.dumps(
-                                        {
-                                            "bundle_id": bundle_id,
-                                            "bundle_name": str(partial_hdr.get("projectName") or bundle_name),
-                                            "map_file_name": primary_map_file_name,
-                                            "map_files": [primary_map_file_name],
-                                            "captured_at": datetime.now().isoformat(),
-                                            "parse_mode": resolved_parse_mode or ("blocked_by_gaps" if ocr_blocked_by_gaps else "partial_capture_error"),
-                                            "ocr_lines_source": (
-                                                "blocked_by_gaps"
-                                                if (ocr_blocked_by_gaps and not all_ocr_map_lines)
-                                                else (ocr_lines_source if ocr_lines_source != "none" else "captured_ocr")
-                                            ),
-                                            "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
-                                            "gap_count": eff_gap_cnt_snap,
-                                            "capture_gap_count": eff_gap_cnt_snap,
-                                            "missing_lines_count": eff_miss_cnt_snap,
-                                            "gap_ranges": capture_gap_ranges[:40] or list((partial_audit or {}).get("missing_line_ranges") or []),
-                                            "reposition_count": reposition_count,
-                                            "surgical_fills_count": surgical_fills_count,
-                                            "pre_ocr_gate_passed": bool(pre_ocr_gate_passed and not ocr_blocked_by_gaps),
-                                            "ocr_blocked_by_gaps": bool(ocr_blocked_by_gaps),
-                                            "map_size_bytes": len(partial_stitched.encode("utf-8")) if partial_stitched else 0,
-                                            "map_start_line": map_start_line,
-                                            "map_end_line": map_end_line,
-                                            "map_eof_total_lines": map_eof_total_lines or map_end_line,
-                                            "stop_gate_triggered": stop_gate_triggered,
-                                            "stop_gate_reason": stop_gate_reason or "parse_failed",
-                                            "total_parts": int(partial_schema["totalParts"]),
-                                            "total_project_files": int(partial_schema["totalProjectFiles"]),
-                                            "total_size_bytes": int(partial_schema["totalSizeBytes"]),
-                                            "total_lines": int(partial_schema["totalLines"]),
-                                            "total_chars": int(partial_schema["totalChars"]),
-                                            "map_frames": all_map_frames,
-                                            "ocr_map_lines": all_ocr_map_lines,
-                                            "stitched_markdown": partial_stitched,
-                                            "raw_schema": partial_schema,
-                                            "parts": [],
-                                            "audit": partial_audit,
-                                        },
-                                        indent=2,
-                                    ),
-                                    encoding="utf-8",
-                                )
-                                invalidate_bundle_map_summaries_cache()
+                        maps_dir = get_bundle_maps_dir()
+                        maps_dir.mkdir(parents=True, exist_ok=True)
+                        snap_file = maps_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                        existing_valid_parts = False
+                        if snap_file.exists():
+                            try:
+                                prev_snap = json.loads(snap_file.read_text(encoding="utf-8"))
+                                if isinstance(prev_snap, dict) and isinstance(prev_snap.get("parts"), list) and len(prev_snap["parts"]) > 0:
+                                    existing_valid_parts = True
+                            except Exception:
+                                pass
+                        if not existing_valid_parts:
+                            snap_file.write_text(
+                                json.dumps(
+                                    {
+                                        "bundle_id": bundle_id,
+                                        "bundle_name": str(partial_hdr.get("projectName") or bundle_name),
+                                        "map_file_name": primary_map_file_name,
+                                        "map_files": [primary_map_file_name],
+                                        "captured_at": datetime.now().isoformat(),
+                                        "parse_mode": resolved_parse_mode or ("blocked_by_gaps" if ocr_blocked_by_gaps else "partial_capture_error"),
+                                        "ocr_lines_source": (
+                                            "blocked_by_gaps"
+                                            if (ocr_blocked_by_gaps and not all_ocr_map_lines)
+                                            else (ocr_lines_source if ocr_lines_source != "none" else "captured_ocr")
+                                        ),
+                                        "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                                        "gap_count": eff_gap_cnt_snap,
+                                        "capture_gap_count": eff_gap_cnt_snap,
+                                        "missing_lines_count": eff_miss_cnt_snap,
+                                        "gap_ranges": capture_gap_ranges[:40] or list((partial_audit or {}).get("missing_line_ranges") or []),
+                                        "reposition_count": reposition_count,
+                                        "surgical_fills_count": surgical_fills_count,
+                                        "pre_ocr_gate_passed": bool(pre_ocr_gate_passed and not ocr_blocked_by_gaps),
+                                        "ocr_blocked_by_gaps": bool(ocr_blocked_by_gaps),
+                                        "map_size_bytes": len(partial_stitched.encode("utf-8")) if partial_stitched else 0,
+                                        "map_start_line": map_start_line,
+                                        "map_end_line": map_end_line,
+                                        "map_eof_total_lines": map_eof_total_lines or map_end_line,
+                                        "stop_gate_triggered": stop_gate_triggered,
+                                        "stop_gate_reason": stop_gate_reason or "parse_failed",
+                                        "total_parts": int(partial_schema["totalParts"]),
+                                        "total_project_files": int(partial_schema["totalProjectFiles"]),
+                                        "total_size_bytes": int(partial_schema["totalSizeBytes"]),
+                                        "total_lines": int(partial_schema["totalLines"]),
+                                        "total_chars": int(partial_schema["totalChars"]),
+                                        "map_frames": all_map_frames,
+                                        "ocr_map_lines": all_ocr_map_lines,
+                                        "stitched_markdown": partial_stitched,
+                                        "raw_schema": partial_schema,
+                                        "parts": [],
+                                        "audit": partial_audit,
+                                    },
+                                    indent=2,
+                                ),
+                                encoding="utf-8",
+                            )
+                            invalidate_bundle_map_summaries_cache()
                     except Exception:
                         pass
 
@@ -1508,13 +1501,29 @@ class PartMetadataScanNode(BaseDagNode):
                 )
 
             map_snapshot_path = ""
+            snap_decl_total_parts = max(
+                int(merged_map.get("total_parts") or 0),
+                int((recreated_map_json or {}).get("totalParts") or 0),
+                len(parsed_parts),
+            )
+            snap_decl_total_files = max(
+                int(merged_map.get("total_project_files") or 0),
+                int((recreated_map_json or {}).get("totalProjectFiles") or 0),
+            )
+            snap_decl_total_bytes = max(
+                int(merged_map.get("total_size_bytes") or 0),
+                int((recreated_map_json or {}).get("totalSizeBytes") or 0),
+            )
+            snap_decl_total_lines = max(
+                int(merged_map.get("total_lines") or 0),
+                int((recreated_map_json or {}).get("totalLines") or 0),
+            )
+            snap_decl_total_chars = max(
+                int(merged_map.get("total_chars") or 0),
+                int((recreated_map_json or {}).get("totalChars") or 0),
+            )
             try:
-                db_path_cfg = getattr(db, "DB_PATH", None)
-                if db_path_cfg:
-                    maps_dir = Path(db_path_cfg).parent / "bundle_maps"
-                else:
-                    frames_dir_cfg = getattr(state, "FRAMES_DIR", None)
-                    maps_dir = (Path(frames_dir_cfg).parent / "bundle_maps") if frames_dir_cfg else (Path(__file__).resolve().parents[2] / "storage" / "bundle_maps")
+                maps_dir = get_bundle_maps_dir()
                 maps_dir.mkdir(parents=True, exist_ok=True)
                 snap_file = maps_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
                 snap_payload = {
@@ -1544,12 +1553,12 @@ class PartMetadataScanNode(BaseDagNode):
                     "map_end_line": map_end_line,
                     "stop_gate_triggered": stop_gate_triggered,
                     "stop_gate_reason": stop_gate_reason,
-                    "total_parts": int(merged_map.get("total_parts") or len(parsed_parts)),
-                    "total_project_files": int(merged_map.get("total_project_files") or 0),
-                    "total_size_kb": float(merged_map.get("total_size_kb") or 0.0),
-                    "total_size_bytes": int(merged_map.get("total_size_bytes") or 0),
-                    "total_lines": int(merged_map.get("total_lines") or 0),
-                    "total_chars": int(merged_map.get("total_chars") or 0),
+                    "total_parts": snap_decl_total_parts,
+                    "total_project_files": snap_decl_total_files,
+                    "total_size_kb": round(snap_decl_total_bytes / 1024.0, 2) if snap_decl_total_bytes > 0 else float(merged_map.get("total_size_kb") or 0.0),
+                    "total_size_bytes": snap_decl_total_bytes,
+                    "total_lines": snap_decl_total_lines,
+                    "total_chars": snap_decl_total_chars,
                     "map_frames": all_map_frames,
                     "ocr_map_lines": all_ocr_map_lines,
                     "stitched_markdown": stitched_markdown,
@@ -1559,6 +1568,17 @@ class PartMetadataScanNode(BaseDagNode):
                 }
                 snap_file.write_text(json.dumps(snap_payload, indent=2), encoding="utf-8")
                 snapshot_persisted_this_run = True
+                # Immediately clear `live_capturing` right after persisting the parsed `<bundle_id>_map.json`
+                # snapshot so UI map artifact polls never get `recreated_map_json = {}` during post-OCR DB hydration!
+                cur_bms_post_snap = state.multipart_bundle_state.get("bundle_map_summary")
+                if isinstance(cur_bms_post_snap, dict):
+                    cur_bms_post_snap["live_capturing"] = False
+                    cur_bms_post_snap["parse_mode"] = eff_parse_mode
+                    cur_bms_post_snap["stitched_lines_count"] = len(all_ocr_map_lines)
+                    cur_bms_post_snap["total_parts"] = snap_decl_total_parts
+                    cur_bms_post_snap["total_project_files"] = snap_decl_total_files
+                    cur_bms_post_snap["total_lines"] = snap_decl_total_lines
+                    cur_bms_post_snap["total_bundle_lines"] = snap_decl_total_lines
                 try:
                     from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
                     invalidate_bundle_map_summaries_cache()
@@ -1569,9 +1589,12 @@ class PartMetadataScanNode(BaseDagNode):
                     map_size_bytes = snap_file.stat().st_size
             except Exception as snap_err:
                 actions_log.append(f"[Bundle Map] Snapshot save note: {snap_err}")
+                cur_bms_post_err = state.multipart_bundle_state.get("bundle_map_summary")
+                if isinstance(cur_bms_post_err, dict) and cur_bms_post_err.get("live_capturing"):
+                    cur_bms_post_err["live_capturing"] = False
 
             # Merge parsed map parts with folder-discovered predetermined_parts (preserving tap_coords / status)
-            total_parts = max(int(merged_map.get("total_parts") or 0), len(parsed_parts), 1)
+            total_parts = max(snap_decl_total_parts, len(parsed_parts), 1)
             folder_by_fn = {
                 str(p.get("file_name") or "").strip().lower(): p
                 for p in existing_pred
@@ -1694,11 +1717,18 @@ class PartMetadataScanNode(BaseDagNode):
             # BEFORE chaining 0c -> 0d so that passing maps immediately run `master_registry_service`
             # diffing and auto-skip unchanged 100%-confirmed master files before `codescan_index_updated`!
             sum_files = sum(int(p.get("files_in_part") or 0) for p in hydrated_parts)
-            resolved_proj_files = max(int(merged_map.get("total_project_files") or 0), sum_files)
-            sum_size_kb = round(sum(float(p.get("part_size_kb") or 0.0) for p in hydrated_parts), 2)
-            sum_size_bytes = sum(int(p.get("part_size_bytes") or 0) for p in hydrated_parts)
-            sum_lines = sum(int(p.get("declared_lines") or 0) for p in hydrated_parts)
-            sum_chars = sum(int(p.get("declared_chars") or 0) for p in hydrated_parts)
+            resolved_proj_files = max(snap_decl_total_files, sum_files)
+            sum_size_bytes_parts = sum(int(p.get("part_size_bytes") or 0) for p in hydrated_parts)
+            sum_size_bytes = max(snap_decl_total_bytes, sum_size_bytes_parts)
+            sum_size_kb = (
+                round(sum_size_bytes / 1024.0, 2)
+                if sum_size_bytes > 0
+                else round(sum(float(p.get("part_size_kb") or 0.0) for p in hydrated_parts), 2)
+            )
+            sum_lines_parts = sum(int(p.get("declared_lines") or 0) for p in hydrated_parts)
+            sum_lines = max(snap_decl_total_lines, sum_lines_parts)
+            sum_chars_parts = sum(int(p.get("declared_chars") or 0) for p in hydrated_parts)
+            sum_chars = max(snap_decl_total_chars, sum_chars_parts)
             verified_cnt = sum(1 for p in hydrated_parts if p.get("header_verified"))
             failed_cnt = max(0, total_parts - verified_cnt)
 
@@ -2025,13 +2055,17 @@ class PartMetadataScanNode(BaseDagNode):
                 "stop_gate_reason": stop_gate_reason,
                 "parse_mode": eff_parse_mode,
                 "ocr_lines_source": ocr_lines_source,
+                "live_capturing": False,
                 "total_parts": total_parts,
                 "verified_parts_count": verified_cnt,
                 "failed_parts_count": failed_cnt,
                 "total_project_files": resolved_proj_files,
                 "total_bundle_size_kb": sum_size_kb,
                 "total_bundle_size_bytes": sum_size_bytes,
+                "total_size_bytes": sum_size_bytes,
+                "total_lines": sum_lines,
                 "total_bundle_lines": sum_lines,
+                "total_chars": sum_chars,
                 "total_bundle_chars": sum_chars,
                 "total_retries": total_retries,
                 "audit": audit_report,
@@ -2064,7 +2098,9 @@ class PartMetadataScanNode(BaseDagNode):
                 "sum_files_across_parts": sum_files,
                 "total_bundle_size_kb": sum_size_kb,
                 "total_bundle_size_bytes": sum_size_bytes,
+                "total_lines": sum_lines,
                 "total_bundle_lines": sum_lines,
+                "total_chars": sum_chars,
                 "total_bundle_chars": sum_chars,
                 "verified_headers_count": verified_cnt,
                 "all_parts_headers_read": bool(verified_cnt >= total_parts and total_parts > 0),
@@ -2279,34 +2315,32 @@ class PartMetadataScanNode(BaseDagNode):
                 and not state.was_bundle_deleted_since(bundle_name, run_started_at_mono)
             ):
                 try:
-                    db_path_fin = getattr(db, "DB_PATH", None)
-                    if db_path_fin:
-                        fin_dir = Path(db_path_fin).parent / "bundle_maps"
-                        fin_dir.mkdir(parents=True, exist_ok=True)
-                        fin_file = fin_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
-                        if not fin_file.exists():
-                            fin_file.write_text(
-                                json.dumps(
-                                    {
-                                        "bundle_id": bundle_id,
-                                        "bundle_name": bundle_name,
-                                        "map_file_name": live_captured_map_fn,
-                                        "map_files": [live_captured_map_fn],
-                                        "captured_at": datetime.now().isoformat(),
-                                        "parse_mode": "partial_live_capture",
-                                        "ocr_lines_source": "unscanned_captures",
-                                        "map_frames_captured": len(live_captured_frames_ref),
-                                        "map_eof_total_lines": int(live_captured_eof_lines or 0),
-                                        "total_parts": initial_total_parts,
-                                        "map_frames": live_captured_frames_ref,
-                                        "parts": [],
-                                    },
-                                    indent=2,
-                                ),
-                                encoding="utf-8",
-                            )
-                            from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
-                            invalidate_bundle_map_summaries_cache()
+                    fin_dir = get_bundle_maps_dir()
+                    fin_dir.mkdir(parents=True, exist_ok=True)
+                    fin_file = fin_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                    if not fin_file.exists():
+                        fin_file.write_text(
+                            json.dumps(
+                                {
+                                    "bundle_id": bundle_id,
+                                    "bundle_name": bundle_name,
+                                    "map_file_name": live_captured_map_fn,
+                                    "map_files": [live_captured_map_fn],
+                                    "captured_at": datetime.now().isoformat(),
+                                    "parse_mode": "partial_live_capture",
+                                    "ocr_lines_source": "unscanned_captures",
+                                    "map_frames_captured": len(live_captured_frames_ref),
+                                    "map_eof_total_lines": int(live_captured_eof_lines or 0),
+                                    "total_parts": initial_total_parts,
+                                    "map_frames": live_captured_frames_ref,
+                                    "parts": [],
+                                },
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
+                        from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                        invalidate_bundle_map_summaries_cache()
                 except Exception:
                     pass
 

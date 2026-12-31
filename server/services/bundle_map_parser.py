@@ -73,11 +73,15 @@ CODESCAN_MAP_END_RE = re.compile(
     re.IGNORECASE,
 )
 
-_RE_MAP_JSON_FENCE_OPEN = re.compile(r"^\s*`{2,4}\s*(?:json|jsonc)?\s*$", re.IGNORECASE)
-_RE_MAP_JSON_FENCE_CLOSE = re.compile(r"^\s*`{2,4}\s*$")
+_RE_MAP_JSON_FENCE_OPEN = re.compile(
+    r"^\s*(?:(?:`{2,4}|'{3,4}|\"{3,4})\s*(?:json|jsonc)?|(?:''|\"\")\s*(?:json|jsonc))\s*$",
+    re.IGNORECASE,
+)
+_RE_MAP_JSON_FENCE_CLOSE = re.compile(r"^\s*(?:`{2,4}|'{3,4}|\"{3,4})\s*$")
+_RE_STRAY_OFFLINE_LINE = re.compile(r"^\s*[•·\-–—*]?\s*offline\s*[.,;:]?\s*$", re.IGNORECASE)
 _RE_LEADING_GUTTER_ON_JSON = re.compile(r"^\s*\d{1,6}\s+(?=[{\[\]\"'}`])")
 _RE_OCR_NUMERIC_VAL = re.compile(
-    r'(":\s*)([\-+]?[\doOlI|]+(?:\.[\doOlI|]+)?)(\s*[,}\]\r\n])'
+    r'(":\s*)([\-+]?[\doOlI|SsBgqZ]+(?:\.[\doOlI|SsBgqZ]+)?)(\s*(?:[,}\]\r\n]|$|\.(?=\s*$)|[,.:;\'"]{2,}(?=\s*$)))'
 )
 _RE_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 _RE_SEMICOLON_LINE_END = re.compile(r";\s*$", re.MULTILINE)
@@ -88,7 +92,19 @@ _RE_MISSING_COMMA_BETWEEN_PROPS = re.compile(
 _RE_MISSING_COMMA_BETWEEN_OBJS = re.compile(r"\}\s*\n(\s*\{)")
 _RE_SIZE_LABEL = re.compile(r"([\d,]+(?:\.\d+)?)\s*(MB|KB|B)\b", re.IGNORECASE)
 _RE_PART_RATIO = re.compile(r"(\d+)\s*(?:of|/)\s*(\d+)", re.IGNORECASE)
-_OCR_DIGIT_FIX = str.maketrans({"o": "0", "O": "0", "l": "1", "I": "1", "|": "1"})
+_OCR_DIGIT_FIX = str.maketrans({
+    "o": "0",
+    "O": "0",
+    "l": "1",
+    "I": "1",
+    "|": "1",
+    "S": "5",
+    "s": "5",
+    "B": "8",
+    "g": "8",
+    "q": "9",
+    "Z": "2",
+})
 _SMART_PUNCT_FIX = str.maketrans({
     "\u201c": '"',
     "\u201d": '"',
@@ -96,6 +112,19 @@ _SMART_PUNCT_FIX = str.maketrans({
     "\u2019": "'",
     "\uff02": '"',
     "\uff07": "'",
+    "\uff08": "(",
+    "\uff09": ")",
+    "\uff0e": ".",
+    "\uff10": "0",
+    "\uff11": "1",
+    "\uff12": "2",
+    "\uff13": "3",
+    "\uff14": "4",
+    "\uff15": "5",
+    "\uff16": "6",
+    "\uff17": "7",
+    "\uff18": "8",
+    "\uff19": "9",
     "\uff1a": ":",
     "\uff0c": ",",
     "\uff1b": ";",
@@ -122,7 +151,9 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return default
     if isinstance(val, (int, float)):
         return int(val)
-    s = str(val).strip().translate(_OCR_DIGIT_FIX).replace(",", "")
+    s = str(val).strip().translate(_SMART_PUNCT_FIX).replace(",", "")
+    if re.fullmatch(r"[+-]?[\doOlI|SsBgqZ]+(?:\.[\doOlI|SsBgqZ]+)?", s):
+        s = s.translate(_OCR_DIGIT_FIX)
     m = re.search(r"-?\d+", s)
     if not m:
         return default
@@ -137,7 +168,9 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
     if isinstance(val, (int, float)):
         return float(val)
-    s = str(val).strip().translate(_OCR_DIGIT_FIX).replace(",", "")
+    s = str(val).strip().translate(_SMART_PUNCT_FIX).replace(",", "")
+    if re.fullmatch(r"[+-]?[\doOlI|SsBgqZ]+(?:\.[\doOlI|SsBgqZ]+)?", s):
+        s = s.translate(_OCR_DIGIT_FIX)
     m = re.search(r"-?\d+(?:\.\d+)?", s)
     if not m:
         return default
@@ -186,6 +219,14 @@ def _repair_unescaped_backslashes_in_json(text: str) -> str:
             continue
 
         # Inside a JSON double-quoted string literal
+        if ch == "\n":
+            # Raw newlines cannot appear inside a JSON string; prevent an unclosed
+            # literal on one OCR line from inverting `in_string` for the rest of the doc.
+            in_string = False
+            out.append(ch)
+            i += 1
+            continue
+
         if ch == '"':
             in_string = False
             out.append(ch)
@@ -198,7 +239,36 @@ def _repair_unescaped_backslashes_in_json(text: str) -> str:
                 i += 1
                 continue
             nxt = text[i + 1]
-            if nxt in ("\\", '"', "/"):
+            if nxt == '"':
+                eol = text.find("\n", i + 2)
+                rest_of_line = text[i + 2 : eol] if eol >= 0 else text[i + 2 :]
+                rest_stripped = rest_of_line.lstrip(" \t\r")
+                rem_quotes = 0
+                k = 0
+                while k < len(rest_of_line):
+                    if rest_of_line[k] == "\\":
+                        k += 2
+                        continue
+                    if rest_of_line[k] == '"':
+                        rem_quotes += 1
+                    k += 1
+                # A single trailing backslash immediately before the string's closing quote
+                # (no closing quote remaining on this line, or even count followed by a JSON
+                # delimiter) must be escaped as `\\"` and close the string cleanly!
+                if rem_quotes == 0 or (
+                    rem_quotes % 2 == 0
+                    and (not rest_stripped or rest_stripped[0] in (",", "}", "]", ":"))
+                ):
+                    out.append("\\\\")
+                    out.append('"')
+                    in_string = False
+                    i += 2
+                    continue
+                out.append("\\")
+                out.append('"')
+                i += 2
+                continue
+            if nxt in ("\\", "/"):
                 out.append("\\")
                 out.append(nxt)
                 i += 2
@@ -236,8 +306,21 @@ _RE_MISSING_COLON_KV_LINE = re.compile(
     r'totalSize|totalSizeBytes|totalPartFileBytes|totalLines|totalChars|parts|fileName|part|'
     r'partIndex|filesInPart|partSize|partSizeBytes|partFileBytes|partTotalLines|partTotalChars|'
     r'directoryStructure|path|files|name|startLine|endLine|code_scan_index|#|lines|bytes|'
-    r'folderSlug|techStack|techStackFolder)")\s+([\-+]?[\doOlI|]+[,.:;]?|".*|[\[\{].*)$'
+    r'folderSlug|techStack|techStackFolder)")\s+([\-+]?[\doOlI|SsBgqZ]+[,.:;]?|".*|[\[\{].*)$'
 )
+_RE_BARE_PATH_KV_LINE = re.compile(r'^(\s*)"path"\s*:\s*,?\s*$')
+_RE_MISSING_OPEN_QUOTE_STRING_VAL = re.compile(
+    r'^(\s*"[^"\r\n]+"\s*:\s*)([^"\[\{\s][^"\r\n]*)("\s*[,.:;]?)\s*$'
+)
+_RE_UNQUOTED_KNOWN_STRING_VAL = re.compile(
+    r'^(\s*"(?:schemaVersion|projectName|generatedBy|generatedAt|totalSize|fileName|part|partSize|path|name)"\s*:\s*)([^"\[\{\s][^"\r\n]*?)\s*([,.:;]?)\s*$'
+)
+_RE_PROJ_NAME_KV_LINE = re.compile(r'^\s*"projectName"\s*:\s*"([^"]+)"')
+_RE_DIR_STRUCT_START_LINE = re.compile(r'^\s*"(?:directoryStructure|directory_structure)"\s*:\s*\[')
+_RE_PART_FILENAME_LINE = re.compile(r'^\s*"(?:fileName|file_name)"\s*:')
+_RE_CSI_START_LINE = re.compile(r'^\s*"(?:code_scan_index|codeScanIndex)"\s*:\s*\{')
+_RE_NAME_KV_LINE = re.compile(r'^\s*"name"\s*:\s*"([^"]+)"')
+_RE_PATH_KV_LINE = re.compile(r'^\s*"path"\s*:\s*"([^"]*)"')
 _RE_MID_STRING_QUOTE_SPLIT = re.compile(
     r'^(\s*"(?:path|name|fileName)"\s*:\s*")([^"]*?)"\s*[,.:;]\s+([^"]+)"\s*([,.:;]?)\s*$'
 )
@@ -249,31 +332,89 @@ _RE_NUM_BAD_EOL_PERIOD = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*-?\d+)(?:\.|[,.:;\'
 _RE_UNCLOSED_STRING_LINE = re.compile(r'^(\s*"(?:path|name|fileName|projectName|generatedBy|generatedAt|totalSize|part|partSize)"\s*:\s*"[^"\r\n]+)$')
 
 
-def repair_ocr_json_text(raw_json: str) -> str:
+def _fix_ocr_numeric_val_match(m: re.Match) -> str:
+    val_tok = m.group(2)
+    core = val_tok.lstrip("+-").replace(".", "")
+    if not core:
+        return m.group(0)
+    if (
+        any(c.isdigit() for c in core)
+        or val_tok in ("l", "I", "O", "o", "|", "S", "s", "B", "g", "q", "Z")
+        or (len(core) <= 4 and all(c in "oOlI|" for c in core))
+    ):
+        fixed = val_tok.translate(_OCR_DIGIT_FIX)
+        return f"{m.group(1)}{fixed}{m.group(3)}"
+    return m.group(0)
+
+
+def repair_ocr_json_text(raw_json: str, *, default_project_name: str = "") -> str:
     """
     Repairs common OCR artifacts in pretty-printed JSON captured from Teams Markdown editor:
-      - Smart quotes / fullwidth punctuation
-      - Stray leading gutter line numbers on JSON lines
+      - Smart quotes / fullwidth punctuation & digits
+      - Stray leading gutter line numbers, non-JSON `Offline` lines, and OCR'd fence lines
       - Missing colons after canonical JSON keys (`"#" 111.` -> `"#": 111,`, `"#" 31,` -> `"#": 31,`)
+      - Bare value-less `"path":` lines reconstructed deterministically from `projectName` / dir `"path"` / file `"name"`
+      - Missing opening quote on string values (`"path": CommonUI/src/.../foo.tsx",`)
       - Mid-string premature `", ` splits on wrapped `"path"` values (`".../custom-", handlers/a.ts",`)
       - Misread trailing `":`, `";`, or `".` instead of `",` on string/numeric lines
       - Truncated unclosed string literals missing closing `",`
-      - Unescaped Windows backslashes inside string literals
-      - OCR digit confusions (`l`, `I`, `O`, `|`) inside numeric property values
+      - Unescaped Windows backslashes (including trailing `\` before closing `"`) inside string literals
+      - OCR digit confusions (`l`, `I`, `O`, `|`, `S`, `s`, `B`, `g`, `q`, `Z`) inside numeric property values
       - Trailing commas, stray line-end semicolons, and missing commas between lines
     """
     if not raw_json:
         return ""
     cleaned_lines: List[str] = []
+    cur_project_name = str(default_project_name or "").strip()
+    cur_dir_path = ""
+    cur_file_name = ""
+    in_csi = False
+
     for raw_ln in raw_json.splitlines():
         ln = raw_ln.translate(_SMART_PUNCT_FIX)
         ln = _RE_LEADING_GUTTER_ON_JSON.sub("", ln)
-        if _RE_MAP_JSON_FENCE_OPEN.match(ln) or _RE_MAP_JSON_FENCE_CLOSE.match(ln):
+        if (
+            _RE_MAP_JSON_FENCE_OPEN.match(ln)
+            or _RE_MAP_JSON_FENCE_CLOSE.match(ln)
+            or _RE_STRAY_OFFLINE_LINE.match(ln)
+        ):
             continue
         # Repair missing colon after canonical JSON key (`"#" 111.`, `"#" 31,`, etc.)
         m_nc = _RE_MISSING_COLON_KV_LINE.match(ln)
         if m_nc:
             ln = f"{m_nc.group(1)}: {m_nc.group(2)}"
+        # Schema-aware reconstruction for bare value-less `"path":` lines (`"path":` / `"path":,`)
+        m_bp = _RE_BARE_PATH_KV_LINE.match(ln)
+        if m_bp:
+            indent = m_bp.group(1)
+            if in_csi:
+                if cur_file_name:
+                    rel_p = (
+                        f"{cur_dir_path}/{cur_file_name}"
+                        if (cur_dir_path and cur_dir_path not in (".", "Root"))
+                        else cur_file_name
+                    )
+                else:
+                    rel_p = cur_dir_path
+                if rel_p and cur_project_name and not (
+                    rel_p.lower().startswith(cur_project_name.lower() + "/")
+                    or rel_p.lower() == cur_project_name.lower()
+                ):
+                    full_p = f"{cur_project_name}/{rel_p}"
+                else:
+                    full_p = rel_p
+                full_p = re.sub(r"/+", "/", full_p) if full_p else ""
+                ln = f'{indent}"path": {json.dumps(full_p)},'
+            else:
+                ln = f'{indent}"path": {json.dumps(cur_dir_path or ".")},'
+        # Repair missing opening quote on string values (e.g. `"path": CommonUI/src/.../foo.tsx",`)
+        m_moq = _RE_MISSING_OPEN_QUOTE_STRING_VAL.match(ln)
+        if m_moq:
+            ln = f'{m_moq.group(1)}"{m_moq.group(2)}{m_moq.group(3)}'
+        else:
+            m_uqs = _RE_UNQUOTED_KNOWN_STRING_VAL.match(ln)
+            if m_uqs and m_uqs.group(2).strip().lower() not in ("null", "true", "false"):
+                ln = f'{m_uqs.group(1)}"{m_uqs.group(2).strip()}"{m_uqs.group(3)}'
         # Repair mid-string premature `", ` split on wrapped path lines
         m_ms = _RE_MID_STRING_QUOTE_SPLIT.match(ln)
         if m_ms:
@@ -288,6 +429,8 @@ def repair_ocr_json_text(raw_json: str) -> str:
             m_tj = _RE_STRING_TRAILING_OCR_JUNK.match(ln)
             if m_tj and m_tj.group(2).strip() not in ("", ","):
                 ln = f"{m_tj.group(1)},"
+        # Repair OCR digit confusions BEFORE checking trailing `.` on numeric lines (`"#": 11l.` -> `"#": 111,`)
+        ln = _RE_OCR_NUMERIC_VAL.sub(_fix_ocr_numeric_val_match, ln)
         # Repair trailing `.` or corrupted multi-punct instead of `,` on integer values (`"#": 111.`)
         m_np = _RE_NUM_BAD_EOL_PERIOD.match(ln)
         if m_np:
@@ -296,6 +439,45 @@ def repair_ocr_json_text(raw_json: str) -> str:
         m_uc = _RE_UNCLOSED_STRING_LINE.match(ln)
         if m_uc:
             ln = f'{m_uc.group(1)}",'
+
+        # Track schema context (`projectName`, `directoryStructure[].path`, `files[].name`, `code_scan_index`)
+        s_trk = ln.strip()
+        m_proj = _RE_PROJ_NAME_KV_LINE.match(ln)
+        if m_proj:
+            cur_project_name = m_proj.group(1).strip()
+        elif _RE_PART_FILENAME_LINE.match(ln) or _RE_DIR_STRUCT_START_LINE.match(ln):
+            in_csi = False
+            cur_dir_path = ""
+            cur_file_name = ""
+        elif _RE_CSI_START_LINE.match(ln):
+            in_csi = True
+        elif s_trk in ("}", "},"):
+            if in_csi:
+                in_csi = False
+            else:
+                cur_file_name = ""
+        elif s_trk == "{" and not in_csi:
+            cur_file_name = ""
+        elif not in_csi:
+            m_nm = _RE_NAME_KV_LINE.match(ln)
+            if m_nm:
+                cur_file_name = m_nm.group(1).strip()
+            else:
+                m_dp = _RE_PATH_KV_LINE.match(ln)
+                if m_dp:
+                    cur_dir_path = m_dp.group(1).strip().strip("/")
+        elif not cur_project_name:
+            m_cp = _RE_PATH_KV_LINE.match(ln)
+            if m_cp:
+                cp_val = m_cp.group(1).strip().strip("/")
+                expected_tail = (
+                    f"/{cur_dir_path}/{cur_file_name}"
+                    if (cur_dir_path and cur_dir_path not in (".", "Root") and cur_file_name)
+                    else (f"/{cur_file_name}" if cur_file_name else "")
+                )
+                if expected_tail and cp_val.lower().endswith(expected_tail.lower()) and len(cp_val) > len(expected_tail):
+                    cur_project_name = cp_val[: len(cp_val) - len(expected_tail)].strip("/")
+
         cleaned_lines.append(ln)
     text = "\n".join(cleaned_lines).strip()
     if not text:
@@ -309,15 +491,7 @@ def repair_ocr_json_text(raw_json: str) -> str:
 
     text = _repair_unescaped_backslashes_in_json(text)
     text = _RE_SEMICOLON_LINE_END.sub(",", text)
-
-    def _fix_num_match(m: re.Match) -> str:
-        val_tok = m.group(2)
-        if any(c.isdigit() for c in val_tok) or val_tok in ("l", "I", "O", "o", "|"):
-            fixed = val_tok.translate(_OCR_DIGIT_FIX)
-            return f"{m.group(1)}{fixed}{m.group(3)}"
-        return m.group(0)
-
-    text = _RE_OCR_NUMERIC_VAL.sub(_fix_num_match, text)
+    text = _RE_OCR_NUMERIC_VAL.sub(_fix_ocr_numeric_val_match, text)
     text = _RE_MISSING_COMMA_BETWEEN_PROPS.sub(r"\1,\n\2", text)
     text = _RE_MISSING_COMMA_BETWEEN_OBJS.sub(r"},\n\1", text)
     text = _RE_TRAILING_COMMA.sub(r"\1", text)
@@ -360,6 +534,7 @@ def _extract_balanced_objects_from_parts_array(text: str) -> List[Dict[str, Any]
     m_parts = re.search(r'"parts"\s*:\s*\[', text)
     if not m_parts:
         return []
+    hdr_proj = str(_extract_top_level_map_header_fields(text).get("projectName") or "").strip()
     start_idx = m_parts.end()
     n = len(text)
     i = start_idx
@@ -372,7 +547,10 @@ def _extract_balanced_objects_from_parts_array(text: str) -> List[Dict[str, Any]
     while i < n:
         ch = text[i]
         if in_str:
-            if escape:
+            if ch == "\n":
+                in_str = False
+                escape = False
+            elif escape:
                 escape = False
             elif ch == "\\":
                 escape = True
@@ -388,20 +566,26 @@ def _extract_balanced_objects_from_parts_array(text: str) -> List[Dict[str, Any]
                 obj_start = i
             depth += 1
         elif ch == "}":
-            depth -= 1
+            depth = max(0, depth - 1)
             if depth == 0 and obj_start >= 0:
                 snippet = text[obj_start : i + 1]
+                parsed_part: Any = None
                 try:
                     parsed_part = json.loads(snippet)
-                    if isinstance(parsed_part, dict) and (
-                        parsed_part.get("fileName")
-                        or parsed_part.get("file_name")
-                        or parsed_part.get("partIndex")
-                        or parsed_part.get("part_index")
-                    ):
-                        recovered.append(parsed_part)
                 except Exception:
-                    pass
+                    try:
+                        repaired_snippet = repair_ocr_json_text(snippet, default_project_name=hdr_proj)
+                        if repaired_snippet:
+                            parsed_part = json.loads(repaired_snippet)
+                    except Exception:
+                        parsed_part = None
+                if isinstance(parsed_part, dict) and (
+                    parsed_part.get("fileName")
+                    or parsed_part.get("file_name")
+                    or parsed_part.get("partIndex")
+                    or parsed_part.get("part_index")
+                ):
+                    recovered.append(parsed_part)
                 obj_start = -1
         elif ch == "]" and depth == 0:
             break
@@ -1223,8 +1407,12 @@ def parse_bundle_map_markdown(
                 json_lines = joined_all[fb : lb + 1].splitlines()
 
     raw_json_block = "\n".join(json_lines).strip()
-    # Strip optional ```json ... ``` wrapper
-    fence_m = re.match(r"^`{2,4}(?:json|jsonc)?\s*\r?\n([\s\S]*?)\r?\n`{2,4}\s*$", raw_json_block, re.IGNORECASE)
+    # Strip optional ```json ... ``` (or OCR'd '''json / """json) wrapper
+    fence_m = re.match(
+        r"^(?:`{2,4}|'{2,4}|\"{2,4})(?:json|jsonc)?\s*\r?\n([\s\S]*?)\r?\n(?:`{2,4}|'{3,4}|\"{3,4})\s*$",
+        raw_json_block,
+        re.IGNORECASE,
+    )
     if fence_m:
         raw_json_block = fence_m.group(1).strip()
 
@@ -1474,7 +1662,48 @@ def merge_parsed_bundle_maps(
             unified_parts.append(item)
 
     unified_parts.sort(key=lambda p: int(p.get("part_number") or 0))
-    tot_parts = len(unified_parts)
+
+    # Preserve declared root schema totals across all parsed maps so partial recovery
+    # never overwrites declared totals (e.g. 9 -> 7 parts or 150,255 -> truncated lines)!
+    declared_total_parts = 0
+    declared_proj_files = 0
+    declared_size_bytes = 0
+    declared_file_bytes = 0
+    declared_lines = 0
+    declared_chars = 0
+    for pm in valid_maps:
+        pm_schema = pm.get("schema") or pm.get("raw_schema")
+        if not isinstance(pm_schema, dict):
+            pm_schema = {}
+        pm_parts_len = len(pm.get("parts") or [])
+        declared_total_parts += max(
+            _safe_int(pm.get("total_parts"), 0),
+            _safe_int(pm_schema.get("totalParts", pm_schema.get("total_parts")), 0),
+            pm_parts_len,
+        )
+        declared_proj_files = max(
+            declared_proj_files,
+            _safe_int(pm.get("total_project_files"), 0),
+            _safe_int(pm_schema.get("totalProjectFiles", pm_schema.get("total_project_files")), 0),
+        )
+        declared_size_bytes += max(
+            _safe_int(pm.get("total_size_bytes"), 0),
+            _safe_int(pm_schema.get("totalSizeBytes", pm_schema.get("total_size_bytes")), 0),
+        )
+        declared_file_bytes += max(
+            _safe_int(pm.get("total_part_file_bytes"), 0),
+            _safe_int(pm_schema.get("totalPartFileBytes", pm_schema.get("total_part_file_bytes")), 0),
+        )
+        declared_lines += max(
+            _safe_int(pm.get("total_lines"), 0),
+            _safe_int(pm_schema.get("totalLines", pm_schema.get("total_lines")), 0),
+        )
+        declared_chars += max(
+            _safe_int(pm.get("total_chars"), 0),
+            _safe_int(pm_schema.get("totalChars", pm_schema.get("total_chars")), 0),
+        )
+
+    tot_parts = max(declared_total_parts, len(unified_parts))
     for pt in unified_parts:
         pt["total_parts"] = tot_parts
         pt["scope_label"] = f"MD {pt['part_number']} / {tot_parts}"
@@ -1483,12 +1712,16 @@ def merge_parsed_bundle_maps(
 
     sum_files = sum(int(p.get("files_in_part") or 0) for p in unified_parts)
     max_proj_files = max([int(p.get("total_project_files") or 0) for p in unified_parts] or [0])
-    resolved_proj_files = max(max_proj_files, sum_files)
+    resolved_proj_files = max(declared_proj_files, max_proj_files, sum_files)
     sum_size_bytes = sum(int(p.get("part_size_bytes") or 0) for p in unified_parts)
     sum_file_bytes = sum(int(p.get("part_file_bytes") or p.get("part_size_bytes") or 0) for p in unified_parts)
-    sum_size_kb = round(sum_size_bytes / 1024.0, 2)
+    resolved_size_bytes = max(declared_size_bytes, sum_size_bytes)
+    resolved_file_bytes = max(declared_file_bytes, sum_file_bytes, resolved_size_bytes)
+    resolved_size_kb = round(resolved_size_bytes / 1024.0, 2)
     sum_lines = sum(int(p.get("declared_lines") or 0) for p in unified_parts)
+    resolved_lines = max(declared_lines, sum_lines)
     sum_chars = sum(int(p.get("declared_chars") or 0) for p in unified_parts)
+    resolved_chars = max(declared_chars, sum_chars)
     verified_cnt = sum(1 for p in unified_parts if p.get("header_verified"))
 
     eff_bname = bundle_name or str(valid_maps[0].get("project_name") or "Bundle")
@@ -1502,11 +1735,11 @@ def merge_parsed_bundle_maps(
         "total_parts": tot_parts,
         "total_project_files": resolved_proj_files,
         "sum_files_across_parts": sum_files,
-        "total_bundle_size_kb": sum_size_kb,
-        "total_bundle_size_bytes": sum_size_bytes,
-        "total_part_file_bytes": sum_file_bytes,
-        "total_bundle_lines": sum_lines,
-        "total_bundle_chars": sum_chars,
+        "total_bundle_size_kb": resolved_size_kb,
+        "total_bundle_size_bytes": resolved_size_bytes,
+        "total_part_file_bytes": resolved_file_bytes,
+        "total_bundle_lines": resolved_lines,
+        "total_bundle_chars": resolved_chars,
         "verified_headers_count": verified_cnt,
         "all_parts_headers_read": bool(verified_cnt >= tot_parts and tot_parts > 0),
         "parts": unified_parts,
@@ -1529,12 +1762,12 @@ def merge_parsed_bundle_maps(
         "parts": unified_parts,
         "total_parts": tot_parts,
         "total_project_files": resolved_proj_files,
-        "total_size_kb": sum_size_kb,
-        "total_size_bytes": sum_size_bytes,
-        "total_lines": sum_lines,
-        "total_chars": sum_chars,
+        "total_size_kb": resolved_size_kb,
+        "total_size_bytes": resolved_size_bytes,
+        "total_lines": resolved_lines,
+        "total_chars": resolved_chars,
         "bundle_totals": bundle_totals,
-        "map_complete": all(bool(m.get("map_complete")) for m in valid_maps),
+        "map_complete": all(bool(m.get("map_complete")) for m in valid_maps) and len(unified_parts) >= tot_parts,
     }
 
 
@@ -1814,7 +2047,7 @@ def _load_matching_snapshot_json(
         parts_list = data.get("parts") or []
         audit_obj = data.get("audit") if isinstance(data.get("audit"), dict) else {}
         audit_passed = 1 if audit_obj.get("passed") else 0
-        tot_files = int((data.get("totals") or {}).get("total_project_files") or 0)
+        tot_files = int(data.get("total_project_files") or (data.get("totals") or {}).get("total_project_files") or 0)
         return (
             1 if (len(parts_list) > 0 or tot_files > 0) else 0,
             audit_passed,
@@ -2383,22 +2616,66 @@ def resolve_bundle_map_artifact(
         )
         for p in parts
     )
-    raw_schema = (snap_data or {}).get("raw_schema") or (snap_data or {}).get("recreated_map_json")
-    raw_schema_has_real_parts = bool(
-        isinstance(raw_schema, dict)
-        and isinstance(raw_schema.get("parts"), list)
-        and len(raw_schema["parts"]) > 0
-        and any(
-            isinstance(rp, dict)
-            and (
-                bool(rp.get("directoryStructure"))
-                or int(rp.get("filesInPart") or 0) > 0
-                or int(rp.get("partTotalLines") or 0) > 0
-            )
-            for rp in raw_schema["parts"]
+    snap_parts_have_real_content = any(
+        isinstance(p, dict)
+        and (
+            bool(p.get("codescan_index"))
+            or bool(p.get("directory_structure"))
+            or int(p.get("files_in_part") or 0) > 0
+            or int(p.get("declared_lines") or 0) > 0
+            or int(p.get("declared_chars") or 0) > 0
         )
+        for p in ((snap_data or {}).get("parts") or [])
     )
-    if (not live_capturing_now and not snap_is_pre_ocr_or_blocked) and (has_real_map_part_content or raw_schema_has_real_parts):
+    raw_schema = (snap_data or {}).get("raw_schema") or (snap_data or {}).get("recreated_map_json")
+
+    def _schema_has_real_parts(schema_cand: Any) -> bool:
+        return bool(
+            isinstance(schema_cand, dict)
+            and isinstance(schema_cand.get("parts"), list)
+            and len(schema_cand["parts"]) > 0
+            and any(
+                isinstance(rp, dict)
+                and (
+                    bool(rp.get("directoryStructure"))
+                    or int(rp.get("filesInPart") or 0) > 0
+                    or int(rp.get("partTotalLines") or 0) > 0
+                )
+                for rp in schema_cand["parts"]
+            )
+        )
+
+    snap_raw_schema_has_real_parts = _schema_has_real_parts(raw_schema)
+    raw_schema_has_real_parts = snap_raw_schema_has_real_parts
+
+    # Fallback to session DB `bundle_maps.raw_json` (`raw_schema`) if disk snapshot lacks `raw_schema`
+    if not raw_schema_has_real_parts and not snap_is_pre_ocr_or_blocked:
+        try:
+            from services.session_db_manager import session_db_manager
+            db_rec_bids = []
+            snap_bid = str((snap_data or {}).get("bundle_id") or "").strip()
+            if snap_bid:
+                db_rec_bids.append(snap_bid)
+            if bid and bid not in db_rec_bids:
+                db_rec_bids.append(bid)
+            for cand_bid in db_rec_bids:
+                db_map_rec = session_db_manager.get_bundle_map_record(bundle_id=cand_bid)
+                if isinstance(db_map_rec, dict) and _schema_has_real_parts(db_map_rec.get("raw_schema")):
+                    raw_schema = db_map_rec["raw_schema"]
+                    raw_schema_has_real_parts = True
+                    break
+        except Exception:
+            pass
+
+    snap_has_real_parsed_data = bool(snap_parts_have_real_content or snap_raw_schema_has_real_parts)
+    # Allow building `recreated_map_json` whenever real parsed snapshot/schema exists (never drop
+    # to `{}` during the post-OCR DB hydration window when `live_capturing_now` has not yet flipped).
+    # Only gate on `not live_capturing_now` when `snap_data` has NO real parsed parts/schema yet.
+    if (
+        (not snap_is_pre_ocr_or_blocked)
+        and (has_real_map_part_content or raw_schema_has_real_parts)
+        and (not live_capturing_now or snap_has_real_parsed_data)
+    ):
         recreated_map_json = build_recreated_map_json(
             project_name=str((snap_data or {}).get("bundle_name") or resolved_bname or "Bundle"),
             parts=parts,

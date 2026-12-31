@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import inspect
 import io
 import json
 import re
@@ -140,7 +141,7 @@ async def reocr_bundle_map_endpoint(
     map_file_name: Optional[str] = None,
 ):
     """
-    Re-runs the tuned precision `_map.md` OCR engine over all captured `p0_map_*.png`
+    Re-runs the tuned precision `_map.md` OCR engine over captured `p0_map_*.png`
     screenshots on disk for `bundle_id`, rebuilds `map.json`, executes the 8-check
     mathematical integrity audit, persists `<bundle_id>_map.json`, and hydrates SQLite parts.
     """
@@ -151,13 +152,24 @@ async def reocr_bundle_map_endpoint(
     eff_bname = str(bundle_name or body_dict.get("bundle_name") or "").strip()
     eff_mfn = str(map_file_name or body_dict.get("map_file_name") or "").strip()
     eff_hydrate = bool(body_dict.get("hydrate_sqlite", True))
+    eff_targeted_only = bool(body_dict.get("targeted_only", False))
+
+    reocr_kwargs: Dict[str, Any] = {"hydrate_sqlite": eff_hydrate}
+    try:
+        sig = inspect.signature(reocr_bundle_map_from_captured_frames)
+        if "targeted_only" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            reocr_kwargs["targeted_only"] = eff_targeted_only
+    except Exception:
+        pass
 
     reocr_res = await asyncio.to_thread(
         reocr_bundle_map_from_captured_frames,
         bundle_id,
         eff_bname,
         eff_mfn,
-        hydrate_sqlite=eff_hydrate,
+        **reocr_kwargs,
     )
     artifact = await asyncio.to_thread(
         resolve_bundle_map_artifact,
@@ -173,11 +185,13 @@ async def reocr_bundle_map_endpoint(
             })
     except Exception:
         pass
-    return {
+    resp_payload = {
         "status": reocr_res.get("status", "ok"),
         "reocr": reocr_res,
         "artifact": artifact,
     }
+    raw_json = await asyncio.to_thread(state.fast_json_dumps_safe, resp_payload)
+    return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/projects/active")
 async def get_active_project():
