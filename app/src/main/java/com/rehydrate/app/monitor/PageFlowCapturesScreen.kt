@@ -24,6 +24,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -55,6 +56,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -62,6 +64,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -792,7 +795,10 @@ fun PageFlowCapturesScreen(
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
     onDismissSkipBanner: () -> Unit,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
-    loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?
+    loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
+    suppressAutoLightbox: Boolean = false,
+    compactDesktopChrome: Boolean = false,
+    onFocusedFrameChanged: ((CapturedFramePreview?) -> Unit)? = null
 ) {
     val snapshot = state.recentCaptures
     val frames = snapshot.frames
@@ -810,9 +816,9 @@ fun PageFlowCapturesScreen(
     var expandHealthDetails by remember { mutableStateOf(false) }
     var gotoLineInput by remember(snapshot.source, snapshot.bundleId, snapshot.projectId) { mutableStateOf("") }
 
-    // Auto-open the targeted capture image + OCR inspector when opened via a stall alert link
-    LaunchedEffect(state.pendingLightboxOpenNonce, state.isLoadingCaptures, frames.size, snapshot.focusIndexInWindow) {
-        if (state.pendingLightboxOpenNonce != 0L && !state.isLoadingCaptures && frames.isNotEmpty()) {
+    // Auto-open the targeted capture image + OCR inspector when opened via a stall alert link (Phone view; Desktop mode displays OCR inline side-by-side!)
+    LaunchedEffect(state.pendingLightboxOpenNonce, state.isLoadingCaptures, frames.size, snapshot.focusIndexInWindow, suppressAutoLightbox) {
+        if (!suppressAutoLightbox && state.pendingLightboxOpenNonce != 0L && !state.isLoadingCaptures && frames.isNotEmpty()) {
             val idx = snapshot.focusIndexInWindow.coerceIn(0, frames.lastIndex)
             lightboxFrame = frames[idx]
             lightboxInitialMode = LightboxViewMode.IMAGE_OCR
@@ -845,247 +851,399 @@ fun PageFlowCapturesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+            .padding(horizontal = if (compactDesktopChrome) 6.dp else 10.dp, vertical = if (compactDesktopChrome) 4.dp else 5.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactDesktopChrome) 4.dp else 6.dp)
     ) {
-        // 1. Sleek Single-Card Context + Non-Clipping Source Switcher
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(MonitorPalette.Surface)
-                .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        val triggerGotoLine: () -> Unit = {
+            val parsed = gotoLineInput.trim().replace(",", "").toIntOrNull()
+            if (parsed != null && parsed > 0) {
+                onJumpCapturesToLine(parsed)
+                lightboxHighlightLine = parsed
+            }
+        }
+        val jumpAccent = if (snapshot.isMapCaptures) MonitorPalette.Amber else MonitorPalette.Cyan
+        val canJump = gotoLineInput.trim().toIntOrNull()?.let { it > 0 } == true
+        val dotCol = when {
+            isLiveMapStream && state.capturesPollingActive -> MonitorPalette.Amber
+            isLiveFollowActive && state.capturesPollingActive -> MonitorPalette.Emerald
+            isLiveFollowActive -> MonitorPalette.Amber
+            else -> MonitorPalette.Sky
+        }
+
+        if (compactDesktopChrome) {
+            // Ultra-compact single-row 34dp Desktop Studio Capture Toolbar (maximizes vertical image area!)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val dotCol = when {
-                        isLiveMapStream && state.capturesPollingActive -> MonitorPalette.Amber
-                        isLiveFollowActive && state.capturesPollingActive -> MonitorPalette.Emerald
-                        isLiveFollowActive -> MonitorPalette.Amber
-                        else -> MonitorPalette.Sky
-                    }
-                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotCol))
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                when {
-                                    isLiveMapStream && state.capturesPollingActive -> "LIVE _MAP.MD"
-                                    isLiveFollowActive && state.capturesPollingActive -> "LIVE"
-                                    isLiveFollowActive -> "PAUSED"
-                                    else -> "BROWSE"
-                                },
-                                color = dotCol,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            if (snapshot.totalFramesCount > 0) {
-                                Text(
-                                    "· ${fmtInt(snapshot.totalFramesCount)} pg",
-                                    color = MonitorPalette.TextSecondary,
-                                    fontSize = 9.5.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                            if (state.capturesLastSyncLabel.isNotBlank()) {
-                                Text(
-                                    "· ${state.capturesLastSyncLabel}",
-                                    color = MonitorPalette.TextMuted,
-                                    fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
-                        val subj = state.captureTarget.label.ifBlank {
-                            snapshot.partFileName.ifBlank {
-                                if (isLiveMapStream) effMapName.ifBlank { "${detail.projectName}_map.md" }
-                                else detail.partFileName.ifBlank { detail.projectName }
-                            }
-                        }
-                        Text(
-                            subj.ifBlank { "Select a source below" },
-                            color = MonitorPalette.TextPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (isLiveFollowActive) {
-                        IconButton(onClick = onTogglePollPaused, modifier = Modifier.size(28.dp)) {
-                            Icon(
-                                imageVector = if (state.capturesPollPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                contentDescription = if (state.capturesPollPaused) "Resume Polling" else "Pause Polling",
-                                tint = if (state.capturesPollPaused) MonitorPalette.Emerald else MonitorPalette.TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    IconButton(onClick = onRefreshNow, modifier = Modifier.size(28.dp)) {
-                        if (state.isLoadingCaptures) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(13.dp),
-                                strokeWidth = 2.dp,
-                                color = MonitorPalette.Cyan
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh Captures",
-                                tint = MonitorPalette.Cyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Concise, non-clipping Source Selector Chips
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                item(key = "chip_live") {
-                    val active = state.captureTarget.isLiveAuto
-                    SourceQuickChip(
-                        label = if (active) "Live" else "↺ Live",
-                        selected = active,
-                        accent = MonitorPalette.Emerald,
-                        onClick = onFollowLiveCaptures
-                    )
-                }
-                if (effBundleId.isNotBlank() || mapCountBadge > 0 || isLiveMapStream) {
-                    item(key = "chip_map") {
-                        val active = snapshot.isMapCaptures && state.captureTarget.source == "map"
-                        SourceQuickChip(
-                            label = if (mapCountBadge > 0) "_map (${fmtInt(mapCountBadge)})" else "_map.md",
-                            selected = active,
-                            accent = MonitorPalette.Amber,
-                            icon = Icons.Default.Map,
-                            onClick = {
-                                onBrowseMapCaptures(
-                                    effBundleId,
-                                    effMapName,
-                                    effMapName.ifBlank { "${detail.projectName}_map.md" }
-                                )
-                            }
-                        )
-                    }
-                }
-                if (detail.projectId.isNotBlank()) {
-                    item(key = "chip_part") {
-                        val active = !snapshot.isMapCaptures && state.captureTarget.source == "part" && state.captureTarget.projectId == detail.projectId
-                        SourceQuickChip(
-                            label = buildString {
-                                append("Pt ${detail.partNumber}")
-                                if (partCountBadge > 0) append(" (${fmtInt(partCountBadge)})")
-                            },
-                            selected = active,
-                            accent = MonitorPalette.Cyan,
-                            icon = Icons.Default.Description,
-                            onClick = {
-                                onBrowsePartCaptures(
-                                    detail.projectId,
-                                    effBundleId,
-                                    detail.partFileName.ifBlank { detail.partLabel },
-                                    null
-                                )
-                            }
-                        )
-                    }
-                }
-                item(key = "chip_projects") {
-                    SourceQuickChip(
-                        label = "Files",
-                        selected = false,
-                        accent = MonitorPalette.Violet,
-                        icon = Icons.Default.FolderOpen,
-                        onClick = onOpenProjectsBrowser
-                    )
-                }
-            }
-
-            // Compact Go-to-Line # bar (works for both `_map.md` and part captures!)
-            val triggerGotoLine: () -> Unit = {
-                val parsed = gotoLineInput.trim().replace(",", "").toIntOrNull()
-                if (parsed != null && parsed > 0) {
-                    onJumpCapturesToLine(parsed)
-                    lightboxHighlightLine = parsed
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MonitorPalette.Surface)
+                    .border(1.dp, MonitorPalette.Border, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                OutlinedTextField(
-                    value = gotoLineInput,
-                    onValueChange = { next -> gotoLineInput = next.filter { it.isDigit() } },
-                    placeholder = {
-                        Text(
-                            if (snapshot.targetTotalLines > 0) "Jump to line # (1–${fmtInt(snapshot.targetTotalLines)})"
-                            else "Jump to line #",
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MonitorPalette.TextMuted
+                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotCol))
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "dchip_live") {
+                        val active = state.captureTarget.isLiveAuto
+                        SourceQuickChip(
+                            label = if (active) "Live" else "↺ Live",
+                            selected = active,
+                            accent = MonitorPalette.Emerald,
+                            compact = true,
+                            onClick = onFollowLiveCaptures
                         )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Go
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { triggerGotoLine() }),
-                    textStyle = LocalTextStyle.current.copy(
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MonitorPalette.TextPrimary
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = if (snapshot.isMapCaptures) MonitorPalette.Amber else MonitorPalette.Cyan,
-                        unfocusedBorderColor = MonitorPalette.BorderBright,
-                        focusedContainerColor = MonitorPalette.SurfaceInset,
-                        unfocusedContainerColor = MonitorPalette.SurfaceInset
-                    ),
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
-                )
-                val canJump = gotoLineInput.trim().toIntOrNull()?.let { it > 0 } == true
-                val jumpAccent = if (snapshot.isMapCaptures) MonitorPalette.Amber else MonitorPalette.Cyan
+                    }
+                    if (effBundleId.isNotBlank() || mapCountBadge > 0 || isLiveMapStream) {
+                        item(key = "dchip_map") {
+                            val active = snapshot.isMapCaptures && state.captureTarget.source == "map"
+                            SourceQuickChip(
+                                label = if (mapCountBadge > 0) "_map (${fmtInt(mapCountBadge)})" else "_map.md",
+                                selected = active,
+                                accent = MonitorPalette.Amber,
+                                icon = Icons.Default.Map,
+                                compact = true,
+                                onClick = {
+                                    onBrowseMapCaptures(
+                                        effBundleId,
+                                        effMapName,
+                                        effMapName.ifBlank { "${detail.projectName}_map.md" }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    if (detail.projectId.isNotBlank()) {
+                        item(key = "dchip_part") {
+                            val active = !snapshot.isMapCaptures && state.captureTarget.source == "part" && state.captureTarget.projectId == detail.projectId
+                            SourceQuickChip(
+                                label = buildString {
+                                    append("Pt ${detail.partNumber}")
+                                    if (partCountBadge > 0) append(" (${fmtInt(partCountBadge)})")
+                                },
+                                selected = active,
+                                accent = MonitorPalette.Cyan,
+                                icon = Icons.Default.Description,
+                                compact = true,
+                                onClick = {
+                                    onBrowsePartCaptures(
+                                        detail.projectId,
+                                        effBundleId,
+                                        detail.partFileName.ifBlank { detail.partLabel },
+                                        null
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Inline compact Go-to-Line input + Go button
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .width(86.dp)
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(MonitorPalette.SurfaceInset)
+                        .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (gotoLineInput.isEmpty()) {
+                        Text(
+                            "Line #...",
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MonitorPalette.TextMuted,
+                            maxLines = 1
+                        )
+                    }
+                    BasicTextField(
+                        value = gotoLineInput,
+                        onValueChange = { next -> gotoLineInput = next.filter { it.isDigit() } },
+                        singleLine = true,
+                        cursorBrush = SolidColor(jumpAccent),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { triggerGotoLine() }),
+                        textStyle = TextStyle(fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, color = MonitorPalette.TextPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .background(if (canJump) jumpAccent.copy(alpha = 0.22f) else MonitorPalette.SurfaceInset)
-                        .border(1.dp, if (canJump) jumpAccent else MonitorPalette.Border, RoundedCornerShape(8.dp))
+                        .border(1.dp, if (canJump) jumpAccent else MonitorPalette.Border, RoundedCornerShape(5.dp))
                         .clickable(enabled = canJump) { triggerGotoLine() }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Go L#",
+                        "Go",
                         color = if (canJump) jumpAccent else MonitorPalette.TextMuted,
-                        fontSize = 10.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = FontFamily.Monospace
                     )
+                }
+                if (isLiveFollowActive) {
+                    IconButton(onClick = onTogglePollPaused, modifier = Modifier.size(22.dp)) {
+                        Icon(
+                            imageVector = if (state.capturesPollPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            contentDescription = if (state.capturesPollPaused) "Resume Polling" else "Pause Polling",
+                            tint = if (state.capturesPollPaused) MonitorPalette.Emerald else MonitorPalette.TextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = onRefreshNow, modifier = Modifier.size(22.dp)) {
+                    if (state.isLoadingCaptures) {
+                        CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.8.dp, color = MonitorPalette.Cyan)
+                    } else {
+                        Icon(imageVector = Icons.Default.Refresh, contentDescription = "Refresh Captures", tint = MonitorPalette.Cyan, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        } else {
+            // 1. Phone Layout: Sleek Single-Card Context + Non-Clipping Source Switcher
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MonitorPalette.Surface)
+                    .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotCol))
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    when {
+                                        isLiveMapStream && state.capturesPollingActive -> "LIVE _MAP.MD"
+                                        isLiveFollowActive && state.capturesPollingActive -> "LIVE"
+                                        isLiveFollowActive -> "PAUSED"
+                                        else -> "BROWSE"
+                                    },
+                                    color = dotCol,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                if (snapshot.totalFramesCount > 0) {
+                                    Text(
+                                        "· ${fmtInt(snapshot.totalFramesCount)} pg",
+                                        color = MonitorPalette.TextSecondary,
+                                        fontSize = 9.5.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                if (state.capturesLastSyncLabel.isNotBlank()) {
+                                    Text(
+                                        "· ${state.capturesLastSyncLabel}",
+                                        color = MonitorPalette.TextMuted,
+                                        fontSize = 9.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                            val subj = state.captureTarget.label.ifBlank {
+                                snapshot.partFileName.ifBlank {
+                                    if (isLiveMapStream) effMapName.ifBlank { "${detail.projectName}_map.md" }
+                                    else detail.partFileName.ifBlank { detail.projectName }
+                                }
+                            }
+                            Text(
+                                subj.ifBlank { "Select a source below" },
+                                color = MonitorPalette.TextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (isLiveFollowActive) {
+                            IconButton(onClick = onTogglePollPaused, modifier = Modifier.size(28.dp)) {
+                                Icon(
+                                    imageVector = if (state.capturesPollPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    contentDescription = if (state.capturesPollPaused) "Resume Polling" else "Pause Polling",
+                                    tint = if (state.capturesPollPaused) MonitorPalette.Emerald else MonitorPalette.TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onRefreshNow, modifier = Modifier.size(28.dp)) {
+                            if (state.isLoadingCaptures) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MonitorPalette.Cyan
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh Captures",
+                                    tint = MonitorPalette.Cyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Concise, non-clipping Source Selector Chips
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "chip_live") {
+                        val active = state.captureTarget.isLiveAuto
+                        SourceQuickChip(
+                            label = if (active) "Live" else "↺ Live",
+                            selected = active,
+                            accent = MonitorPalette.Emerald,
+                            onClick = onFollowLiveCaptures
+                        )
+                    }
+                    if (effBundleId.isNotBlank() || mapCountBadge > 0 || isLiveMapStream) {
+                        item(key = "chip_map") {
+                            val active = snapshot.isMapCaptures && state.captureTarget.source == "map"
+                            SourceQuickChip(
+                                label = if (mapCountBadge > 0) "_map (${fmtInt(mapCountBadge)})" else "_map.md",
+                                selected = active,
+                                accent = MonitorPalette.Amber,
+                                icon = Icons.Default.Map,
+                                onClick = {
+                                    onBrowseMapCaptures(
+                                        effBundleId,
+                                        effMapName,
+                                        effMapName.ifBlank { "${detail.projectName}_map.md" }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    if (detail.projectId.isNotBlank()) {
+                        item(key = "chip_part") {
+                            val active = !snapshot.isMapCaptures && state.captureTarget.source == "part" && state.captureTarget.projectId == detail.projectId
+                            SourceQuickChip(
+                                label = buildString {
+                                    append("Pt ${detail.partNumber}")
+                                    if (partCountBadge > 0) append(" (${fmtInt(partCountBadge)})")
+                                },
+                                selected = active,
+                                accent = MonitorPalette.Cyan,
+                                icon = Icons.Default.Description,
+                                onClick = {
+                                    onBrowsePartCaptures(
+                                        detail.projectId,
+                                        effBundleId,
+                                        detail.partFileName.ifBlank { detail.partLabel },
+                                        null
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    item(key = "chip_projects") {
+                        SourceQuickChip(
+                            label = "Files",
+                            selected = false,
+                            accent = MonitorPalette.Violet,
+                            icon = Icons.Default.FolderOpen,
+                            onClick = onOpenProjectsBrowser
+                        )
+                    }
+                }
+
+                // Compact 28dp Go-to-Line # bar (works for both `_map.md` and part captures!)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MonitorPalette.SurfaceInset)
+                            .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (gotoLineInput.isEmpty()) {
+                            Text(
+                                if (snapshot.targetTotalLines > 0) "Jump to line # (1–${fmtInt(snapshot.targetTotalLines)})"
+                                else "Jump to line #",
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MonitorPalette.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = gotoLineInput,
+                            onValueChange = { next -> gotoLineInput = next.filter { it.isDigit() } },
+                            singleLine = true,
+                            cursorBrush = SolidColor(jumpAccent),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Go
+                            ),
+                            keyboardActions = KeyboardActions(onGo = { triggerGotoLine() }),
+                            textStyle = TextStyle(
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MonitorPalette.TextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (canJump) jumpAccent.copy(alpha = 0.22f) else MonitorPalette.SurfaceInset)
+                            .border(1.dp, if (canJump) jumpAccent else MonitorPalette.Border, RoundedCornerShape(6.dp))
+                            .clickable(enabled = canJump) { triggerGotoLine() }
+                            .padding(horizontal = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Go L#",
+                            color = if (canJump) jumpAccent else MonitorPalette.TextMuted,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
             }
         }
@@ -1098,9 +1256,9 @@ fun PageFlowCapturesScreen(
             )
         }
 
-        // 1b. Currently Capturing File Strip + 1-tap Skip (from _map.md)
+        // 1b. Currently Capturing File Strip + 1-tap Skip (from _map.md; Desktop Explorer pane already shows this!)
         val capActiveFile = if (snapshot.activeFile.fileName.isNotBlank()) snapshot.activeFile else detail.fileAtLine
-        if (!snapshot.isMapCaptures && capActiveFile.fileName.isNotBlank()) {
+        if (!compactDesktopChrome && !snapshot.isMapCaptures && !isLiveMapStream && capActiveFile.fileName.isNotBlank()) {
             val fileAccent = when {
                 capActiveFile.skipped -> MonitorPalette.Amber
                 detail.isRunning -> MonitorPalette.Emerald
@@ -1191,8 +1349,12 @@ fun PageFlowCapturesScreen(
             }
         }
 
-        // 2. Slim Alert Strip — ONLY shown when there is an actual warning/error (maximizes CoverFlow image space!)
-        val healthAlert = health.status == "not_capturing" || health.status == "warning"
+        // 2. Slim Alert Strip — on Desktop compact mode only show severe 'not_capturing' to preserve full image height
+        val healthAlert = if (compactDesktopChrome) {
+            health.status == "not_capturing"
+        } else {
+            health.status == "not_capturing" || health.status == "warning"
+        }
         if (expandHealthDetails) {
             Box(modifier = Modifier.clickable { expandHealthDetails = false }) {
                 TextCaptureHealthCard(
@@ -1376,6 +1538,9 @@ fun PageFlowCapturesScreen(
 
             val currentIdx = pagerState.currentPage.coerceIn(0, frames.lastIndex)
             val currentFrame = frames[currentIdx]
+            LaunchedEffect(currentFrame.frameId) {
+                onFocusedFrameChanged?.invoke(currentFrame)
+            }
             val currentGlobalNewestIdx = currentFrame.newestIndex.coerceIn(0, (snapshot.totalFramesCount - 1).coerceAtLeast(0))
             val firstIssueIdx = remember(frames) { frames.indexOfFirst { it.textCaptureStatus != "ok" } }
             val density = LocalDensity.current.density
@@ -1388,7 +1553,7 @@ fun PageFlowCapturesScreen(
             ) {
                 HorizontalPager(
                     state = pagerState,
-                    contentPadding = PaddingValues(horizontal = 32.dp),
+                    contentPadding = PaddingValues(horizontal = if (compactDesktopChrome) 18.dp else 32.dp),
                     pageSpacing = (-6).dp,
                     beyondViewportPageCount = 2,
                     modifier = Modifier.fillMaxSize()
@@ -1406,6 +1571,7 @@ fun PageFlowCapturesScreen(
                         isCentered = isCentered,
                         isLatest = (frame.newestIndex == 0),
                         shouldLoadThumb = isNearby,
+                        compactDesktopChrome = compactDesktopChrome,
                         getCachedFrameBitmap = getCachedFrameBitmap,
                         loadFrameBitmap = loadFrameBitmap,
                         onClickCard = {
@@ -1470,125 +1636,258 @@ fun PageFlowCapturesScreen(
                 }
             }
 
-            // Directional CoverFlow hint + compact controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+            if (compactDesktopChrome) {
+                // Unified 46dp Desktop Control + Mini-Map Dock (combines pager nav + scrubber to give CoverFlow ~420dp+!)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MonitorPalette.Surface)
+                        .border(1.dp, MonitorPalette.Border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    PageFlowNavButton(
-                        icon = Icons.Default.FirstPage,
-                        desc = "Most Recent Capture",
-                        enabled = currentGlobalNewestIdx > 0,
-                        onClick = { onJumpMiniMapIndex(0) }
-                    )
-                    PageFlowNavButton(
-                        icon = Icons.Default.ChevronLeft,
-                        desc = "Newer Capture",
-                        enabled = currentGlobalNewestIdx > 0,
-                        onClick = {
-                            if (currentIdx > 0) {
-                                scope.launch { pagerState.animateScrollToPage(currentIdx - 1) }
-                            } else {
-                                onJumpMiniMapIndex((currentGlobalNewestIdx - 1).coerceAtLeast(0))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            PageFlowNavButton(
+                                icon = Icons.Default.FirstPage,
+                                desc = "Most Recent Capture",
+                                enabled = currentGlobalNewestIdx > 0,
+                                onClick = { onJumpMiniMapIndex(0) }
+                            )
+                            PageFlowNavButton(
+                                icon = Icons.Default.ChevronLeft,
+                                desc = "Newer Capture",
+                                enabled = currentGlobalNewestIdx > 0,
+                                onClick = {
+                                    if (currentIdx > 0) {
+                                        scope.launch { pagerState.animateScrollToPage(currentIdx - 1) }
+                                    } else {
+                                        onJumpMiniMapIndex((currentGlobalNewestIdx - 1).coerceAtLeast(0))
+                                    }
+                                }
+                            )
+                            Text(
+                                "${currentGlobalNewestIdx + 1}/${maxOf(snapshot.totalFramesCount, frames.size)}",
+                                color = MonitorPalette.TextPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            )
+                            PageFlowNavButton(
+                                icon = Icons.Default.ChevronRight,
+                                desc = "Older Capture",
+                                enabled = currentGlobalNewestIdx < (maxOf(snapshot.totalFramesCount, frames.size) - 1),
+                                onClick = {
+                                    if (currentIdx < frames.lastIndex) {
+                                        scope.launch { pagerState.animateScrollToPage(currentIdx + 1) }
+                                    } else {
+                                        onJumpMiniMapIndex(currentGlobalNewestIdx + 1)
+                                    }
+                                }
+                            )
+                        }
+
+                        val compactReadout = buildString {
+                            if (currentFrame.pageIndex > 0) append("Pg ${currentFrame.pageIndex}")
+                            if (currentFrame.topLine > 0 && currentFrame.bottomLine >= currentFrame.topLine) {
+                                append(" · Ln ${fmtInt(currentFrame.topLine)}–${fmtInt(currentFrame.bottomLine)}")
+                            } else if (currentFrame.topLine > 0) {
+                                append(" · Ln ${fmtInt(currentFrame.topLine)}")
                             }
                         }
-                    )
-                    Text(
-                        "${currentGlobalNewestIdx + 1}/${maxOf(snapshot.totalFramesCount, frames.size)}",
-                        color = MonitorPalette.TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    )
-                    PageFlowNavButton(
-                        icon = Icons.Default.ChevronRight,
-                        desc = "Older Capture",
-                        enabled = currentGlobalNewestIdx < (maxOf(snapshot.totalFramesCount, frames.size) - 1),
-                        onClick = {
-                            if (currentIdx < frames.lastIndex) {
-                                scope.launch { pagerState.animateScrollToPage(currentIdx + 1) }
+                        Text(
+                            compactReadout,
+                            color = MonitorPalette.Cyan,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (firstIssueIdx >= 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MonitorPalette.Crimson.copy(alpha = 0.18f))
+                                        .border(1.dp, MonitorPalette.Crimson.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                        .clickable { scope.launch { pagerState.animateScrollToPage(firstIssueIdx) } }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = MonitorPalette.Crimson, modifier = Modifier.size(11.dp))
+                                    Text("Issue", color = MonitorPalette.Crimson, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MonitorPalette.Cyan.copy(alpha = 0.14f))
+                                    .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                    .clickable { lightboxFrame = currentFrame }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Default.ZoomIn, contentDescription = "Open Full-Resolution Image", tint = MonitorPalette.Cyan, modifier = Modifier.size(12.dp))
+                                Text("HD", color = MonitorPalette.Cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+
+                    CapturesMiniMapStrip(
+                        minimap = snapshot.minimap,
+                        totalCount = maxOf(snapshot.totalFramesCount, frames.size),
+                        windowOffset = snapshot.windowOffset,
+                        windowSize = frames.size,
+                        currentNewestIndex = currentGlobalNewestIdx,
+                        currentFrame = currentFrame,
+                        compactBarOnly = true,
+                        onSelectNewestIndex = { idx ->
+                            if (idx in snapshot.windowOffset until (snapshot.windowOffset + frames.size)) {
+                                scope.launch { pagerState.animateScrollToPage(idx - snapshot.windowOffset) }
                             } else {
-                                onJumpMiniMapIndex(currentGlobalNewestIdx + 1)
+                                onJumpMiniMapIndex(idx)
                             }
                         }
                     )
                 }
-
+            } else {
+                // Directional CoverFlow hint + compact controls (Phone View)
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (firstIssueIdx >= 0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        PageFlowNavButton(
+                            icon = Icons.Default.FirstPage,
+                            desc = "Most Recent Capture",
+                            enabled = currentGlobalNewestIdx > 0,
+                            onClick = { onJumpMiniMapIndex(0) }
+                        )
+                        PageFlowNavButton(
+                            icon = Icons.Default.ChevronLeft,
+                            desc = "Newer Capture",
+                            enabled = currentGlobalNewestIdx > 0,
+                            onClick = {
+                                if (currentIdx > 0) {
+                                    scope.launch { pagerState.animateScrollToPage(currentIdx - 1) }
+                                } else {
+                                    onJumpMiniMapIndex((currentGlobalNewestIdx - 1).coerceAtLeast(0))
+                                }
+                            }
+                        )
+                        Text(
+                            "${currentGlobalNewestIdx + 1}/${maxOf(snapshot.totalFramesCount, frames.size)}",
+                            color = MonitorPalette.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 3.dp)
+                        )
+                        PageFlowNavButton(
+                            icon = Icons.Default.ChevronRight,
+                            desc = "Older Capture",
+                            enabled = currentGlobalNewestIdx < (maxOf(snapshot.totalFramesCount, frames.size) - 1),
+                            onClick = {
+                                if (currentIdx < frames.lastIndex) {
+                                    scope.launch { pagerState.animateScrollToPage(currentIdx + 1) }
+                                } else {
+                                    onJumpMiniMapIndex(currentGlobalNewestIdx + 1)
+                                }
+                            }
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (firstIssueIdx >= 0) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MonitorPalette.Crimson.copy(alpha = 0.18f))
+                                    .border(1.dp, MonitorPalette.Crimson.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                    .clickable { scope.launch { pagerState.animateScrollToPage(firstIssueIdx) } }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Warning, contentDescription = null, tint = MonitorPalette.Crimson, modifier = Modifier.size(13.dp))
+                                Text(
+                                    "Issue",
+                                    color = MonitorPalette.Crimson,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(MonitorPalette.Crimson.copy(alpha = 0.18f))
-                                .border(1.dp, MonitorPalette.Crimson.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                                .clickable { scope.launch { pagerState.animateScrollToPage(firstIssueIdx) } }
+                                .background(MonitorPalette.Cyan.copy(alpha = 0.14f))
+                                .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .clickable { lightboxFrame = currentFrame }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = MonitorPalette.Crimson, modifier = Modifier.size(13.dp))
+                            Icon(
+                                Icons.Default.ZoomIn,
+                                contentDescription = "Open Full-Resolution Image",
+                                tint = MonitorPalette.Cyan,
+                                modifier = Modifier.size(14.dp)
+                            )
                             Text(
-                                "Issue",
-                                color = MonitorPalette.Crimson,
+                                "Tap HD",
+                                color = MonitorPalette.Cyan,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MonitorPalette.Cyan.copy(alpha = 0.14f))
-                            .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                            .clickable { lightboxFrame = currentFrame }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.ZoomIn,
-                            contentDescription = "Open Full-Resolution Image",
-                            tint = MonitorPalette.Cyan,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            "Tap HD",
-                            color = MonitorPalette.Cyan,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
                 }
+
+                // 4. Performant Interactive Mini-Map Selector across ALL captures (e.g. 218 map / 800 part frames)
+                CapturesMiniMapStrip(
+                    minimap = snapshot.minimap,
+                    totalCount = maxOf(snapshot.totalFramesCount, frames.size),
+                    windowOffset = snapshot.windowOffset,
+                    windowSize = frames.size,
+                    currentNewestIndex = currentGlobalNewestIdx,
+                    currentFrame = currentFrame,
+                    onSelectNewestIndex = { idx ->
+                        if (idx in snapshot.windowOffset until (snapshot.windowOffset + frames.size)) {
+                            scope.launch { pagerState.animateScrollToPage(idx - snapshot.windowOffset) }
+                        } else {
+                            onJumpMiniMapIndex(idx)
+                        }
+                    }
+                )
             }
-
-            // 4. Performant Interactive Mini-Map Selector across ALL captures (e.g. 218 map / 800 part frames)
-            CapturesMiniMapStrip(
-                minimap = snapshot.minimap,
-                totalCount = maxOf(snapshot.totalFramesCount, frames.size),
-                windowOffset = snapshot.windowOffset,
-                windowSize = frames.size,
-                currentNewestIndex = currentGlobalNewestIdx,
-                currentFrame = currentFrame,
-                onSelectNewestIndex = { idx ->
-                    if (idx in snapshot.windowOffset until (snapshot.windowOffset + frames.size)) {
-                        scope.launch { pagerState.animateScrollToPage(idx - snapshot.windowOffset) }
-                    } else {
-                        onJumpMiniMapIndex(idx)
-                    }
-                }
-            )
         }
     }
 
@@ -1612,32 +1911,34 @@ private fun SourceQuickChip(
     selected: Boolean,
     accent: Color,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(if (compact) 6.dp else 8.dp))
             .background(if (selected) accent.copy(alpha = 0.22f) else MonitorPalette.SurfaceInset)
             .border(
                 if (selected) 1.5.dp else 1.dp,
                 if (selected) accent else MonitorPalette.BorderBright,
-                RoundedCornerShape(8.dp)
+                RoundedCornerShape(if (compact) 6.dp else 8.dp)
             )
             .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 3.dp else 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = if (selected) accent else MonitorPalette.TextSecondary, modifier = Modifier.size(12.dp))
+            Icon(icon, contentDescription = null, tint = if (selected) accent else MonitorPalette.TextSecondary, modifier = Modifier.size(if (compact) 11.dp else 12.dp))
         }
         Text(
             label,
             color = if (selected) accent else MonitorPalette.TextSecondary,
-            fontSize = 10.sp,
+            fontSize = if (compact) 9.sp else 10.sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -1655,7 +1956,8 @@ private fun CoverFlowThumbnailCard(
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onClickCard: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactDesktopChrome: Boolean = false
 ) {
     val cacheKey = "${frame.frameId}_${frame.createdAt.ifBlank { frame.thumbnailUrl }}_thumb"
     var bitmap by remember(cacheKey) { mutableStateOf(getCachedFrameBitmap(cacheKey, false)) }
@@ -1687,12 +1989,12 @@ private fun CoverFlowThumbnailCard(
     Card(
         colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
         border = BorderStroke(if (isCentered || frame.textCaptureStatus == "not_capturing") 1.8.dp else 1.dp, borderColor),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(if (compactDesktopChrome) 11.dp else 16.dp),
         modifier = modifier.clickable { onClickCard() }
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(9.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            modifier = Modifier.fillMaxSize().padding(if (compactDesktopChrome) 5.dp else 9.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactDesktopChrome) 4.dp else 7.dp)
         ) {
             // Card Header: Pg # + LATEST/MAP/WRAP pills + Time + Delta
             Row(
@@ -1859,7 +2161,7 @@ private fun CoverFlowThumbnailCard(
                 }
             }
 
-            // Compact Footer: ONLY shown when there is an issue or text anchor (maximizes image area!)
+            // Compact Footer: ONLY shown when there is an issue (or text anchor in Phone mode; Desktop shows OCR side-by-side!)
             if (frame.textCaptureIssue.isNotBlank()) {
                 Box(
                     modifier = Modifier
@@ -1879,7 +2181,7 @@ private fun CoverFlowThumbnailCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else if (frame.textPreviewTop.isNotBlank() || frame.textPreviewBottom.isNotBlank()) {
+            } else if (!compactDesktopChrome && (frame.textPreviewTop.isNotBlank() || frame.textPreviewBottom.isNotBlank())) {
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     if (frame.textPreviewTop.isNotBlank()) {
                         Text(
@@ -1920,7 +2222,8 @@ private fun CapturesMiniMapStrip(
     windowSize: Int,
     currentNewestIndex: Int,
     currentFrame: CapturedFramePreview,
-    onSelectNewestIndex: (Int) -> Unit
+    onSelectNewestIndex: (Int) -> Unit,
+    compactBarOnly: Boolean = false
 ) {
     val effTotal = maxOf(totalCount, minimap.size, 1)
     var stripWidthPx by remember { mutableFloatStateOf(1f) }
@@ -1935,52 +2238,15 @@ private fun CapturesMiniMapStrip(
         return (frac * (effTotal - 1)).roundToInt().coerceIn(0, effTotal - 1)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
-            .background(MonitorPalette.Surface)
-            .border(1.dp, MonitorPalette.Border, RoundedCornerShape(11.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "MINI-MAP (${fmtInt(effTotal)})",
-                color = MonitorPalette.TextMuted,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.ExtraBold,
-                fontFamily = FontFamily.Monospace
-            )
-            val readout = buildString {
-                val pg = previewEntry?.pageIndex?.takeIf { it > 0 } ?: currentFrame.pageIndex
-                val tl = previewEntry?.topLine ?: currentFrame.topLine
-                val bl = previewEntry?.bottomLine ?: currentFrame.bottomLine
-                if (pg > 0) append("Pg $pg")
-                if (tl > 0 && bl >= tl) append(" · Ln ${fmtInt(tl)}–${fmtInt(bl)}")
-                else if (tl > 0) append(" · Ln ${fmtInt(tl)}")
-            }
-            Text(
-                readout.ifBlank { "#${displayIdx + 1}" },
-                color = MonitorPalette.Cyan,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-
+    val scrubberBar: @Composable () -> Unit = {
         // Interactive Color-Coded Capture Density Bar (Newest on Left -> Oldest on Right)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .height(if (compactBarOnly) 16.dp else 22.dp)
+                .clip(RoundedCornerShape(5.dp))
                 .background(MonitorPalette.SurfaceInset)
-                .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(7.dp))
+                .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(6.dp))
                 .onSizeChanged { stripWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(effTotal) {
                     detectTapGestures { offset ->
@@ -2004,7 +2270,7 @@ private fun CapturesMiniMapStrip(
                     )
                 }
         ) {
-            Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 4.dp)) {
+            Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 3.dp)) {
                 val w = size.width
                 val h = size.height
                 val bins = minOf(effTotal, 96).coerceAtLeast(1)
@@ -2062,6 +2328,52 @@ private fun CapturesMiniMapStrip(
                 )
             }
         }
+    }
+
+    if (compactBarOnly) {
+        scrubberBar()
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(MonitorPalette.Surface)
+            .border(1.dp, MonitorPalette.Border, RoundedCornerShape(11.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "MINI-MAP (${fmtInt(effTotal)})",
+                color = MonitorPalette.TextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace
+            )
+            val readout = buildString {
+                val pg = previewEntry?.pageIndex?.takeIf { it > 0 } ?: currentFrame.pageIndex
+                val tl = previewEntry?.topLine ?: currentFrame.topLine
+                val bl = previewEntry?.bottomLine ?: currentFrame.bottomLine
+                if (pg > 0) append("Pg $pg")
+                if (tl > 0 && bl >= tl) append(" · Ln ${fmtInt(tl)}–${fmtInt(bl)}")
+                else if (tl > 0) append(" · Ln ${fmtInt(tl)}")
+            }
+            Text(
+                readout.ifBlank { "#${displayIdx + 1}" },
+                color = MonitorPalette.Cyan,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        scrubberBar()
 
         Row(
             modifier = Modifier.fillMaxWidth(),

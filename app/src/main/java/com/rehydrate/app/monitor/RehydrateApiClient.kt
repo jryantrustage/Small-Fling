@@ -319,7 +319,7 @@ class RehydrateApiClient {
                     .get()
                     .build()
 
-                httpClient.newCall(req).execute().use { resp ->
+                capturesHttpClient.newCall(req).execute().use { resp ->
                     if (resp.code == 404) {
                         val fallback = if (target.source == "map") {
                             fetchLegacyMapFramesFallback(
@@ -446,7 +446,7 @@ class RehydrateApiClient {
             .replaceFirst("http://", "ws://")
         val encodedSid = URLEncoder.encode(sessionId.ifBlank { "default" }, "UTF-8")
         val req = Request.Builder()
-            .url("$wsBase/ws?session_id=$encodedSid")
+            .url("$wsBase/ws?session_id=$encodedSid&lite=1")
             .build()
 
         return wsClient.newWebSocket(req, object : WebSocketListener() {
@@ -455,7 +455,9 @@ class RehydrateApiClient {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val evType = runCatching { JSONObject(text).optString("type", "") }.getOrDefault("")
+                // Zero-allocation event type extraction from the first 256 chars (never parses huge payloads into JSONObject!)
+                val head = if (text.length > 256) text.substring(0, 256) else text
+                val evType = WS_TYPE_REGEX.find(head)?.groupValues?.getOrNull(1).orEmpty()
                 if (evType.isNotBlank() && evType != "pong") {
                     onEvent(evType)
                 }
@@ -771,6 +773,7 @@ class RehydrateApiClient {
         return MobileDashboardSnapshot(
             serverTimeIso = root.optString("server_time_iso", ""),
             backendUrl = root.optString("backend_url", ""),
+            wsLiteSupported = root.optBoolean("ws_lite_supported", false),
             activeSessionCount = root.optInt("active_session_count", sessions.size),
             runningSessionCount = root.optInt("running_session_count", sessions.count { it.isRunning }),
             stalledSessionCount = root.optInt("stalled_session_count", sessions.count { it.isStalled }),
@@ -1847,6 +1850,46 @@ class RehydrateApiClient {
                     .get()
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 404 && !frame.isMapFrame) {
+                        // Graceful fallback to /api/ocr/inspect if backend hasn't restarted with /api/monitor/frame-ocr yet
+                        val fbReq = Request.Builder()
+                            .url("$base/api/ocr/inspect?image_id=${URLEncoder.encode(frame.frameId, "UTF-8")}")
+                            .header("X-Rehydrate-Session", effSid)
+                            .get()
+                            .build()
+                        httpClient.newCall(fbReq).execute().use { fbResp ->
+                            if (fbResp.isSuccessful) {
+                                val fbRoot = JSONObject(fbResp.body?.string().orEmpty())
+                                val fbArr = fbRoot.optJSONArray("lines") ?: JSONArray()
+                                val fbLines = (0 until fbArr.length()).mapNotNull { i ->
+                                    val o = fbArr.optJSONObject(i) ?: return@mapNotNull null
+                                    val ln = o.optInt("line_number", 0)
+                                    if (ln <= 0) return@mapNotNull null
+                                    FrameOcrLine(
+                                        lineNumber = ln,
+                                        text = o.optString("text", ""),
+                                        confidence = o.optDouble("confidence", 0.0),
+                                        frameId = frame.frameId,
+                                        pageIndex = fbRoot.optInt("page_index", frame.pageIndex)
+                                    )
+                                }
+                                activeBaseUrl = base
+                                return@withContext Result.success(
+                                    FrameOcrLinesResult(
+                                        frameId = frame.frameId,
+                                        isMapFrame = false,
+                                        bundleId = bundleId,
+                                        mapFileName = mapFileName,
+                                        projectId = fbRoot.optString("project_id", projectId),
+                                        pageIndex = fbRoot.optInt("page_index", frame.pageIndex),
+                                        topLine = fbRoot.optInt("top_line", frame.topLine),
+                                        bottomLine = fbRoot.optInt("bottom_line", frame.bottomLine),
+                                        lines = fbLines
+                                    )
+                                )
+                            }
+                        }
+                    }
                     if (!resp.isSuccessful) {
                         lastError = IOException("HTTP ${resp.code} from $base")
                         return@use
@@ -1897,10 +1940,20 @@ class RehydrateApiClient {
     }
 
     companion object {
+        private val WS_TYPE_REGEX = Regex(""""type"\s*:\s*"([^"]+)"""")
+
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(3000, TimeUnit.MILLISECONDS)
-                .readTimeout(12000, TimeUnit.MILLISECONDS)
+                .readTimeout(10000, TimeUnit.MILLISECONDS)
+                .writeTimeout(5000, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
+        private val capturesHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(3000, TimeUnit.MILLISECONDS)
+                .readTimeout(25000, TimeUnit.MILLISECONDS)
                 .writeTimeout(5000, TimeUnit.MILLISECONDS)
                 .build()
         }
@@ -1913,8 +1966,13 @@ class RehydrateApiClient {
                 .build()
         }
 
-        private val thumbBitmapCache = LruCache<String, Bitmap>(48)
-        private val fullResBitmapCache = LruCache<String, Bitmap>(3)
+        // Byte-budgeted LruCaches (in KB) to prevent OOM on Android Desktop Mode 1080p
+        private val thumbBitmapCache = object : LruCache<String, Bitmap>(16 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
+        private val fullResBitmapCache = object : LruCache<String, Bitmap>(12 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        }
 
         private val wsClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

@@ -21,6 +21,7 @@
     <application
         android:name=".RehydrateApp"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -28,7 +29,7 @@
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
-        <!-- Main Controller Activity (Runs on Screen 0 / Phone Display) -->
+        <!-- Main Controller Activity (Adaptive Phone View + 1080p Desktop Mode 3-Pane Studio) -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
@@ -36,6 +37,7 @@
             android:resizeableActivity="true"
             android:supportsPictureInPicture="false"
             android:lockTaskMode="if_whitelisted"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|keyboardHidden|navigation"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

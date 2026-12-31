@@ -696,6 +696,7 @@ data class NotificationRecord(
 data class MobileDashboardSnapshot(
     val serverTimeIso: String = "",
     val backendUrl: String = "",
+    val wsLiteSupported: Boolean = false,
     val activeSessionCount: Int = 0,
     val runningSessionCount: Int = 0,
     val stalledSessionCount: Int = 0,

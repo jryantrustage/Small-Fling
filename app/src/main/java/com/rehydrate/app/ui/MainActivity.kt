@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                     onOpenAlertPartTarget = viewModel::openAlertPartTarget,
                     onJumpCapturesToLine = viewModel::jumpCapturesToLine,
                     onConsumePendingLightboxOpen = viewModel::consumePendingLightboxOpen,
+                    onDesktopModeChanged = viewModel::setDesktopModeActive,
                     loadFrameOcrLines = viewModel::loadFrameOcrLines,
                     onFollowLiveCaptures = viewModel::followLiveSessionCaptures,
                     onJumpMiniMapIndex = viewModel::jumpCaptureToMiniMapIndex,

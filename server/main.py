@@ -229,8 +229,9 @@ async def websocket_endpoint(websocket: WebSocket):
         or "default"
     )
     sid = sanitize_session_id(raw_sid)
+    lite_mode = str(websocket.query_params.get("lite") or "").strip().lower() in ("1", "true", "yes")
     tok = set_current_session_id(sid)
-    await state.ws_manager.connect(websocket, session_id=sid)
+    await state.ws_manager.connect(websocket, session_id=sid, lite=lite_mode)
     try:
         await state.ws_manager.broadcast_all({
             "type": "sessions_updated",

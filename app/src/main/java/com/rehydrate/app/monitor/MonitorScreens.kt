@@ -1,6 +1,7 @@
 package com.rehydrate.app.monitor
 
 import android.graphics.Bitmap
+import android.view.Display
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
@@ -53,6 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -135,6 +140,7 @@ fun RehydrateRoot(
     onOpenAlertPartTarget: (AlertPartTarget, String?) -> Unit,
     onJumpCapturesToLine: (Int) -> Unit,
     onConsumePendingLightboxOpen: () -> Unit,
+    onDesktopModeChanged: (Boolean) -> Unit = {},
     loadFrameOcrLines: suspend (CapturedFramePreview) -> FrameOcrLinesResult?,
     onFollowLiveCaptures: () -> Unit,
     onJumpMiniMapIndex: (Int) -> Unit,
@@ -149,6 +155,7 @@ fun RehydrateRoot(
     onToggleOverlayHud: () -> Unit
 ) {
     var showSettings by remember { mutableStateOf(false) }
+    var layoutPreference by remember { mutableStateOf(DisplayLayoutPreference.AUTO) }
 
     val detail = state.selectedSession
     val sessionNotifications = remember(state.notifications, state.selectedSessionId, detail.sessionName, detail.isDefault) {
@@ -166,37 +173,117 @@ fun RehydrateRoot(
     val sessionAlertCount = sessionNotifications.size
     val sessionMapBadgeCount = detail.mappedFilesTotal
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MonitorPalette.Canvas,
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MonitorPalette.Surface)
-                    .statusBarsPadding()
-            ) {
-                MonitorTopBar(
-                    state = state,
-                    isOverlayRunning = isOverlayRunning,
-                    onToggleHud = onToggleOverlayHud,
-                    onRefresh = onRefresh,
-                    onOpenSettings = { showSettings = true }
-                )
-                SessionSwitcherBar(
-                    sessions = state.sessions,
-                    selectedSessionId = state.selectedSessionId,
-                    selectedDetail = detail,
-                    sessionHierarchySummary = state.projectsTree.sessionSummary,
-                    lastSyncLabel = state.lastSyncLabel,
-                    activeCount = state.activeSessionCount,
-                    isSwitching = state.isSwitchingSession,
-                    onSelectSession = onSelectSession
-                )
-                HorizontalDivider(color = MonitorPalette.Border, thickness = 1.dp)
-            }
-        },
-        bottomBar = {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MonitorPalette.Canvas)
+    ) {
+        val viewportWidth = maxWidth
+        val viewportHeight = maxHeight
+        val currentDisplayId = remember(context, configuration) {
+            runCatching { context.display?.displayId ?: Display.DEFAULT_DISPLAY }.getOrDefault(Display.DEFAULT_DISPLAY)
+        }
+        val isExternalDisplay = currentDisplayId != Display.DEFAULT_DISPLAY
+        val detectedDesktopMode = (viewportWidth >= 820.dp && viewportHeight >= 450.dp) || (isExternalDisplay && viewportWidth >= 680.dp)
+        val useDesktopWorkbench = when (layoutPreference) {
+            DisplayLayoutPreference.AUTO -> detectedDesktopMode
+            DisplayLayoutPreference.DESKTOP -> viewportWidth >= 600.dp
+            DisplayLayoutPreference.PHONE -> false
+        }
+        val resolutionTag = if (isExternalDisplay || viewportWidth >= 1000.dp) {
+            "DESKTOP 1080p"
+        } else if (useDesktopWorkbench) {
+            "DESKTOP ${viewportWidth.value.toInt()}dp"
+        } else {
+            "PHONE"
+        }
+
+        LaunchedEffect(useDesktopWorkbench) {
+            onDesktopModeChanged(useDesktopWorkbench)
+        }
+
+        if (useDesktopWorkbench) {
+            DesktopWorkbenchScreen(
+                state = state,
+                sessionNotifications = sessionNotifications,
+                isOverlayRunning = isOverlayRunning,
+                viewportWidth = viewportWidth,
+                resolutionTag = resolutionTag,
+                layoutPreference = layoutPreference,
+                onCycleLayoutPreference = { layoutPreference = layoutPreference.next() },
+                onSelectSession = onSelectSession,
+                onSelectCascadeProject = onSelectCascadeProject,
+                onSelectCascadePart = onSelectCascadePart,
+                onToggleCascadeFileExpanded = onToggleCascadeFileExpanded,
+                onSelectFileStatusFilter = onSelectFileStatusFilter,
+                onSelectAlertFilter = onSelectAlertFilter,
+                onSelectAlertPriorityFilter = onSelectAlertPriorityFilter,
+                onCycleAlertSortOrder = onCycleAlertSortOrder,
+                onSetAlertScopeAllSessions = onSetAlertScopeAllSessions,
+                onDismissAlertBySwipe = onDismissAlertBySwipe,
+                onEscalateAlertBySwipe = onEscalateAlertBySwipe,
+                onUndoLastClearedAlert = onUndoLastClearedAlert,
+                onDismissAlertBanner = onDismissAlertBanner,
+                onClearSessionAlerts = onClearSessionAlerts,
+                onClearLocalAlerts = onClearLocalAlerts,
+                onRefresh = onRefresh,
+                onRefreshCaptures = onRefreshCaptures,
+                onToggleCapturesPollPaused = onToggleCapturesPollPaused,
+                onBrowseMapCaptures = onBrowseMapCaptures,
+                onBrowseMapAtLine = onBrowseMapAtLine,
+                onBrowsePartCaptures = onBrowsePartCaptures,
+                onOpenAlertMapTarget = onOpenAlertMapTarget,
+                onOpenAlertPartTarget = onOpenAlertPartTarget,
+                onJumpCapturesToLine = onJumpCapturesToLine,
+                onConsumePendingLightboxOpen = onConsumePendingLightboxOpen,
+                onFollowLiveCaptures = onFollowLiveCaptures,
+                onJumpMiniMapIndex = onJumpMiniMapIndex,
+                onRefreshProjectsTree = onRefreshProjectsTree,
+                getCachedFrameBitmap = getCachedFrameBitmap,
+                loadFrameBitmap = loadFrameBitmap,
+                loadFrameOcrLines = loadFrameOcrLines,
+                onToggleSkipFile = onToggleSkipFile,
+                onDismissSkipBanner = onDismissSkipBanner,
+                onToggleOverlayHud = onToggleOverlayHud,
+                onOpenSettings = { showSettings = true }
+            )
+        } else {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = MonitorPalette.Canvas,
+                topBar = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MonitorPalette.Surface)
+                            .statusBarsPadding()
+                    ) {
+                        MonitorTopBar(
+                            state = state,
+                            isOverlayRunning = isOverlayRunning,
+                            canToggleDesktopPreview = viewportWidth >= 600.dp,
+                            onCycleLayoutPreference = { layoutPreference = layoutPreference.next() },
+                            onToggleHud = onToggleOverlayHud,
+                            onRefresh = onRefresh,
+                            onOpenSettings = { showSettings = true }
+                        )
+                        SessionSwitcherBar(
+                            sessions = state.sessions,
+                            selectedSessionId = state.selectedSessionId,
+                            selectedDetail = detail,
+                            sessionHierarchySummary = state.projectsTree.sessionSummary,
+                            lastSyncLabel = state.lastSyncLabel,
+                            activeCount = state.activeSessionCount,
+                            isSwitching = state.isSwitchingSession,
+                            onSelectSession = onSelectSession
+                        )
+                        HorizontalDivider(color = MonitorPalette.Border, thickness = 1.dp)
+                    }
+                },
+                bottomBar = {
             Column {
                 HorizontalDivider(color = MonitorPalette.Border, thickness = 1.dp)
                 NavigationBar(
@@ -369,6 +456,8 @@ fun RehydrateRoot(
             }
         }
     }
+        }
+    }
 
     if (showSettings) {
         SettingsBottomSheet(
@@ -395,6 +484,8 @@ private fun navItemColors() = NavigationBarItemDefaults.colors(
 private fun MonitorTopBar(
     state: MonitorViewModel.MonitorUiState,
     isOverlayRunning: Boolean,
+    canToggleDesktopPreview: Boolean = false,
+    onCycleLayoutPreference: () -> Unit = {},
     onToggleHud: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit
@@ -409,7 +500,7 @@ private fun MonitorTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -464,6 +555,21 @@ private fun MonitorTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
+            if (canToggleDesktopPreview) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(MonitorPalette.Cyan.copy(alpha = 0.14f))
+                        .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                        .clickable { onCycleLayoutPreference() }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Default.DesktopWindows, contentDescription = "Switch to Desktop 3-Pane", tint = MonitorPalette.Cyan, modifier = Modifier.size(12.dp))
+                    Text("3-Pane", color = MonitorPalette.Cyan, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                }
+            }
             // Compact Floating HUD toggle
             Row(
                 modifier = Modifier
@@ -728,7 +834,7 @@ private fun SessionSwitcherBar(
 }
 
 @Composable
-private fun LiveSessionScreen(
+internal fun LiveSessionScreen(
     state: MonitorViewModel.MonitorUiState,
     sessionNotifications: List<NotificationRecord>,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
@@ -895,7 +1001,7 @@ private fun LiveSessionScreen(
     }
 }
 
-private fun resolveSessionAlertTargets(detail: SessionDetail): Pair<AlertMapTarget?, AlertPartTarget?> {
+internal fun resolveSessionAlertTargets(detail: SessionDetail): Pair<AlertMapTarget?, AlertPartTarget?> {
     val combined = listOf(detail.haltError, detail.rootCause, detail.stallReason, detail.activity.headline, detail.lineLabel)
         .filter { it.isNotBlank() }
         .joinToString(" ")
@@ -945,7 +1051,7 @@ private fun resolveSessionAlertTargets(detail: SessionDetail): Pair<AlertMapTarg
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AlertCaptureJumpChips(
+internal fun AlertCaptureJumpChips(
     mapTarget: AlertMapTarget?,
     partTarget: AlertPartTarget?,
     onOpenMapTarget: (AlertMapTarget) -> Unit,
@@ -1008,7 +1114,7 @@ private fun AlertCaptureJumpChips(
 }
 
 @Composable
-private fun ActivePipelineHaltedCard(
+internal fun ActivePipelineHaltedCard(
     detail: SessionDetail,
     onOpenAlerts: () -> Unit,
     onOpenMapTarget: (AlertMapTarget) -> Unit,
@@ -1116,7 +1222,7 @@ private fun ActivePipelineHaltedCard(
 }
 
 @Composable
-private fun ActiveStallCard(
+internal fun ActiveStallCard(
     detail: SessionDetail,
     onOpenAlerts: () -> Unit,
     onOpenMapTarget: (AlertMapTarget) -> Unit,
@@ -1976,7 +2082,7 @@ private fun RecentNotificationsPreviewCard(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun AlertsFeedScreen(
+internal fun AlertsFeedScreen(
     selectedSession: SessionDetail,
     allNotifications: List<NotificationRecord>,
     sessionNotifications: List<NotificationRecord>,
@@ -2974,7 +3080,7 @@ private fun LiveSessionCascadeSummaryCard(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProjectsBrowserScreen(
+internal fun ProjectsBrowserScreen(
     state: MonitorViewModel.MonitorUiState,
     onRefreshTree: () -> Unit,
     onSelectProject: (String) -> Unit,
@@ -4321,7 +4427,7 @@ private fun CompactStatTile(label: String, value: String, modifier: Modifier = M
 }
 
 @Composable
-private fun StatusPill(text: String, color: Color, pulsing: Boolean) {
+internal fun StatusPill(text: String, color: Color, pulsing: Boolean) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -4345,7 +4451,7 @@ private fun StatusPill(text: String, color: Color, pulsing: Boolean) {
 }
 
 @Composable
-private fun MetaTag(text: String, color: Color) {
+internal fun MetaTag(text: String, color: Color) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
@@ -4405,7 +4511,7 @@ private fun notificationAccent(kind: String): Color = when (kind.lowercase()) {
     else -> MonitorPalette.Sky
 }
 
-private fun fmtNum(n: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
+internal fun fmtNum(n: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
 
 private fun formatShortDuration(seconds: Int): String {
     val sec = seconds.coerceAtLeast(0)

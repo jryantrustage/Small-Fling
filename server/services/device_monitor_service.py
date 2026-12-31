@@ -3967,6 +3967,7 @@ def _compute_mobile_dashboard_snapshot_uncached(selected_session_id: Optional[st
         "status": "success",
         "server_time_iso": datetime.now().isoformat(),
         "backend_url": detect_local_backend_url(),
+        "ws_lite_supported": True,
         "active_session_count": len(session_cards),
         "running_session_count": running_count,
         "stalled_session_count": stalled_count,

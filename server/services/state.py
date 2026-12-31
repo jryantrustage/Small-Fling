@@ -228,6 +228,7 @@ class WebSocketManager:
     def __init__(self, send_timeout_s: float = DEFAULT_SEND_TIMEOUT_S):
         self.active: List[WebSocket] = []
         self._ws_session: Dict[Any, str] = {}
+        self._ws_lite: set = set()
         self.send_timeout_s: float = float(send_timeout_s)
         self.evicted_stalled_count: int = 0
 
@@ -238,12 +239,16 @@ class WebSocketManager:
         except Exception:
             return session_id or "default"
 
-    async def connect(self, ws: WebSocket, session_id: Optional[str] = None):
+    async def connect(self, ws: WebSocket, session_id: Optional[str] = None, lite: bool = False):
         await ws.accept()
         sid = self._resolve_session_id(session_id)
         if ws not in self.active:
             self.active.append(ws)
         self._ws_session[ws] = sid
+        if lite:
+            self._ws_lite.add(ws)
+        else:
+            self._ws_lite.discard(ws)
         try:
             from services.session_manager import session_manager
             ctx = session_manager.get_or_create_session(sid, touch=True)
@@ -255,6 +260,7 @@ class WebSocketManager:
     def disconnect(self, ws: WebSocket):
         if ws in self.active:
             self.active.remove(ws)
+        self._ws_lite.discard(ws)
         sid = self._ws_session.pop(ws, None)
         if sid:
             try:
@@ -316,29 +322,57 @@ class WebSocketManager:
     async def broadcast(self, message: Any, session_id: Optional[str] = None, all_sessions: bool = False):
         if not self.active:
             return
+        target_sid = "all" if all_sessions else self._resolve_session_id(session_id)
         if all_sessions:
             targets = list(self.active)
         else:
-            target_sid = self._resolve_session_id(session_id)
             targets = [
                 ws for ws in list(self.active)
                 if self._ws_session.get(ws, "default") == target_sid
             ]
         if not targets:
             return
-        try:
-            if isinstance(message, str):
-                payload = message
+
+        full_targets = [ws for ws in targets if ws not in self._ws_lite]
+        lite_targets = [ws for ws in targets if ws in self._ws_lite]
+
+        payload: Optional[str] = None
+        if full_targets:
+            try:
+                if isinstance(message, str):
+                    payload = message
+                else:
+                    prepared = self._prepare_message(message)
+                    payload = await asyncio.to_thread(fast_json_dumps_safe, prepared)
+            except Exception as e:
+                print(f"[WebSocketManager] broadcast serialization error: {e}")
+                full_targets = []
+
+        lite_payload: Optional[str] = None
+        if lite_targets:
+            ev_type = ""
+            if isinstance(message, dict):
+                ev_type = str(message.get("type") or "")
+            elif isinstance(message, str):
+                m = re.search(r'"type"\s*:\s*"([^"]+)"', message[:256])
+                if m:
+                    ev_type = m.group(1)
+            if ev_type:
+                lite_payload = json.dumps({"type": ev_type, "session_id": target_sid})
             else:
-                prepared = self._prepare_message(message)
-                payload = await asyncio.to_thread(fast_json_dumps_safe, prepared)
-        except Exception as e:
-            print(f"[WebSocketManager] broadcast serialization error: {e}")
+                lite_targets = []
+
+        coros = []
+        if full_targets and payload is not None:
+            coros.extend(self._send_to_client(ws, payload) for ws in full_targets)
+        if lite_targets and lite_payload is not None:
+            coros.extend(self._send_to_client(ws, lite_payload) for ws in lite_targets)
+        if not coros:
             return
-        if len(targets) == 1:
-            await self._send_to_client(targets[0], payload)
+        if len(coros) == 1:
+            await coros[0]
             return
-        await asyncio.gather(*(self._send_to_client(ws, payload) for ws in targets))
+        await asyncio.gather(*coros)
 
     async def broadcast_all(self, message: Any):
         await self.broadcast(message, all_sessions=True)
@@ -367,6 +401,7 @@ class WebSocketManager:
         targets = list(self.active)
         self.active.clear()
         self._ws_session.clear()
+        self._ws_lite.clear()
 
         async def _close_one(ws: WebSocket):
             try:
