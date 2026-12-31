@@ -21,6 +21,7 @@ import type { HeadlessTelemetryData } from '../components/HeadlessTelemetryModal
 import type { TelemetryData, TelemetryEvent } from '../TelemetryToaster';
 import type { ProjectInitProgressState } from './useBackendPolling';
 import { apiJson } from '../utils/apiClient';
+import { bundleStemsMatchUI, normalizeBundleStemUI } from '../utils/bundleNaming';
 import { appendSessionQueryParam, getCurrentSessionId, SESSION_CHANGED_EVENT, setCurrentSessionId } from '../utils/sessionClient';
 import { useLatestRef } from './useLatestRef';
 
@@ -658,18 +659,37 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               p.setActiveProject((prev) => (prev && prev.id === targetPid ? patchProj(prev) : prev));
             }
             if (targetPno > 0 && nextDs) {
-              p.setDagP0PartsByNum((prev) => ({
-                ...prev,
-                [targetPno]: {
-                  ...(prev[targetPno] || {}),
-                  directory_structure: nextDs,
-                  codescan_index: prev[targetPno]?.codescan_index?.some((x: any) => x.index_populated !== false)
-                    ? prev[targetPno].codescan_index
-                    : seededIdx || prev[targetPno]?.codescan_index,
-                },
-              }));
+              const incomingDsStem = normalizeBundleStemUI(msg.file_name || msg.bundle_name || targetBundleId);
+              p.setDagP0PartsByNum((prev) => {
+                const existing = prev[targetPno];
+                const existingStem = normalizeBundleStemUI(
+                  existing?.file_name || existing?.base_prefix || existing?.bundle_name || existing?.bundle_id
+                );
+                const sameRow =
+                  !existing ||
+                  !incomingDsStem ||
+                  !existingStem ||
+                  bundleStemsMatchUI(existingStem, incomingDsStem);
+                const base = sameRow ? { ...(existing || {}) } : {};
+                return {
+                  ...(sameRow ? prev : {}),
+                  [targetPno]: {
+                    ...base,
+                    bundle_id: targetBundleId || base.bundle_id || undefined,
+                    bundle_name: msg.bundle_name || base.bundle_name || undefined,
+                    project_id: targetPid || base.project_id || undefined,
+                    file_name: msg.file_name || base.file_name || undefined,
+                    directory_structure: nextDs,
+                    codescan_index: base.codescan_index?.some((x: any) => x.index_populated !== false)
+                      ? base.codescan_index
+                      : seededIdx || base.codescan_index,
+                  },
+                };
+              });
               p.setMultipartState((prev) => {
                 if (!Array.isArray(prev.predetermined_parts) || prev.predetermined_parts.length === 0) return prev;
+                const prevStem = normalizeBundleStemUI(prev.bundle_id || prev.base_prefix || prev.folder_name);
+                if (incomingDsStem && prevStem && !bundleStemsMatchUI(prevStem, incomingDsStem)) return prev;
                 return {
                   ...prev,
                   predetermined_parts: prev.predetermined_parts.map((pt) =>
@@ -720,16 +740,33 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               });
             }
             if (targetPno > 0 && (nextIdx || nextP0Ver || nextDs)) {
-              p.setDagP0PartsByNum((prev) => ({
-                ...prev,
-                [targetPno]: {
-                  ...(prev[targetPno] || {}),
-                  ...(nextIdx ? { codescan_index: nextIdx } : {}),
-                  ...(nextDs ? { directory_structure: nextDs } : {}),
-                  ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
-                  ...(nextFrameCount !== undefined ? { map_frames_captured: nextFrameCount } : {}),
-                },
-              }));
+              const incomingIdxStem = normalizeBundleStemUI(msg.file_name || msg.bundle_name || targetBid);
+              p.setDagP0PartsByNum((prev) => {
+                const existing = prev[targetPno];
+                const existingStem = normalizeBundleStemUI(
+                  existing?.file_name || existing?.base_prefix || existing?.bundle_name || existing?.bundle_id
+                );
+                const sameRow =
+                  !existing ||
+                  !incomingIdxStem ||
+                  !existingStem ||
+                  bundleStemsMatchUI(existingStem, incomingIdxStem);
+                const base = sameRow ? { ...(existing || {}) } : {};
+                return {
+                  ...(sameRow ? prev : {}),
+                  [targetPno]: {
+                    ...base,
+                    bundle_id: msg.bundle_id || base.bundle_id || undefined,
+                    bundle_name: msg.bundle_name || base.bundle_name || undefined,
+                    project_id: targetPid || base.project_id || undefined,
+                    file_name: msg.file_name || base.file_name || undefined,
+                    ...(nextIdx ? { codescan_index: nextIdx } : {}),
+                    ...(nextDs ? { directory_structure: nextDs } : {}),
+                    ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
+                    ...(nextFrameCount !== undefined ? { map_frames_captured: nextFrameCount } : {}),
+                  },
+                };
+              });
               p.fetchBundleMapSummaries();
             }
             if ((targetPid || (targetBid && targetPno > 0)) && (nextIdx || nextP0Ver || nextDs)) {

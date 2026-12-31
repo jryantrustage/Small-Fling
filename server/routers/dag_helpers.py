@@ -7626,11 +7626,28 @@ async def transition_to_next_multipart_project(
     next_part_num = trans_res.get("next_part_number") or trans_res.get("part_number")
     tot_parts = trans_res.get("total_parts") or state.multipart_bundle_state.get("total_parts")
 
-    eff_bundle_name = active_proj.get("bundle_name") or base_prefix or re.sub(r"[_\-\s]*part[_\-\s]*\d+.*$", "", opened_file, flags=re.IGNORECASE).strip() or "Bundle"
-    clean_slug = re.sub(r"[^a-z0-9]+", "_", str(eff_bundle_name).lower()).strip("_") or "bundle"
-    eff_bundle_id = active_proj.get("bundle_id") or f"bundle_{clean_slug}"
+    opened_bundle_cand = re.sub(r"[_\-\s]*part[_\-\s]*\d+.*$", "", str(opened_file or ""), flags=re.IGNORECASE).strip("_- ")
+    opened_bundle_cand = re.sub(r"\.(?:md|markdown|txt)$", "", opened_bundle_cand, flags=re.IGNORECASE).strip("_- ")
+    active_ref = active_proj.get("bundle_name") or active_proj.get("bundle_id") or base_prefix or ""
+    active_matches_opened = bool(
+        not opened_bundle_cand
+        or not active_ref
+        or state._identifiers_match_same_bundle(opened_bundle_cand, active_ref)
+    )
+    if not active_matches_opened:
+        print(
+            f"[transition_to_next_multipart_project] Cross-bundle mismatch prevented: "
+            f"opened_file '{opened_file}' ('{opened_bundle_cand}') conflicts with active project bundle '{active_ref}' — deriving from opened_file"
+        )
+        eff_bundle_name = opened_bundle_cand or "Bundle"
+        clean_slug = re.sub(r"[^a-z0-9]+", "_", str(eff_bundle_name).lower()).strip("_") or "bundle"
+        eff_bundle_id = f"bundle_{clean_slug}"
+    else:
+        eff_bundle_name = active_proj.get("bundle_name") or base_prefix or opened_bundle_cand or "Bundle"
+        clean_slug = re.sub(r"[^a-z0-9]+", "_", str(eff_bundle_name).lower()).strip("_") or "bundle"
+        eff_bundle_id = active_proj.get("bundle_id") or f"bundle_{clean_slug}"
 
-    if active_proj.get("id") and not active_proj.get("bundle_id"):
+    if active_proj.get("id") and not active_proj.get("bundle_id") and active_matches_opened:
         try:
             db.update_project_bundle_metadata(
                 project_id=active_proj["id"],
@@ -7651,15 +7668,24 @@ async def transition_to_next_multipart_project(
 
     next_stack_folder = str(trans_res.get("tech_stack_folder") or "").strip()
     next_stack_part = int(trans_res.get("stack_part_number") or 0)
-    next_cat_folder = str(state.multipart_bundle_state.get("category_folder") or active_proj.get("category_folder") or "").strip()
+    next_cat_folder = str(
+        (state.multipart_bundle_state.get("category_folder") if active_matches_opened else "")
+        or (active_proj.get("category_folder") if active_matches_opened else "")
+        or ""
+    ).strip()
 
     # Reuse & activate the existing `_map.md`-hydrated SQLite project for Part N (preserving its
     # `codescan_index`, `directory_structure`, `part_header`, `p0_verification`, and `target_total_lines`!)
     # instead of calling `create_project(..., target_total_lines=0)` which would clobber/duplicate it.
+    mp_base_ref = state.multipart_bundle_state.get("base_prefix") or state.multipart_bundle_state.get("bundle_id") or ""
     next_pred_entry = next(
         (
             p for p in (state.multipart_bundle_state.get("predetermined_parts") or [])
             if int(p.get("part_number") or 0) == int(next_part_num or 0)
+            and state._identifiers_match_same_bundle(
+                eff_bundle_name,
+                p.get("base_prefix") or p.get("file_name") or mp_base_ref,
+            )
         ),
         {},
     )
@@ -8192,20 +8218,65 @@ async def switch_active_bundle_part_and_resume(
 
     # 1. Resolve exact target part filename from predetermined manifest / sibling DB projects / param
     mp_snapshot = dict(getattr(state, "multipart_bundle_state", {}) or {})
-    pred_parts = list(mp_snapshot.get("predetermined_parts") or [])
+    all_pred_parts = list(mp_snapshot.get("predetermined_parts") or [])
+    fn_bundle_cand = ""
+    if file_name:
+        fn_bundle_cand = re.sub(r"[_\-\s]*part[_\-\s]*\d+.*$", "", str(file_name).strip(), flags=re.IGNORECASE).strip("_- ")
+        fn_bundle_cand = re.sub(r"\.(?:md|markdown|txt)$", "", fn_bundle_cand, flags=re.IGNORECASE).strip("_- ")
+    # File stem wins if it explicitly conflicts with caller bundle_name / bundle_id
+    if fn_bundle_cand:
+        if bundle_name and not state._identifiers_match_same_bundle(fn_bundle_cand, bundle_name):
+            print(
+                f"[activate_bundle_part] Cross-bundle mismatch prevented: "
+                f"file_name '{file_name}' conflicts with bundle_name '{bundle_name}' — ignoring caller bundle_name"
+            )
+            bundle_name = None
+        if bundle_id and not state._identifiers_match_same_bundle(fn_bundle_cand, bundle_id):
+            print(
+                f"[activate_bundle_part] Cross-bundle mismatch prevented: "
+                f"file_name '{file_name}' conflicts with bundle_id '{bundle_id}' — ignoring caller bundle_id"
+            )
+            bundle_id = None
+    target_ref = fn_bundle_cand or bundle_name or bundle_id or ""
+    mp_ref = mp_snapshot.get("bundle_id") or mp_snapshot.get("base_prefix") or mp_snapshot.get("folder_name") or ""
+    mp_matches_target = bool(
+        not target_ref
+        or not mp_ref
+        or state._identifiers_match_same_bundle(target_ref, mp_ref)
+    )
+    pred_parts = [
+        p for p in all_pred_parts
+        if (
+            state._identifiers_match_same_bundle(
+                target_ref,
+                p.get("base_prefix") or p.get("file_name") or mp_snapshot.get("base_prefix"),
+            )
+            if target_ref
+            else mp_matches_target
+        )
+    ]
     pred_match = next(
         (p for p in pred_parts if int(p.get("part_number") or 0) == target_part),
         None,
     )
+    active_proj_snap = db.get_active_project() or {}
+    active_proj_matches_target = bool(
+        not target_ref
+        or state._identifiers_match_same_bundle(
+            target_ref,
+            active_proj_snap.get("bundle_id") or active_proj_snap.get("bundle_name") or active_proj_snap.get("name"),
+        )
+    )
     resolved_bundle_name = (
-        bundle_name
-        or mp_snapshot.get("base_prefix")
-        or (db.get_active_project() or {}).get("bundle_name")
+        fn_bundle_cand
+        or bundle_name
+        or (mp_snapshot.get("base_prefix") if mp_matches_target else "")
+        or (active_proj_snap.get("bundle_name") if active_proj_matches_target else "")
         or ""
     )
     resolved_total_parts = max(
         int(total_parts or 0),
-        int(mp_snapshot.get("total_parts") or 0),
+        int(mp_snapshot.get("total_parts") or 0) if mp_matches_target else 0,
         len(pred_parts),
         target_part,
     )
@@ -8259,7 +8330,11 @@ async def switch_active_bundle_part_and_resume(
     resolved_tech_stack = str((pred_match or {}).get("tech_stack_folder") or "").strip()
     resolved_stack_part = int((pred_match or {}).get("stack_part_number") or 0)
     resolved_stack_total = int((pred_match or {}).get("stack_total_parts") or 0)
-    resolved_cat = str(mp_snapshot.get("category_folder") or (db.get_active_project() or {}).get("category_folder") or "").strip()
+    resolved_cat = str(
+        (mp_snapshot.get("category_folder") if mp_matches_target else "")
+        or (active_proj_snap.get("category_folder") if active_proj_matches_target else "")
+        or ""
+    ).strip()
     if resolved_file_name and not resolved_tech_stack:
         from alignment_engine import parse_multipart_markdown_filename
         mp_rf = parse_multipart_markdown_filename(resolved_file_name)

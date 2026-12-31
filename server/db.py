@@ -539,6 +539,43 @@ def delete_device_profile(profile_id: str) -> bool:
 BUNDLES_DIR = DATA_DIR.parent / "storage" / "bundles"
 EXPORTS_DIR = DATA_DIR.parent / "storage" / "exports"
 
+def _bundle_stems_match(a: Any, b: Any) -> bool:
+    """Returns True only when two non-empty bundle/project/file identifiers refer to the same bundle."""
+    import re
+    from alignment_engine import split_bundle_and_tech_stack
+
+    def _stem(raw: Any) -> str:
+        s = str(raw or "").strip()
+        if not s:
+            return ""
+        s = re.sub(r"\.(?:md|markdown|txt)$", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"^bundle[_\-\s]+", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"[_\-\s]*(?:\(\s*)?(?:part|pt)[_\-\s#]*\d+(?:\s*(?:of|\.\.|/)\s*\d+)?(?:\s*\))?$", "", s, flags=re.IGNORECASE)
+        s = s.strip(" _-.")
+        if not s:
+            return ""
+        sp = split_bundle_and_tech_stack(s)
+        s = sp.get("parent_bundle_name") or s
+        s = re.sub(r"([a-zA-Z])\1{2,}", r"\1\1", s.lower())
+        return re.sub(r"[^a-z0-9]+", "_", s).strip("_")
+
+    sa = _stem(a)
+    sb = _stem(b)
+    if not sa or not sb:
+        return False
+    if sa == sb:
+        return True
+    ts_re = re.compile(r"(\d{2}_\d{2}_\d{2}(?:_\d{1,2}_\d{2}(?:am|pm)?)?)", re.IGNORECASE)
+    m_a = ts_re.search(sa)
+    m_b = ts_re.search(sb)
+    if m_a and m_b and m_a.group(1).lower() != m_b.group(1).lower():
+        return False
+    min_len = min(len(sa), len(sb))
+    if min_len >= 8 and (sa.startswith(sb) or sb.startswith(sa)):
+        return True
+    return sa.startswith(sb + "_") or sb.startswith(sa + "_")
+
+
 def _infer_bundle_metadata(
     name: str,
     description: str = "",
@@ -631,6 +668,25 @@ def _infer_bundle_metadata(
                 bid_clean = re.sub(r"^bundle_", "", b_id, flags=re.IGNORECASE)
                 if split_bundle_and_tech_stack(bid_clean, known_tech_stack=ts_folder).get("tech_stack_folder"):
                     b_id = ""
+
+    # Cross-bundle integrity guard: if `part_file_name` / `name` parses to a concrete `_partN`
+    # bundle stem (e.g. `CommonUI_develop` from `CommonUI_develop_part2.md`), NEVER let a mismatched
+    # caller-supplied `bundle_name` or `bundle_id` (e.g. `DIXUI_impact` / `bundle_dixui_impact`)
+    # file the part inside an unrelated bundle.
+    if matched_prefix:
+        file_bundle_base = parent_from_split or matched_prefix
+        if b_name and not _bundle_stems_match(file_bundle_base, b_name):
+            print(
+                f"[db._infer_bundle_metadata] Cross-bundle mismatch prevented: "
+                f"file stem '{file_bundle_base}' conflicts with bundle_name '{b_name}' — using '{file_bundle_base}'"
+            )
+            b_name = re.sub(r"([a-zA-Z])\1{2,}", r"\1\1", file_bundle_base)
+        if b_id and not _bundle_stems_match(file_bundle_base, b_id):
+            print(
+                f"[db._infer_bundle_metadata] Cross-bundle mismatch prevented: "
+                f"file stem '{file_bundle_base}' conflicts with bundle_id '{b_id}' — regenerating from '{file_bundle_base}'"
+            )
+            b_id = ""
 
     if matched_prefix and not b_name:
         # Normalize triple-repeated typo characters in display name if any (e.g. "commmon" -> "common")

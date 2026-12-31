@@ -19,6 +19,7 @@ import type { ClearActiveWorkspaceOptions } from './useStudioWebSocket';
 import type { SequentialRescanStatus } from '../components/workspace/CaptureWorkspacePanes';
 import type { WorkspaceMode } from '../components/workspace/StudioNavbar';
 import { api, apiJson, getActiveApiBase } from '../utils/apiClient';
+import { bundleStemsMatchUI, normalizeBundleStemUI } from '../utils/bundleNaming';
 import { getCurrentSessionId } from '../utils/sessionClient';
 import { triggerFileDownload } from '../utils/formatters';
 import {
@@ -1418,18 +1419,54 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     const dsRows: any[] = Array.isArray(dsNode.parts_directory_structure) ? dsNode.parts_directory_structure : [];
     const idxRows: any[] = Array.isArray(idxNode.parts_index_summary) ? idxNode.parts_index_summary : [];
 
+    const bmapSummary = mfcGroup.bundle_map_summary || pmsNode.bundle_map_summary;
+    const dagBundleId = String(bmapSummary?.bundle_id || mfcGroup.bundle_id || pmsNode.bundle_id || '').trim();
+    const dagBundleName = String(bmapSummary?.bundle_name || mfcGroup.bundle_name || pmsNode.bundle_name || '').trim();
+    const incomingStem = normalizeBundleStemUI(
+      dagBundleName ||
+        dagBundleId ||
+        pmsRows[0]?.file_name ||
+        pmsRows[0]?.base_prefix ||
+        dsRows[0]?.file_name ||
+        idxRows[0]?.file_name
+    );
+
     if (pmsRows.length > 0 || dsRows.length > 0 || idxRows.length > 0) {
       setDagP0PartsByNum((prev) => {
-        const merged: Record<number, any> = { ...prev };
+        const hasConflictingPrev = Boolean(
+          incomingStem &&
+            Object.values(prev).some((entry: any) => {
+              const prevStem = normalizeBundleStemUI(
+                entry?.file_name || entry?.base_prefix || entry?.bundle_name || entry?.bundle_id
+              );
+              return Boolean(prevStem && !bundleStemsMatchUI(prevStem, incomingStem));
+            })
+        );
+        const merged: Record<number, any> = hasConflictingPrev ? {} : { ...prev };
         for (const row of pmsRows) {
           const pno = Number(row?.part_number || 0);
-          if (pno > 0) merged[pno] = { ...(merged[pno] || {}), ...row };
+          if (pno > 0) {
+            merged[pno] = {
+              ...(merged[pno] || {}),
+              ...row,
+              bundle_id: row?.bundle_id || merged[pno]?.bundle_id || dagBundleId || undefined,
+              bundle_name: row?.bundle_name || merged[pno]?.bundle_name || dagBundleName || undefined,
+              project_id: row?.project_id || merged[pno]?.project_id || undefined,
+              file_name: row?.file_name || merged[pno]?.file_name || undefined,
+              base_prefix: row?.base_prefix || merged[pno]?.base_prefix || dagBundleName || undefined,
+            };
+          }
         }
         for (const dsRow of dsRows) {
           const pno = Number(dsRow?.part_number || 0);
           if (pno > 0) {
             merged[pno] = {
               ...(merged[pno] || {}),
+              bundle_id: dsRow?.bundle_id || merged[pno]?.bundle_id || dagBundleId || undefined,
+              bundle_name: dsRow?.bundle_name || merged[pno]?.bundle_name || dagBundleName || undefined,
+              project_id: dsRow?.project_id || merged[pno]?.project_id || undefined,
+              file_name: dsRow?.file_name || merged[pno]?.file_name || undefined,
+              base_prefix: dsRow?.base_prefix || merged[pno]?.base_prefix || dagBundleName || undefined,
               directory_structure: {
                 ...(merged[pno]?.directory_structure || {}),
                 has_directory_structure: Boolean(dsRow.has_directory_structure || dsRow.dir_file_count > 0),
@@ -1448,6 +1485,11 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
           if (pno > 0) {
             merged[pno] = {
               ...(merged[pno] || {}),
+              bundle_id: idxRow?.bundle_id || merged[pno]?.bundle_id || dagBundleId || undefined,
+              bundle_name: idxRow?.bundle_name || merged[pno]?.bundle_name || dagBundleName || undefined,
+              project_id: idxRow?.project_id || merged[pno]?.project_id || undefined,
+              file_name: idxRow?.file_name || merged[pno]?.file_name || undefined,
+              base_prefix: idxRow?.base_prefix || merged[pno]?.base_prefix || dagBundleName || undefined,
               p0_verification: idxRow.p0_verification || merged[pno]?.p0_verification,
               codescan_index: Array.isArray(idxRow.entries) && idxRow.entries.length > 0 ? idxRow.entries : merged[pno]?.codescan_index,
               map_frames_captured: Number(idxRow.map_frames_captured ?? merged[pno]?.map_frames_captured ?? 0),
@@ -1458,7 +1500,6 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
       });
     }
 
-    const bmapSummary = mfcGroup.bundle_map_summary || pmsNode.bundle_map_summary;
     if (bmapSummary?.bundle_id) {
       const refreshKey = `${bmapSummary.bundle_id}_${bmapSummary.captured_at || bmapSummary.total_project_files || 0}_${mfcStatus}`;
       if (lastP0SummaryRefreshKeyRef.current !== refreshKey) {
@@ -1660,11 +1701,24 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
                   ),
                 }
           );
-          setDagP0PartsByNum((prev) =>
-            prev[partNumber]
-              ? { ...prev, [partNumber]: { ...prev[partNumber], codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? prev[partNumber].codescan_index_summary } }
-              : prev
-          );
+          setDagP0PartsByNum((prev) => {
+            const existing = prev[partNumber];
+            if (!existing) return prev;
+            if (effPid && existing.project_id && String(existing.project_id) !== effPid) return prev;
+            const existStem = normalizeBundleStemUI(
+              existing.file_name || existing.base_prefix || existing.bundle_name || existing.bundle_id
+            );
+            const targetStem = normalizeBundleStemUI(bundleId);
+            if (existStem && targetStem && !bundleStemsMatchUI(existStem, targetStem)) return prev;
+            return {
+              ...prev,
+              [partNumber]: {
+                ...existing,
+                codescan_index: updatedIdx,
+                codescan_index_summary: updatedSum ?? existing.codescan_index_summary,
+              },
+            };
+          });
         }
       }
 

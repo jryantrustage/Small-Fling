@@ -1366,6 +1366,8 @@ def _identifiers_match_same_bundle(a: Any, b: Any) -> bool:
     min_len = min(len(sa), len(sb))
     if min_len >= 8 and (sa.startswith(sb) or sb.startswith(sa)):
         return True
+    if sa.startswith(sb + "_") or sb.startswith(sa + "_"):
+        return True
     return False
 
 
@@ -5850,10 +5852,27 @@ async def activate_or_create_bundle_part_project(
     raw_predetermined = list(multipart_bundle_state.get("predetermined_parts") or [])
 
     mp_parsed = parse_multipart_markdown_filename(file_name, tech_stack_folder=tech_stack_folder) if file_name else {}
+    file_bundle_cand = normalize_bundle_identifier_ocr(
+        mp_parsed.get("parent_bundle_name") or mp_parsed.get("base_prefix") or ""
+    )
+    file_bundle_cand = re.sub(r'[_\-\s]*part[_\-\s#]*\d+.*$', '', file_bundle_cand, flags=re.IGNORECASE).strip("_- ")
+    if file_bundle_cand:
+        if bundle_name and not _identifiers_match_same_bundle(file_bundle_cand, bundle_name):
+            print(
+                f"[state.activate_or_create_bundle_part_project] Cross-bundle mismatch prevented: "
+                f"file_name '{file_name}' ('{file_bundle_cand}') conflicts with bundle_name '{bundle_name}' — ignoring caller bundle_name"
+            )
+            bundle_name = None
+        if bundle_id and not _identifiers_match_same_bundle(file_bundle_cand, bundle_id):
+            print(
+                f"[state.activate_or_create_bundle_part_project] Cross-bundle mismatch prevented: "
+                f"file_name '{file_name}' ('{file_bundle_cand}') conflicts with bundle_id '{bundle_id}' — ignoring caller bundle_id"
+            )
+            bundle_id = None
+
     raw_bname_cand = normalize_bundle_identifier_ocr(
-        bundle_name
-        or mp_parsed.get("parent_bundle_name")
-        or mp_parsed.get("base_prefix")
+        file_bundle_cand
+        or bundle_name
         or multipart_bundle_state.get("base_prefix")
         or active_proj.get("bundle_name")
         or active_proj.get("name")
@@ -5870,7 +5889,21 @@ async def activate_or_create_bundle_part_project(
             act_bid_str or active_proj.get("bundle_name") or active_proj.get("name"),
         )
     )
-    eff_bundle_id = bundle_id or (act_bid_str if act_matches_bundle else "") or f"bundle_{slug}"
+    canonical_existing_bid = ""
+    if not bundle_id and not act_matches_bundle:
+        for _p in all_projs:
+            _p_bid = str(_p.get("bundle_id") or "").strip()
+            if not _p_bid:
+                continue
+            if split_bundle_and_tech_stack(re.sub(r"^bundle_", "", _p_bid, flags=re.IGNORECASE)).get("tech_stack_folder"):
+                continue
+            if _identifiers_match_same_bundle(eff_bundle_name, _p_bid) and (
+                not _p.get("part_file_name")
+                or _identifiers_match_same_bundle(eff_bundle_name, _p.get("part_file_name"))
+            ):
+                canonical_existing_bid = _p_bid
+                break
+    eff_bundle_id = bundle_id or (act_bid_str if act_matches_bundle else "") or canonical_existing_bid or f"bundle_{slug}"
     # If caller passed a tech-stack-scoped bundle_id (e.g. bundle_dixui_impact_typescript_frontend), unify to parent bundle_id
     if eff_bundle_id and split_bundle_and_tech_stack(re.sub(r"^bundle_", "", eff_bundle_id, flags=re.IGNORECASE)).get("tech_stack_folder"):
         eff_bundle_id = f"bundle_{slug}"
@@ -6008,7 +6041,12 @@ async def activate_or_create_bundle_part_project(
             p_bname = str(p.get("bundle_name") or "")
             p_num = int(p.get("part_number") or 0)
             p_ts = str(p.get("tech_stack_folder") or "").strip().lower()
-            if p_num == target_part and (
+            p_fn_check = str(p.get("part_file_name") or "").strip()
+            p_fn_matches = (
+                not p_fn_check
+                or _identifiers_match_same_bundle(eff_bundle_name, p_fn_check)
+            )
+            if p_num == target_part and p_fn_matches and (
                 p_bid == eff_bundle_id
                 or _identifiers_match_same_bundle(eff_bundle_name, p_bname or p_bid)
             ) and (not eff_tech_stack or not p_ts or p_ts == eff_tech_stack.lower()):

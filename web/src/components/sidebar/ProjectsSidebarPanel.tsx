@@ -32,6 +32,7 @@ import { ProjectHierarchyProgressPanel } from './ProjectHierarchyProgressPanel';
 import { SidebarBundleMapSection, type MapDrawerOpenPayload } from './SidebarBundleMapSection';
 import type { PartFrameDrawerOpenPayload } from '../frames/PartFrameOcrSlideoutDrawer';
 import { formatBytesCompact, formatSizeKb } from '../../utils/formatters';
+import { doesDagP0RowMatchPart } from '../../utils/bundleNaming';
 import { loadProjectSelectionChain, saveProjectSelectionChain } from '../../utils/workspaceStateStore';
 
 export interface SelectedBundleMapTarget {
@@ -866,7 +867,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                       <div className="bundle-parts-drawer" data-testid="bundle-parts-drawer">
                         {allPartNums.map((partNum) => {
                           const part = partByNumber.get(partNum);
-                          const predPt = predByNumber.get(partNum);
+                          const rawPredPt = predByNumber.get(partNum);
+                          const predPtMatchesPart = (() => {
+                            if (!rawPredPt || !part) return Boolean(rawPredPt);
+                            const pStem = normalizeBundleStemUI(part.part_file_name || part.name);
+                            const predStem = normalizeBundleStemUI(rawPredPt.base_prefix || rawPredPt.file_name);
+                            if (pStem && predStem && !bundleStemsMatchUI(pStem, predStem)) return false;
+                            if (pStem && groupStem && !bundleStemsMatchUI(pStem, groupStem)) return false;
+                            return true;
+                          })();
+                          const predPt = predPtMatchesPart ? rawPredPt : undefined;
                           const partExpandKey = `bundle_${group.bundle_id}_part_${partNum}`;
                           const isPartFilesExpanded = expandedPartKeys.has(partExpandKey);
 
@@ -885,11 +895,14 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                             const telemetryMatchesPart =
                               part.id === activeProject?.id &&
                               (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === part.id);
-                            const dagP0Row =
-                              dagP0PartsByNum[partNum] &&
-                              (group.is_active || dagP0PartsByNum[partNum].project_id === part.id || dagP0PartsByNum[partNum].bundle_id === group.bundle_id)
-                                ? dagP0PartsByNum[partNum]
-                                : undefined;
+                            const dagP0Row = doesDagP0RowMatchPart(dagP0PartsByNum[partNum], {
+                              bundleId: group.bundle_id,
+                              bundleName: group.bundle_name,
+                              partId: part.id,
+                              partFileName: partFileLabel,
+                            })
+                              ? dagP0PartsByNum[partNum]
+                              : undefined;
                             const livePartIndex: CodescanIndexEntry[] =
                               (telemetryMatchesPart && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0 ? (telemetry as any).codescan_index : null) ||
                               (Array.isArray(part.codescan_index) && part.codescan_index.length > 0 ? part.codescan_index : null) ||
@@ -979,15 +992,19 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                             );
                           }
 
-                          const queuedFileName = predPt?.file_name || `${group.bundle_name}_part${partNum}.md`;
-                          const isQueuedActive = !isMapSelected && ((group.is_active && partNum === curActivePartNum) || predPt?.status === 'scanning');
-                          const queuedDagP0Row =
-                            dagP0PartsByNum[partNum] && (group.is_active || dagP0PartsByNum[partNum].bundle_id === group.bundle_id)
-                              ? dagP0PartsByNum[partNum]
-                              : undefined;
+                          const queuedPredPt = rawPredPt;
+                          const queuedFileName = queuedPredPt?.file_name || `${group.bundle_name}_part${partNum}.md`;
+                          const isQueuedActive = !isMapSelected && ((group.is_active && partNum === curActivePartNum) || queuedPredPt?.status === 'scanning');
+                          const queuedDagP0Row = doesDagP0RowMatchPart(dagP0PartsByNum[partNum], {
+                            bundleId: group.bundle_id,
+                            bundleName: group.bundle_name,
+                            partFileName: queuedFileName,
+                          })
+                            ? dagP0PartsByNum[partNum]
+                            : undefined;
                           const queuedIndexEntries: CodescanIndexEntry[] =
-                            Array.isArray(predPt?.codescan_index) && predPt.codescan_index.length > 0
-                              ? predPt.codescan_index
+                            Array.isArray(queuedPredPt?.codescan_index) && queuedPredPt.codescan_index.length > 0
+                              ? queuedPredPt.codescan_index
                               : Array.isArray(queuedDagP0Row?.codescan_index)
                               ? queuedDagP0Row.codescan_index
                               : [];
@@ -1000,7 +1017,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                               partNumber={partNum}
                               totalParts={effectiveTotalParts}
                               fileName={queuedFileName}
-                              techStackBadge={predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack}
+                              techStackBadge={queuedPredPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack}
                               isActive={isQueuedActive}
                               isCapturingPart={Boolean(isQueuedActive && isActivelyCapturingAny)}
                               activeCaptureLine={isQueuedActive ? liveCaptureLine : 0}
@@ -1008,19 +1025,19 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                               isExpanded={isPartFilesExpanded}
                               statusDotClass={isQueuedActive ? 'dot-active' : 'dot-queued'}
                               statusTitle={isQueuedActive ? 'Active' : 'Queued from _map.md'}
-                              filesCount={predPt?.files_in_part || queuedDagP0Row?.files_in_part || queuedIndexEntries.length || 0}
-                              linesCount={predPt?.declared_lines || queuedDagP0Row?.declared_lines || 0}
-                              charsCount={predPt?.declared_chars || queuedDagP0Row?.declared_chars || 0}
-                              sizeStr={formatSizeKb(predPt?.part_size_kb || queuedDagP0Row?.part_size_kb, predPt?.part_size_bytes)}
+                              filesCount={queuedPredPt?.files_in_part || queuedDagP0Row?.files_in_part || queuedIndexEntries.length || 0}
+                              linesCount={queuedPredPt?.declared_lines || queuedDagP0Row?.declared_lines || 0}
+                              charsCount={queuedPredPt?.declared_chars || queuedDagP0Row?.declared_chars || 0}
+                              sizeStr={formatSizeKb(queuedPredPt?.part_size_kb || queuedDagP0Row?.part_size_kb, queuedPredPt?.part_size_bytes)}
                               onActivate={() => onActivateBundlePart(partNum, queuedFileName, group.bundle_id, group.bundle_name, effectiveTotalParts)}
                               onToggleExpand={(e) => onTogglePartExpanded(partExpandKey, e)}
                               entries={queuedIndexEntries}
-                              summary={predPt?.codescan_index_summary}
+                              summary={queuedPredPt?.codescan_index_summary}
                               onToggleSkipFile={onToggleSkipFile}
                               partHeader={queuedDagP0Row}
-                              directoryStructure={predPt?.directory_structure || queuedDagP0Row?.directory_structure}
-                              p0Verification={predPt?.p0_verification || queuedDagP0Row?.p0_verification}
-                              frameCount={predPt?.frame_count}
+                              directoryStructure={queuedPredPt?.directory_structure || queuedDagP0Row?.directory_structure}
+                              p0Verification={queuedPredPt?.p0_verification || queuedDagP0Row?.p0_verification}
+                              frameCount={queuedPredPt?.frame_count}
                               selectedFileKey={selectedFileKey}
                               onSelectedFileKeyChange={handleSelectedFileKeyChange}
                               onSelectFile={onSelectFile}

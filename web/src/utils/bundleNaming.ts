@@ -34,7 +34,44 @@ export function bundleStemsMatchUI(stemA: string, stemB: string): boolean {
   const tsB = stemB.match(tsRe)?.[1]?.toLowerCase() || '';
   if (tsA && tsB && tsA !== tsB) return false;
   const minLen = Math.min(stemA.length, stemB.length);
-  return minLen >= 8 && (stemA.startsWith(stemB) || stemB.startsWith(stemA));
+  if (minLen >= 8 && (stemA.startsWith(stemB) || stemB.startsWith(stemA))) {
+    return true;
+  }
+  return stemA.startsWith(`${stemB}_`) || stemB.startsWith(`${stemA}_`);
+}
+
+export function doesDagP0RowMatchPart(
+  row: any,
+  opts: { bundleId?: string; bundleName?: string; partId?: string; partFileName?: string }
+): boolean {
+  if (!row) return false;
+  if (opts.partId && row.project_id) {
+    return String(row.project_id) === String(opts.partId);
+  }
+  const groupStem = normalizeBundleStemUI(opts.bundleName || opts.bundleId);
+  const partStem = normalizeBundleStemUI(opts.partFileName);
+  const rowStem = normalizeBundleStemUI(row.file_name || row.base_prefix || row.bundle_name || row.bundle_id);
+  if (partStem && groupStem && !bundleStemsMatchUI(partStem, groupStem)) {
+    return false;
+  }
+  if (rowStem) {
+    const targetStem = partStem || groupStem;
+    if (targetStem && !bundleStemsMatchUI(rowStem, targetStem)) return false;
+    if (groupStem && !bundleStemsMatchUI(rowStem, groupStem)) return false;
+  }
+  const rowBid = String(row.bundle_id || '').trim().toLowerCase();
+  const gBid = String(opts.bundleId || '').trim().toLowerCase();
+  if (rowBid && gBid && rowBid !== gBid) {
+    const rowBidStem = normalizeBundleStemUI(rowBid);
+    if (!groupStem || !rowBidStem || !bundleStemsMatchUI(rowBidStem, groupStem)) {
+      return false;
+    }
+  }
+  return Boolean(
+    (opts.partId && row.project_id === opts.partId) ||
+    (rowBid && gBid) ||
+    (rowStem && (partStem || groupStem))
+  );
 }
 
 export function stripMapFileSuffixUI(raw?: string | null): string {
@@ -83,17 +120,25 @@ export function groupProjectsIntoBundles(
 
   const resolveEffectiveBundleId = (p: ProjectData): string => {
     const explicitBid = (p.bundle_id || '').trim();
+    const fnCandidate = (p.part_file_name || p.name || '').trim();
+    const m = fnCandidate.match(
+      /^(.+?)[_\-\s]*part[_\-\s]*(\d+)(?:[_\-\s]*(?:of|\.\.)[_\-\s]*(\d+))?(?:\.(?:md|markdown))?$/i
+    );
     if (explicitBid) {
+      if (m && m[1]) {
+        const fileStem = normalizeBundleStemUI(m[1]);
+        const bidStem = normalizeBundleStemUI(explicitBid);
+        if (fileStem && bidStem && !bundleStemsMatchUI(fileStem, bidStem)) {
+          const sp = stripTechStackSuffixUI(m[1]);
+          return slugifyBundleId(sp.parent || m[1]);
+        }
+      }
       const cleanBidStem = stripTechStackSuffixUI(explicitBid);
       if (cleanBidStem.techStack && cleanBidStem.parent) {
         return slugifyBundleId(cleanBidStem.parent);
       }
       return explicitBid;
     }
-    const fnCandidate = (p.part_file_name || p.name || '').trim();
-    const m = fnCandidate.match(
-      /^(.+?)[_\-\s]*part[_\-\s]*(\d+)(?:[_\-\s]*(?:of|\.\.)[_\-\s]*(\d+))?(?:\.(?:md|markdown))?$/i
-    );
     if (m && m[1]) {
       const sp = stripTechStackSuffixUI(m[1]);
       return slugifyBundleId(sp.parent || m[1]);
@@ -134,9 +179,17 @@ export function groupProjectsIntoBundles(
       const sortedParts = [...(bundleMap.get(bid) || [p])].sort(
         (a, b) => (a.part_number || 0) - (b.part_number || 0) || a.name.localeCompare(b.name)
       );
+      const bidStemForName = normalizeBundleStemUI(bid);
       const rawBName =
-        sortedParts.find((pt) => pt.bundle_name)?.bundle_name ||
-        p.name.replace(/[_\-\s]*part[_\-\s]*\d+(?:[_\-\s]*(?:of|\.\.)[_\-\s]*\d+)?(?:\.md)?$/i, '').trim() ||
+        sortedParts.find((pt) => {
+          const bn = (pt.bundle_name || '').trim();
+          if (!bn) return false;
+          const bnStem = normalizeBundleStemUI(bn);
+          return !bidStemForName || !bnStem || bundleStemsMatchUI(bnStem, bidStemForName);
+        })?.bundle_name ||
+        (sortedParts[0].part_file_name || sortedParts[0].name || '')
+          .replace(/[_\-\s]*part[_\-\s]*\d+(?:[_\-\s]*(?:of|\.\.)[_\-\s]*\d+)?(?:\.(?:md|markdown))?$/i, '')
+          .trim() ||
         bid;
       const bName = stripTechStackSuffixUI(rawBName).parent || rawBName;
       const isActive = sortedParts.some((pt) => pt.id === activeProjectId || Boolean(pt.is_active));
