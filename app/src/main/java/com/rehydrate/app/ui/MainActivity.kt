@@ -76,8 +76,16 @@ class MainActivity : ComponentActivity() {
                     onRefresh = { viewModel.refreshNow(silent = false) },
                     onRefreshCaptures = { viewModel.refreshCapturesNow() },
                     onToggleCapturesPollPaused = { viewModel.toggleCapturesPollingPaused() },
-                    onBrowseMapCaptures = viewModel::browseMapCaptures,
-                    onBrowsePartCaptures = viewModel::browsePartCaptures,
+                    onBrowseMapCaptures = { bid, mfn, lbl -> viewModel.browseMapCaptures(bid, mfn, lbl) },
+                    onBrowseMapAtLine = { bid, mfn, lbl, line, page ->
+                        viewModel.browseMapCaptures(bid, mfn, lbl, anchorLine = line, anchorPage = page, openOcrOnLoad = true)
+                    },
+                    onBrowsePartCaptures = { pid, bid, lbl, line -> viewModel.browsePartCaptures(pid, bid, lbl, line) },
+                    onOpenAlertMapTarget = viewModel::openAlertMapTarget,
+                    onOpenAlertPartTarget = viewModel::openAlertPartTarget,
+                    onJumpCapturesToLine = viewModel::jumpCapturesToLine,
+                    onConsumePendingLightboxOpen = viewModel::consumePendingLightboxOpen,
+                    loadFrameOcrLines = viewModel::loadFrameOcrLines,
                     onFollowLiveCaptures = viewModel::followLiveSessionCaptures,
                     onJumpMiniMapIndex = viewModel::jumpCaptureToMiniMapIndex,
                     onRefreshProjectsTree = { viewModel.refreshProjectsTree(silent = false) },

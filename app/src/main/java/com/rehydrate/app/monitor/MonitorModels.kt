@@ -308,11 +308,55 @@ data class CaptureBrowseTarget(
     val mapFileName: String = "",
     val label: String = "",
     val anchorLine: Int? = null,
+    val anchorPage: Int? = null,
     val offset: Int = 0
 ) {
     val isLiveAuto: Boolean
-        get() = source == "auto" && projectId.isBlank() && bundleId.isBlank() && mapFileName.isBlank() && anchorLine == null && offset == 0
+        get() = source == "auto" &&
+            projectId.isBlank() &&
+            bundleId.isBlank() &&
+            mapFileName.isBlank() &&
+            anchorLine == null &&
+            anchorPage == null &&
+            offset == 0
 }
+
+data class FrameOcrLine(
+    val lineNumber: Int,
+    val text: String,
+    val confidence: Double = 0.0,
+    val frameId: String = "",
+    val pageIndex: Int = 0
+)
+
+data class FrameOcrLinesResult(
+    val frameId: String,
+    val isMapFrame: Boolean,
+    val bundleId: String = "",
+    val mapFileName: String = "",
+    val projectId: String = "",
+    val pageIndex: Int = 0,
+    val topLine: Int = 0,
+    val bottomLine: Int = 0,
+    val lines: List<FrameOcrLine> = emptyList()
+)
+
+data class AlertMapTarget(
+    val bundleId: String = "",
+    val bundleName: String = "",
+    val mapFileName: String = "",
+    val pageIndex: Int? = null,
+    val lineNumber: Int? = null
+)
+
+data class AlertPartTarget(
+    val bundleId: String = "",
+    val projectId: String = "",
+    val bundleName: String = "",
+    val partNumber: Int? = null,
+    val partFileName: String = "",
+    val lineNumber: Int? = null
+)
 
 data class ProjectMapNode(
     val bundleId: String = "",
@@ -560,9 +604,78 @@ data class NotificationRecord(
     val downtimeSeconds: Int = 0,
     val isTest: Boolean = false,
     val source: String = "backend", // "backend" or "broadcast"
+    val bundleId: String = "",
+    val projectId: String = "",
+    val mapFileName: String = "",
+    val mapPage: Int = 0,
+    val mapLine: Int = 0,
+    val partNumber: Int = 0,
+    val partFileName: String = "",
+    val partLine: Int = 0,
     val priority: AlertPriority = AlertPriority.defaultFor(eventKind, severity),
     val isEscalated: Boolean = false
 ) {
+    val resolvedMapTarget: AlertMapTarget?
+        get() {
+            val combined = listOf(title, message, rootCause, activityHeadline, fileName, lineLabel)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            val mFile = mapFileName.ifBlank {
+                Regex("""([A-Za-z0-9_.\-]+_map\.md)""", RegexOption.IGNORE_CASE)
+                    .find(combined)?.groupValues?.getOrNull(1).orEmpty()
+            }
+            val scanPg = Regex("""Scanning\s+'[^']*_map\.md'\s*(\d+)\s*/\s*\d+""", RegexOption.IGNORE_CASE)
+                .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val mapPgRegex = Regex("""\bMap\s+Pg\s*(\d+)\b""", RegexOption.IGNORE_CASE)
+                .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val mapLnRegex = Regex("""\bMap\s+Ln\s*([\d,]+)""", RegexOption.IGNORE_CASE)
+                .find(combined)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull()
+            val effPg = mapPage.takeIf { it > 0 } ?: scanPg ?: mapPgRegex
+            val effLn = mapLine.takeIf { it > 0 } ?: mapLnRegex ?: (if (mFile.isNotBlank()) effPg else null)
+            val effBid = bundleId.trim()
+            if (mFile.isBlank() && effBid.isBlank() && effPg == null && effLn == null) return null
+            val bName = projectName.ifBlank {
+                mFile.replace(Regex("""_?map\.md$""", RegexOption.IGNORE_CASE), "")
+            }
+            return AlertMapTarget(
+                bundleId = effBid,
+                bundleName = bName,
+                mapFileName = mFile,
+                pageIndex = effPg,
+                lineNumber = effLn
+            )
+        }
+
+    val resolvedPartTarget: AlertPartTarget?
+        get() {
+            val combined = listOf(title, message, rootCause, activityHeadline, fileName, lineLabel, partLabel)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            val pfMatch = Regex("""([A-Za-z0-9_.\-]+_part(\d+)\.md)""", RegexOption.IGNORE_CASE).find(combined)
+            val effPartFile = partFileName.ifBlank { pfMatch?.groupValues?.getOrNull(1).orEmpty() }
+            val effPartNo = partNumber.takeIf { it > 0 }
+                ?: pfMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
+                ?: Regex("""\bPart\s*(\d+)(?:\s*/\s*\d+)?\b""", RegexOption.IGNORE_CASE)
+                    .find("$partLabel $combined")?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val effLn = partLine.takeIf { it > 0 }
+                ?: Regex("""\bfrontier\s+Ln\s*([\d,]+)""", RegexOption.IGNORE_CASE)
+                    .find(combined)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull()
+                ?: Regex("""\bLn\s*([\d,]+)(?:\s*/\s*[\d,]+)?""", RegexOption.IGNORE_CASE)
+                    .find(combined)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull()
+            val effPid = projectId.trim()
+            val effBid = bundleId.trim()
+            if (effPid.isBlank() && effPartFile.isBlank() && (effBid.isBlank() || effPartNo == null) && (projectName.isBlank() || effPartNo == null)) {
+                return null
+            }
+            return AlertPartTarget(
+                bundleId = effBid,
+                projectId = effPid,
+                bundleName = projectName,
+                partNumber = effPartNo,
+                partFileName = effPartFile,
+                lineNumber = effLn
+            )
+        }
     fun stableAlertKey(): String {
         val normTs = timestampIso.substringBefore(".").trim()
         return "${sessionId.trim()}|${eventKind.trim().lowercase()}|${title.trim().hashCode()}|${normTs.ifBlank { (timestampMs / 1000L).toString() }}"

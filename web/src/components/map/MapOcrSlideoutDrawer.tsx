@@ -45,6 +45,9 @@ export interface MapOcrSlideoutDrawerProps {
   /** Shared cached artifact (if already fetched by SidebarBundleMapSection) */
   artifact: BundleMapArtifact | null;
   selectedFrameIndex: number;
+  targetPageIndex?: number;
+  targetLineNumber?: number;
+  navigationNonce?: number;
   viewMode: MapDrawerViewMode;
   leftOffsetPx: number;
   onChangeFrameIndex: (nextIdx: number) => void;
@@ -60,6 +63,9 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
   mapFileName,
   artifact,
   selectedFrameIndex,
+  targetPageIndex,
+  targetLineNumber,
+  navigationNonce,
   viewMode,
   leftOffsetPx,
   onChangeFrameIndex,
@@ -92,6 +98,8 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
 
   const ocrListRef = useRef<HTMLDivElement | null>(null);
   const refetchedEmptyFramesRef = useRef<string>('');
+  const lastNavAppliedRef = useRef<string>('');
+  const [highlightedLineNumber, setHighlightedLineNumber] = useState<number | null>(null);
 
   const fetchMapArtifact = useCallback(async () => {
     setLoading(true);
@@ -204,24 +212,82 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
     });
   }, [ocrLines, ocrSearch, onlySelectedFrameLines, activeFrame]);
 
-  // Auto-sync OCR line window whenever the selected map image changes
+  // Auto-select frame matching targetLineNumber (preferred) or targetPageIndex when opened from a stall alert
   useEffect(() => {
-    if (!activeFrame || onlySelectedFrameLines || ocrSearch.trim()) {
+    if (!targetLineNumber && !targetPageIndex) {
+      return;
+    }
+    if (!mapFrames.length) return;
+    const navKey = `${bundleId}:${navigationNonce || 0}:${targetLineNumber || 0}:${targetPageIndex || 0}`;
+    if (lastNavAppliedRef.current === navKey) return;
+
+    let bestIdx = -1;
+    if (targetLineNumber && targetLineNumber > 0) {
+      const exactIdx = mapFrames.findIndex(
+        (f) => f.top_line > 0 && f.bottom_line >= f.top_line && targetLineNumber >= f.top_line && targetLineNumber <= f.bottom_line
+      );
+      if (exactIdx >= 0) {
+        bestIdx = exactIdx;
+      } else {
+        let bestDist = Number.POSITIVE_INFINITY;
+        mapFrames.forEach((f, i) => {
+          const ref = f.top_line > 0 ? f.top_line : f.bottom_line;
+          if (ref > 0) {
+            const d = Math.abs(ref - targetLineNumber);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+        });
+      }
+    }
+    if (bestIdx < 0 && targetPageIndex && targetPageIndex > 0) {
+      const pgIdx = mapFrames.findIndex((f) => f.page_index === targetPageIndex);
+      bestIdx = pgIdx >= 0 ? pgIdx : Math.max(0, Math.min(mapFrames.length - 1, targetPageIndex - 1));
+    }
+    if (bestIdx >= 0) {
+      lastNavAppliedRef.current = navKey;
+      setOnlySelectedFrameLines(false);
+      setOcrSearch('');
+      if (bestIdx !== clampedIdx) {
+        onChangeFrameIndex(bestIdx);
+      }
+      setHighlightedLineNumber(targetLineNumber && targetLineNumber > 0 ? targetLineNumber : mapFrames[bestIdx]?.top_line || null);
+    }
+  }, [bundleId, mapFrames, targetLineNumber, targetPageIndex, navigationNonce, clampedIdx, onChangeFrameIndex]);
+
+  // Auto-sync OCR line window whenever the selected map image or highlighted alert line changes
+  useEffect(() => {
+    if (onlySelectedFrameLines || ocrSearch.trim()) {
       setOcrWindowStart(0);
       return;
     }
-    const targetIdx = filteredOcrLines.findIndex(
-      (ln) =>
-        (activeFrame.frame_id && ln.frame_id === activeFrame.frame_id) ||
-        (activeFrame.top_line > 0 && ln.line_number >= activeFrame.top_line)
-    );
+    const targetIdx = highlightedLineNumber
+      ? filteredOcrLines.findIndex((ln) => ln.line_number >= highlightedLineNumber)
+      : activeFrame
+      ? filteredOcrLines.findIndex(
+          (ln) =>
+            (activeFrame.frame_id && ln.frame_id === activeFrame.frame_id) ||
+            (activeFrame.top_line > 0 && ln.line_number >= activeFrame.top_line)
+        )
+      : -1;
     if (targetIdx >= 0) {
       setOcrWindowStart(Math.max(0, targetIdx - 12));
       requestAnimationFrame(() => {
-        if (ocrListRef.current) ocrListRef.current.scrollTop = 0;
+        if (ocrListRef.current && highlightedLineNumber) {
+          const el = ocrListRef.current.querySelector(`[data-line-number="${highlightedLineNumber}"]`);
+          if (el && typeof (el as HTMLElement).scrollIntoView === 'function') {
+            (el as HTMLElement).scrollIntoView({ block: 'center', behavior: 'auto' });
+          } else {
+            ocrListRef.current.scrollTop = 0;
+          }
+        } else if (ocrListRef.current) {
+          ocrListRef.current.scrollTop = 0;
+        }
       });
     }
-  }, [activeFrame?.frame_id, activeFrame?.top_line, onlySelectedFrameLines, ocrSearch, filteredOcrLines]);
+  }, [activeFrame?.frame_id, activeFrame?.top_line, highlightedLineNumber, onlySelectedFrameLines, ocrSearch, filteredOcrLines]);
 
   const visibleOcrLines = useMemo(
     () => filteredOcrLines.slice(ocrWindowStart, ocrWindowStart + MAX_RENDER_OCR_LINES),
@@ -687,15 +753,26 @@ export const MapOcrSlideoutDrawer: React.FC<MapOcrSlideoutDrawerProps> = ({
                 ) : (
                   visibleOcrLines.map((ln) => {
                     const inFrame = isOcrLineInFrame(ln, activeFrame);
+                    const isAlertTargetLine = highlightedLineNumber != null && ln.line_number === highlightedLineNumber;
                     const kind = classifyMapOcrLineKind(ln.text);
                     return (
                       <div
                         key={`drawer_ocr_ln_${ln.line_number}`}
-                        className={`bundle-map-ocr-row kind-${kind} ${inFrame ? 'in-active-frame' : ''}`}
+                        className={`bundle-map-ocr-row kind-${kind} ${inFrame ? 'in-active-frame' : ''} ${isAlertTargetLine ? 'alert-target-line' : ''}`}
                         data-testid="map-drawer-ocr-row"
                         data-line-number={ln.line_number}
                         data-in-active-frame={inFrame ? 'true' : 'false'}
+                        data-alert-target={isAlertTargetLine ? 'true' : 'false'}
                         onClick={() => handleClickOcrLine(ln)}
+                        style={
+                          isAlertTargetLine
+                            ? {
+                                background: 'rgba(245, 158, 11, 0.22)',
+                                borderLeft: '3px solid #f59e0b',
+                                boxShadow: 'inset 0 0 0 1px rgba(245, 158, 11, 0.4)',
+                              }
+                            : undefined
+                        }
                         title={
                           ln.frame_id
                             ? `Line ${ln.line_number} • Captured on Pg ${ln.page_index || '?'} (${ln.frame_id}) • Click to jump to image`

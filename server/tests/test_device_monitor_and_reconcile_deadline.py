@@ -473,6 +473,7 @@ def test_monitor_map_captures_projects_tree_minimap_and_strict_readonly_browsing
              patch("db.activate_project", activate_spy), \
              patch.object(bmp, "list_bundle_map_summaries", return_value=fake_summaries), \
              patch.object(bmp, "resolve_bundle_map_artifact", return_value=fake_map_art), \
+             patch.object(bmp, "load_map_frames_lightweight", return_value=fake_map_art), \
              patch.object(bmp, "discover_map_frames_on_disk", return_value=[]), \
              patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()):
 
@@ -837,6 +838,7 @@ def test_monitor_map_captures_projects_tree_minimap_and_strict_readonly_browsing
              patch("db.activate_project", activate_spy), \
              patch.object(bmp, "list_bundle_map_summaries", return_value=fake_summaries), \
              patch.object(bmp, "resolve_bundle_map_artifact", return_value=fake_map_art), \
+             patch.object(bmp, "load_map_frames_lightweight", return_value=fake_map_art), \
              patch.object(bmp, "discover_map_frames_on_disk", return_value=[]), \
              patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()):
 
@@ -2004,6 +2006,7 @@ def test_monitor_map_captures_projects_tree_minimap_and_strict_readonly_browsing
              patch("db.activate_project", activate_spy), \
              patch.object(bmp, "list_bundle_map_summaries", return_value=fake_summaries), \
              patch.object(bmp, "resolve_bundle_map_artifact", return_value=fake_map_art), \
+             patch.object(bmp, "load_map_frames_lightweight", return_value=fake_map_art), \
              patch.object(bmp, "discover_map_frames_on_disk", return_value=[]), \
              patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()):
 

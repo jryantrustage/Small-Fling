@@ -2348,6 +2348,54 @@ def evaluate_data_driven_progress(
         "should_alert_secondary": bool(stall_detected or pipeline_halted),
         "_mapped_files": mapped_files,
     }
+    def _extract_alert_nav_fields(ev_obj: Dict[str, Any]) -> Dict[str, Any]:
+        mi = ev_obj.get("map_info") if isinstance(ev_obj.get("map_info"), dict) else {}
+        act = ev_obj.get("activity") if isinstance(ev_obj.get("activity"), dict) else {}
+        m_file = str(mi.get("map_file_name") or ev_obj.get("map_file_name") or "").strip()
+        p_file = str(ev_obj.get("part_file_name") or "").strip()
+        b_id = str(ev_obj.get("bundle_id") or mi.get("bundle_id") or "").strip()
+        p_id = str(ev_obj.get("project_id") or "").strip()
+        p_no = int(ev_obj.get("part_number") or 0)
+        act_kind = str(act.get("kind") or "")
+        is_map_act = act_kind in ("MAP_CAPTURE", "MAP_OCR")
+        m_page = int(ev_obj.get("map_page") or 0)
+        m_line = int(ev_obj.get("map_line") or 0)
+        p_line = int(ev_obj.get("part_line") or 0)
+        if m_page <= 0 and is_map_act:
+            m_page = int(act.get("current_page") or ev_obj.get("current_page") or 0)
+        if m_line <= 0 and is_map_act:
+            m_line = int(act.get("current_line") or ev_obj.get("processing_line") or 0)
+        if p_line <= 0:
+            p_line = int(ev_obj.get("frontier_line") or ev_obj.get("processing_line") or 0)
+        # Regex fallback from headline/reason strings (e.g. "Scanning 'CommonUI_develop_map.md' 1344/1570")
+        blob = " ".join(str(x or "") for x in (act.get("headline"), ev_obj.get("stall_reason"), ev_obj.get("root_cause"), ev_obj.get("halt_error")))
+        if not m_file:
+            mm = re.search(r"([A-Za-z0-9_.\-]+_map\.md)", blob, re.IGNORECASE)
+            if mm:
+                m_file = mm.group(1)
+        if m_page <= 0:
+            mp_m = re.search(r"Scanning\s+'[^']*_map\.md'\s*(\d+)/\d+", blob, re.IGNORECASE) or re.search(r"\bMap\s+Pg\s*(\d+)\b", blob, re.IGNORECASE)
+            if mp_m:
+                try:
+                    m_page = int(mp_m.group(1))
+                except Exception:
+                    pass
+        if m_line <= 0 and m_page > 0 and is_map_act:
+            m_line = m_page
+        return {
+            "bundle_id": b_id,
+            "project_id": p_id,
+            "map_file_name": m_file,
+            "map_page": m_page,
+            "map_line": m_line,
+            "part_number": p_no,
+            "part_file_name": p_file,
+            "part_line": p_line,
+        }
+
+    nav_fields = _extract_alert_nav_fields(evaluation)
+    evaluation.update(nav_fields)
+
     if not readonly:
         monitor_runtime["last_evaluation"] = evaluation
     return evaluation
@@ -2827,6 +2875,7 @@ async def send_stall_alert_to_secondary(
     ev_kind_out = "pipeline_halted" if (is_halted_alert and not force) else "stall"
     sev_out = "critical" if is_halted_alert else "error"
 
+    nav_meta = _alert_navigation_metadata_from_record(evaluation)
     extras = {
         "backend_url": detect_local_backend_url(),
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
@@ -2849,6 +2898,14 @@ async def send_stall_alert_to_secondary(
         "delay_seconds": delay_s,
         "completion_pct": int(round(float(evaluation.get("completion_percent") or 0.0))),
         "map_summary": str(evaluation.get("map_summary") or "")[:96],
+        "bundle_id": str(nav_meta["bundle_id"])[:80],
+        "project_id": str(nav_meta["project_id"])[:80],
+        "map_file_name": str(nav_meta["map_file_name"])[:96],
+        "map_page": int(nav_meta["map_page"] or 0),
+        "map_line": int(nav_meta["map_line"] or 0),
+        "part_number": int(nav_meta["part_number"] or 0),
+        "part_file_name": str(nav_meta["part_file_name"])[:96],
+        "part_line": int(nav_meta["part_line"] or 0),
         "severity": "critical" if is_urgent else sev_out,
         "is_halted": bool(is_halted_alert or is_urgent),
         "is_urgent": is_urgent,
@@ -2881,6 +2938,7 @@ async def send_stall_alert_to_secondary(
         "delay_seconds": delay_s,
         "is_test": bool(force),
         "delivered": ok,
+        **nav_meta,
     }
     hist = monitor_runtime.setdefault("alert_history", [])
     hist.append(record)
@@ -3009,6 +3067,7 @@ async def send_recovery_clear_to_secondary(
     res = await adb.run_adb_shell(cmd, ser, timeout=4.0)
     ok = res.get("status") == "ok"
 
+    nav_meta = _alert_navigation_metadata_from_record(evaluation)
     record = {
         "timestamp_iso": datetime.now().isoformat(),
         "event_kind": "recovered",
@@ -3030,6 +3089,7 @@ async def send_recovery_clear_to_secondary(
         "downtime_seconds": downtime_s,
         "is_test": False,
         "delivered": ok,
+        **nav_meta,
     }
     hist = monitor_runtime.setdefault("alert_history", [])
     hist.append(record)
@@ -3117,6 +3177,7 @@ async def send_status_update_to_secondary(
 
     record = None
     if alert_user or force:
+        nav_meta = _alert_navigation_metadata_from_record(evaluation)
         record = {
             "timestamp_iso": datetime.now().isoformat(),
             "event_kind": event_kind,
@@ -3137,6 +3198,7 @@ async def send_status_update_to_secondary(
             "resolution_summary": resolution_detail,
             "is_test": bool(force and event_kind == "status_test"),
             "delivered": ok,
+            **nav_meta,
         }
         hist = monitor_runtime.setdefault("alert_history", [])
         hist.append(record)
@@ -3495,6 +3557,108 @@ async def run_monitor_tick() -> Dict[str, Any]:
     }
 
 
+def _alert_navigation_metadata_from_record(src: Dict[str, Any]) -> Dict[str, Any]:
+    """Extracts & normalizes structured map/part navigation metadata for stall alerts & notifications."""
+    mi = src.get("map_info") if isinstance(src.get("map_info"), dict) else {}
+    act = src.get("activity") if isinstance(src.get("activity"), dict) else {}
+    bundle_id = str(src.get("bundle_id") or mi.get("bundle_id") or "").strip()
+    project_id = str(src.get("project_id") or "").strip()
+    map_file_name = str(src.get("map_file_name") or mi.get("map_file_name") or "").strip()
+    part_file_name = str(src.get("part_file_name") or "").strip()
+    part_number = int(src.get("part_number") or 0)
+    map_page = int(src.get("map_page") or 0)
+    map_line = int(src.get("map_line") or 0)
+    part_line = int(src.get("part_line") or 0)
+
+    text_blob = " ".join(
+        str(x or "")
+        for x in (
+            src.get("title"),
+            src.get("message"),
+            src.get("stall_reason"),
+            src.get("root_cause"),
+            src.get("halt_error"),
+            src.get("activity_headline"),
+            act.get("headline"),
+            src.get("file_name"),
+            src.get("line_label"),
+        )
+    )
+
+    if not map_file_name:
+        mm = re.search(r"([A-Za-z0-9_.\-]+_map\.md)", text_blob, re.IGNORECASE)
+        if mm:
+            map_file_name = mm.group(1)
+    if not part_file_name:
+        pm = re.search(r"([A-Za-z0-9_.\-]+_part\d+\.md)", text_blob, re.IGNORECASE)
+        if pm:
+            part_file_name = pm.group(1)
+    if part_number <= 0:
+        pn_m = re.search(r"\bPart\s*(\d+)(?:/\d+)?\b", f"{src.get('part_label') or ''} {text_blob}", re.IGNORECASE)
+        if pn_m:
+            try:
+                part_number = int(pn_m.group(1))
+            except Exception:
+                pass
+    if map_page <= 0:
+        mp_m = (
+            re.search(r"Scanning\s+'[^']*_map\.md'\s*(\d+)/\d+", text_blob, re.IGNORECASE)
+            or re.search(r"\bMap\s+Pg\s*(\d+)\b", text_blob, re.IGNORECASE)
+        )
+        if mp_m:
+            try:
+                map_page = int(mp_m.group(1))
+            except Exception:
+                pass
+        elif str(act.get("kind") or "") in ("MAP_CAPTURE", "MAP_OCR"):
+            map_page = int(act.get("current_page") or src.get("current_page") or 0)
+    if map_line <= 0:
+        ml_m = re.search(r"\bMap\s+Ln\s*([\d,]+)", text_blob, re.IGNORECASE)
+        if ml_m:
+            try:
+                map_line = int(ml_m.group(1).replace(",", ""))
+            except Exception:
+                pass
+        elif str(act.get("kind") or "") in ("MAP_CAPTURE", "MAP_OCR"):
+            map_line = int(act.get("current_line") or src.get("processing_line") or 0)
+    if part_line <= 0:
+        pl_m = (
+            re.search(r"\bfrontier\s+Ln\s*([\d,]+)", text_blob, re.IGNORECASE)
+            or re.search(r"\bLn\s*([\d,]+)(?:/[\d,]+)?", text_blob, re.IGNORECASE)
+        )
+        if pl_m:
+            try:
+                part_line = int(pl_m.group(1).replace(",", ""))
+            except Exception:
+                pass
+        if part_line <= 0:
+            part_line = int(src.get("frontier_line") or src.get("processing_line") or 0)
+    if map_line <= 0 and map_page > 0 and map_file_name:
+        map_line = map_page
+
+    return {
+        "bundle_id": bundle_id,
+        "project_id": project_id,
+        "map_file_name": map_file_name,
+        "map_page": map_page,
+        "map_line": map_line,
+        "part_number": part_number,
+        "part_file_name": part_file_name,
+        "part_line": part_line,
+    }
+
+
+def _enrich_alert_record_copy(rec: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(rec)
+    nav = _alert_navigation_metadata_from_record(out)
+    for k, v in nav.items():
+        if not out.get(k) and v:
+            out[k] = v
+        elif k not in out:
+            out[k] = v
+    return out
+
+
 def get_monitor_status_snapshot() -> Dict[str, Any]:
     ev = evaluate_data_driven_progress()
     ev_public = {k: v for k, v in ev.items() if k != "_mapped_files"}
@@ -3533,7 +3697,7 @@ def get_monitor_status_snapshot() -> Dict[str, Any]:
             "timestamp_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
         },
         "evaluation": ev_public,
-        "recent_alerts": list(reversed(monitor_runtime.get("alert_history") or []))[:15],
+        "recent_alerts": [_enrich_alert_record_copy(r) for r in list(reversed(monitor_runtime.get("alert_history") or []))[:15]],
     }
 
 
@@ -3810,7 +3974,7 @@ def _compute_mobile_dashboard_snapshot_uncached(selected_session_id: Optional[st
         "selected_session_id": chosen_sid,
         "sessions": session_cards,
         "selected_session": selected_detail,
-        "notifications": list(reversed(monitor_runtime.get("alert_history") or []))[:40],
+        "notifications": [_enrich_alert_record_copy(r) for r in list(reversed(monitor_runtime.get("alert_history") or []))[:40]],
         "primary_device": {
             "serial": monitor_runtime.get("primary_serial"),
         },
@@ -3965,39 +4129,31 @@ def _resolve_map_frames_for_monitor(
         for idx, mf in enumerate(bms.get("map_frames") or [], start=1):
             _ingest_map_frame(mf, idx, disk_stub=False)
 
-    # 2. Authoritative snapshot + disk artifact via bundle_map_parser (skipped when live G1 frames are authoritative)
+    # 2. Fast mtime-cached snapshot + fallback disk/DB loader via bundle_map_parser
     if not is_live_capturing_target and (meta["bundle_id"] or meta["bundle_name"] or meta["map_file_name"]):
         try:
-            from services.bundle_map_parser import discover_map_frames_on_disk, resolve_bundle_map_artifact
-            art = resolve_bundle_map_artifact(
+            from services.bundle_map_parser import load_map_frames_lightweight
+            lw = load_map_frames_lightweight(
                 meta["bundle_id"],
                 meta["bundle_name"],
                 meta["map_file_name"],
             )
-            if isinstance(art, dict):
-                if art.get("map_file_name"):
-                    meta["map_file_name"] = str(art["map_file_name"])
-                if art.get("bundle_id") and not meta["bundle_id"]:
-                    meta["bundle_id"] = str(art["bundle_id"])
-                if art.get("bundle_name") and not meta["bundle_name"]:
-                    meta["bundle_name"] = str(art["bundle_name"])
+            if isinstance(lw, dict):
+                if lw.get("map_file_name"):
+                    meta["map_file_name"] = str(lw["map_file_name"])
+                if lw.get("bundle_id") and not meta["bundle_id"]:
+                    meta["bundle_id"] = str(lw["bundle_id"])
+                if lw.get("bundle_name") and not meta["bundle_name"]:
+                    meta["bundle_name"] = str(lw["bundle_name"])
                 meta["map_eof_total_lines"] = max(
                     meta["map_eof_total_lines"],
-                    int(art.get("map_eof_total_lines") or 0),
-                    int(art.get("map_end_line") or 0),
-                    len(art.get("ocr_map_lines") or []),
+                    int(lw.get("map_eof_total_lines") or 0),
+                    int(lw.get("map_end_line") or 0),
                 )
-                for idx, mf in enumerate(art.get("map_frames") or [], start=1):
+                if isinstance(lw.get("ocr_lines_by_num"), dict):
+                    meta["_ocr_lines_by_num"] = lw["ocr_lines_by_num"]
+                for idx, mf in enumerate(lw.get("map_frames") or [], start=1):
                     _ingest_map_frame(mf, idx, disk_stub=False)
-
-            # Merge any brand-new live PNGs snapped during an active G1 run before snapshot flush
-            disk_live = discover_map_frames_on_disk(
-                meta["bundle_id"],
-                meta["bundle_name"],
-                meta["map_file_name"],
-            )
-            for idx, df in enumerate(disk_live or [], start=1):
-                _ingest_map_frame(df, idx, disk_stub=True)
         except Exception:
             pass
 
@@ -4757,6 +4913,7 @@ def get_recent_captures_snapshot(
     bundle_id: Optional[str] = None,
     map_file_name: Optional[str] = None,
     anchor_line: Optional[int] = None,
+    anchor_page: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     On-demand, strictly READ-ONLY endpoint payload for the Pixel 10 Rehydrate
@@ -4797,6 +4954,7 @@ def get_recent_captures_snapshot(
             or explicit_mfn
             or eff_source in ("map", "part")
             or anchor_line is not None
+            or anchor_page is not None
             or int(offset or 0) > 0
         )
 
@@ -4863,6 +5021,7 @@ def get_recent_captures_snapshot(
             and eff_source in ("auto", "map")
             and int(offset or 0) == 0
             and anchor_line is None
+            and anchor_page is None
             and (
                 not explicit_bid
                 or not live_bms_bid
@@ -4940,7 +5099,8 @@ def get_recent_captures_snapshot(
         focus_idx_in_window = 0
 
         if total_count > 0:
-            if anchor_line is not None and int(anchor_line) > 0:
+            has_line_bounds = any(int(f_item.get("top_line") or 0) > 0 for f_item in newest_all)
+            if anchor_line is not None and int(anchor_line) > 0 and has_line_bounds:
                 target_ln = int(anchor_line)
                 best_rev_idx = -1
                 best_dist = 10**9
@@ -4953,6 +5113,24 @@ def get_recent_captures_snapshot(
                     anchor_ref = tl if tl > 0 else bl
                     if anchor_ref > 0:
                         d = abs(anchor_ref - target_ln)
+                        if d < best_dist:
+                            best_dist = d
+                            best_rev_idx = r_i
+                if best_rev_idx < 0:
+                    best_rev_idx = 0
+                win_offset = max(0, min(max(0, total_count - eff_limit), best_rev_idx - (eff_limit // 2)))
+                focus_idx_in_window = max(0, min(eff_limit - 1, best_rev_idx - win_offset))
+            elif anchor_page is not None and int(anchor_page) > 0:
+                target_pg = int(anchor_page)
+                best_rev_idx = -1
+                best_dist = 10**9
+                for r_i, f_item in enumerate(newest_all):
+                    pg_v = int(f_item.get("page_index") or 0)
+                    if pg_v == target_pg:
+                        best_rev_idx = r_i
+                        break
+                    if pg_v > 0:
+                        d = abs(pg_v - target_pg)
                         if d < best_dist:
                             best_dist = d
                             best_rev_idx = r_i
@@ -4992,6 +5170,22 @@ def get_recent_captures_snapshot(
             capture_threshold_s=float(ev.get("capture_threshold_seconds") or 60.0),
         )
 
+        # Pre-load a single SQLite line window for non-active part previews when viewing part captures
+        part_preview_lines_by_num: Dict[int, str] = {}
+        if not is_map_view and eff_pid and eff_pid != sess_pid and selected_newest_slice:
+            min_ln_win = min((int(rf.get("top_line") or 0) for rf in selected_newest_slice if int(rf.get("top_line") or 0) > 0), default=0)
+            max_ln_win = max((int(rf.get("bottom_line") or 0) for rf in selected_newest_slice if int(rf.get("bottom_line") or 0) > 0), default=0)
+            if min_ln_win > 0 and max_ln_win >= min_ln_win:
+                try:
+                    wres = db.get_document_lines_window(eff_pid, from_line=min_ln_win, to_line=max_ln_win, limit=min(1500, max_ln_win - min_ln_win + 10))
+                    for lrow in wres.get("lines") or []:
+                        ln_i = int(lrow.get("line_number") or 0)
+                        if ln_i > 0:
+                            part_preview_lines_by_num[ln_i] = str(lrow.get("text") or "").strip()[:120]
+                except Exception:
+                    pass
+        map_ocr_lines_by_num: Dict[int, str] = map_meta.get("_ocr_lines_by_num") if isinstance(map_meta.get("_ocr_lines_by_num"), dict) else {}
+
         # Map enriched frames by frame_id and emit the requested newest-first slice
         enriched_by_id = {str(f.get("frame_id") or ""): f for f in eval_chrono_window}
         frames_out: List[Dict[str, Any]] = []
@@ -5011,7 +5205,12 @@ def get_recent_captures_snapshot(
 
             preview_top = str(wt.get("top_text_anchor") or "").strip()[:120]
             preview_bot = str(wt.get("bottom_text_anchor") or "").strip()[:120]
-            if not is_map_view and eff_pid == sess_pid:
+            if is_map_view and map_ocr_lines_by_num:
+                if not preview_top and top_l > 0:
+                    preview_top = str(map_ocr_lines_by_num.get(top_l) or "").strip()[:120]
+                if not preview_bot and bot_l > 0:
+                    preview_bot = str(map_ocr_lines_by_num.get(bot_l) or "").strip()[:120]
+            elif not is_map_view and eff_pid == sess_pid:
                 if not preview_top and top_l > 0:
                     dl_top = state.document_lines.get(top_l)
                     if dl_top is not None:
@@ -5020,6 +5219,11 @@ def get_recent_captures_snapshot(
                     dl_bot = state.document_lines.get(bot_l)
                     if dl_bot is not None:
                         preview_bot = str(getattr(dl_bot, "text", "") or "").strip()[:120]
+            elif not is_map_view and part_preview_lines_by_num:
+                if not preview_top and top_l > 0:
+                    preview_top = part_preview_lines_by_num.get(top_l, "")
+                if not preview_bot and bot_l > 0:
+                    preview_bot = part_preview_lines_by_num.get(bot_l, "")
 
             f_created_str = str(f.get("created_at") or "")
             f_pg_val = int(f.get("page_index") or 0)
@@ -5107,6 +5311,127 @@ def get_recent_captures_snapshot(
             "text_capture_health": health,
             "minimap": minimap,
             "frames": frames_out,
+        }
+    finally:
+        reset_current_session_id(tok)
+
+
+def get_monitor_frame_ocr_lines(
+    frame_id: str,
+    *,
+    is_map_frame: bool = False,
+    bundle_id: str = "",
+    bundle_name: str = "",
+    map_file_name: str = "",
+    project_id: str = "",
+    top_line: int = 0,
+    bottom_line: int = 0,
+    page_index: int = 0,
+    selected_session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Strictly read-only OCR text loader for a single `_map.md` or part capture frame."""
+    fid = str(frame_id or "").strip().replace(".png", "")
+    req_sid = sanitize_session_id(selected_session_id) if selected_session_id else DEFAULT_SESSION_ID
+    tok = set_current_session_id(req_sid)
+    try:
+        eff_is_map = bool(is_map_frame or fid.lower().startswith("p0_map_"))
+        lines_out: List[Dict[str, Any]] = []
+        tl = int(top_line or 0)
+        bl = int(bottom_line or 0)
+        pg = int(page_index or 0)
+        eff_bid = str(bundle_id or "").strip()
+        eff_mfn = str(map_file_name or "").strip()
+        eff_pid = str(project_id or "").strip()
+
+        if eff_is_map:
+            from services.bundle_map_parser import get_map_frame_ocr_lines, load_map_frames_lightweight
+            lw = load_map_frames_lightweight(eff_bid, bundle_name, eff_mfn)
+            if not eff_bid and lw.get("bundle_id"):
+                eff_bid = str(lw["bundle_id"])
+            if not eff_mfn and lw.get("map_file_name"):
+                eff_mfn = str(lw["map_file_name"])
+            if (tl <= 0 or bl < tl or pg <= 0) and fid:
+                for mf in lw.get("map_frames") or []:
+                    if str(mf.get("frame_id") or "") == fid:
+                        tl = tl or int(mf.get("top_line") or 0)
+                        bl = bl or int(mf.get("bottom_line") or 0)
+                        pg = pg or int(mf.get("page_index") or 0)
+                        break
+            lines_out = get_map_frame_ocr_lines(
+                eff_bid,
+                bundle_name,
+                eff_mfn,
+                frame_id=fid,
+                top_line=tl,
+                bottom_line=bl,
+                page_index=pg,
+            )
+        else:
+            if not eff_pid:
+                eff_pid = str(state.get_current_project_id() or "")
+            if (tl <= 0 or bl < tl or pg <= 0) and eff_pid and fid:
+                try:
+                    for fr in db.get_frames(eff_pid, include_boxes=False) or []:
+                        if str(fr.get("frame_id") or "") == fid:
+                            tl = tl or int(fr.get("top_line") or 0)
+                            bl = bl or int(fr.get("bottom_line") or 0)
+                            pg = pg or int(fr.get("page_index") or 0)
+                            break
+                except Exception:
+                    pass
+            if tl > 0 and bl >= tl:
+                # Prefer live in-memory lines when querying active project
+                if eff_pid and eff_pid == str(state.get_current_project_id() or "") and state.document_lines:
+                    for ln in range(tl, bl + 1):
+                        dl = state.document_lines.get(ln)
+                        if dl is not None:
+                            lines_out.append({
+                                "line_number": ln,
+                                "text": str(getattr(dl, "text", "") or ""),
+                                "confidence": float(getattr(dl, "confidence", 0.0) or 0.0),
+                                "frame_id": str(getattr(dl, "frame_id", "") or fid),
+                                "page_index": pg,
+                            })
+                if not lines_out and eff_pid:
+                    wres = db.get_document_lines_window(eff_pid, from_line=tl, to_line=bl, limit=max(50, bl - tl + 5))
+                    for lrow in wres.get("lines") or []:
+                        lines_out.append({
+                            "line_number": int(lrow.get("line_number") or 0),
+                            "text": str(lrow.get("text") or ""),
+                            "confidence": float(lrow.get("confidence") or 0.0),
+                            "frame_id": str(lrow.get("frame_id") or fid),
+                            "page_index": pg,
+                        })
+            if not lines_out and fid and eff_pid:
+                try:
+                    fr_rows = db._execute(
+                        "SELECT line_number, line_text, confidence, frame_id FROM document_lines WHERE project_id = ? AND frame_id = ? ORDER BY line_number ASC;",
+                        (eff_pid, fid),
+                        fetchall=True,
+                    )
+                    for r in fr_rows or []:
+                        lines_out.append({
+                            "line_number": int(r["line_number"] or 0),
+                            "text": str(r["line_text"] or ""),
+                            "confidence": float(r["confidence"] or 0.0),
+                            "frame_id": str(r["frame_id"] or fid),
+                            "page_index": pg,
+                        })
+                except Exception:
+                    pass
+
+        return {
+            "status": "success",
+            "frame_id": fid,
+            "is_map_frame": eff_is_map,
+            "bundle_id": eff_bid,
+            "map_file_name": eff_mfn,
+            "project_id": eff_pid,
+            "page_index": pg,
+            "top_line": tl,
+            "bottom_line": bl,
+            "line_count": len(lines_out),
+            "lines": lines_out,
         }
     finally:
         reset_current_session_id(tok)

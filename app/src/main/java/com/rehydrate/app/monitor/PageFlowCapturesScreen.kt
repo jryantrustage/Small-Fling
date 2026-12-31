@@ -15,12 +15,17 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -59,6 +64,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,13 +86,20 @@ import kotlin.math.roundToInt
  * without leaving the Live dashboard. Tapping the thumbnail opens single-frame HD zoom;
  * tapping "CoverFlow →" jumps directly into the live-following CoverFlow carousel.
  */
+internal enum class LightboxViewMode(val label: String) {
+    IMAGE_ONLY("Image"),
+    IMAGE_OCR("Image + OCR"),
+    OCR_ONLY("OCR")
+}
+
 @Composable
 fun LiveCapturePreviewCard(
     detail: SessionDetail,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onOpenCaptures: () -> Unit,
-    onOpenMapCaptures: () -> Unit
+    onOpenMapCaptures: () -> Unit,
+    loadFrameOcrLines: (suspend (CapturedFramePreview) -> FrameOcrLinesResult?)? = null
 ) {
     val latest = detail.latestCapture
     val isMapMode = latest?.isMapFrame == true ||
@@ -353,6 +367,7 @@ fun LiveCapturePreviewCard(
             frame = target,
             getCachedFrameBitmap = getCachedFrameBitmap,
             loadFrameBitmap = loadFrameBitmap,
+            loadFrameOcrLines = loadFrameOcrLines,
             onDismiss = { lightboxFrame = null }
         )
     }
@@ -770,6 +785,9 @@ fun PageFlowCapturesScreen(
     onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
     onFollowLiveCaptures: () -> Unit,
     onJumpMiniMapIndex: (Int) -> Unit,
+    onJumpCapturesToLine: (Int) -> Unit,
+    onConsumePendingLightboxOpen: () -> Unit,
+    loadFrameOcrLines: suspend (CapturedFramePreview) -> FrameOcrLinesResult?,
     onOpenProjectsBrowser: () -> Unit,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
     onDismissSkipBanner: () -> Unit,
@@ -787,7 +805,21 @@ fun PageFlowCapturesScreen(
 
     val scope = rememberCoroutineScope()
     var lightboxFrame by remember { mutableStateOf<CapturedFramePreview?>(null) }
+    var lightboxInitialMode by remember { mutableStateOf(LightboxViewMode.IMAGE_ONLY) }
+    var lightboxHighlightLine by remember { mutableStateOf<Int?>(null) }
     var expandHealthDetails by remember { mutableStateOf(false) }
+    var gotoLineInput by remember(snapshot.source, snapshot.bundleId, snapshot.projectId) { mutableStateOf("") }
+
+    // Auto-open the targeted capture image + OCR inspector when opened via a stall alert link
+    LaunchedEffect(state.pendingLightboxOpenNonce, state.isLoadingCaptures, frames.size, snapshot.focusIndexInWindow) {
+        if (state.pendingLightboxOpenNonce != 0L && !state.isLoadingCaptures && frames.isNotEmpty()) {
+            val idx = snapshot.focusIndexInWindow.coerceIn(0, frames.lastIndex)
+            lightboxFrame = frames[idx]
+            lightboxInitialMode = LightboxViewMode.IMAGE_OCR
+            lightboxHighlightLine = state.pendingLightboxAnchorLine
+            onConsumePendingLightboxOpen()
+        }
+    }
 
     val effBundleId = snapshot.bundleId
         .ifBlank { detail.bundleId }
@@ -988,6 +1020,71 @@ fun PageFlowCapturesScreen(
                         accent = MonitorPalette.Violet,
                         icon = Icons.Default.FolderOpen,
                         onClick = onOpenProjectsBrowser
+                    )
+                }
+            }
+
+            // Compact Go-to-Line # bar (works for both `_map.md` and part captures!)
+            val triggerGotoLine: () -> Unit = {
+                val parsed = gotoLineInput.trim().replace(",", "").toIntOrNull()
+                if (parsed != null && parsed > 0) {
+                    onJumpCapturesToLine(parsed)
+                    lightboxHighlightLine = parsed
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = gotoLineInput,
+                    onValueChange = { next -> gotoLineInput = next.filter { it.isDigit() } },
+                    placeholder = {
+                        Text(
+                            if (snapshot.targetTotalLines > 0) "Jump to line # (1–${fmtInt(snapshot.targetTotalLines)})"
+                            else "Jump to line #",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MonitorPalette.TextMuted
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { triggerGotoLine() }),
+                    textStyle = LocalTextStyle.current.copy(
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MonitorPalette.TextPrimary
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = if (snapshot.isMapCaptures) MonitorPalette.Amber else MonitorPalette.Cyan,
+                        unfocusedBorderColor = MonitorPalette.BorderBright,
+                        focusedContainerColor = MonitorPalette.SurfaceInset,
+                        unfocusedContainerColor = MonitorPalette.SurfaceInset
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                )
+                val canJump = gotoLineInput.trim().toIntOrNull()?.let { it > 0 } == true
+                val jumpAccent = if (snapshot.isMapCaptures) MonitorPalette.Amber else MonitorPalette.Cyan
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (canJump) jumpAccent.copy(alpha = 0.22f) else MonitorPalette.SurfaceInset)
+                        .border(1.dp, if (canJump) jumpAccent else MonitorPalette.Border, RoundedCornerShape(8.dp))
+                        .clickable(enabled = canJump) { triggerGotoLine() }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Go L#",
+                        color = if (canJump) jumpAccent else MonitorPalette.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
                     )
                 }
             }
@@ -1313,6 +1410,8 @@ fun PageFlowCapturesScreen(
                         loadFrameBitmap = loadFrameBitmap,
                         onClickCard = {
                             if (isCentered) {
+                                lightboxInitialMode = LightboxViewMode.IMAGE_OCR
+                                lightboxHighlightLine = state.captureTarget.anchorLine
                                 lightboxFrame = frame
                             } else {
                                 scope.launch { pagerState.animateScrollToPage(page) }
@@ -1493,12 +1592,15 @@ fun PageFlowCapturesScreen(
         }
     }
 
-    // Single-frame Full-Resolution Zoom Modal (NO swiping; tap image again to back out to CoverFlow)
+    // Single-frame Full-Resolution Zoom + OCR Inspector Modal
     lightboxFrame?.let { target ->
         CaptureZoomLightboxDialog(
             frame = target,
             getCachedFrameBitmap = getCachedFrameBitmap,
             loadFrameBitmap = loadFrameBitmap,
+            loadFrameOcrLines = loadFrameOcrLines,
+            initialMode = lightboxInitialMode,
+            highlightLine = lightboxHighlightLine,
             onDismiss = { lightboxFrame = null }
         )
     }
@@ -1777,15 +1879,29 @@ private fun CoverFlowThumbnailCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else if (frame.textPreviewTop.isNotBlank()) {
-                Text(
-                    "TOP: ${frame.textPreviewTop}",
-                    color = MonitorPalette.Cyan,
-                    fontSize = 9.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            } else if (frame.textPreviewTop.isNotBlank() || frame.textPreviewBottom.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    if (frame.textPreviewTop.isNotBlank()) {
+                        Text(
+                            "TOP: ${frame.textPreviewTop}",
+                            color = if (frame.isMapFrame) Color(0xFFFDE68A) else MonitorPalette.Cyan,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (frame.textPreviewBottom.isNotBlank() && frame.textPreviewBottom != frame.textPreviewTop) {
+                        Text(
+                            "BOT: ${frame.textPreviewBottom}",
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 8.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
@@ -1989,7 +2105,10 @@ internal fun CaptureZoomLightboxDialog(
     frame: CapturedFramePreview,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    loadFrameOcrLines: (suspend (CapturedFramePreview) -> FrameOcrLinesResult?)? = null,
+    initialMode: LightboxViewMode = LightboxViewMode.IMAGE_ONLY,
+    highlightLine: Int? = null
 ) {
     val fullKey = "${frame.frameId}_${frame.createdAt.ifBlank { frame.imageUrl }}_full"
     val thumbFallbackKey = "${frame.frameId}_${frame.createdAt.ifBlank { frame.thumbnailUrl }}_thumb"
@@ -2005,6 +2124,14 @@ internal fun CaptureZoomLightboxDialog(
     var offsetY by remember(fullKey) { mutableFloatStateOf(0f) }
     val touchSlopPx = with(LocalDensity.current) { 12.dp.toPx() }
 
+    val canShowOcr = loadFrameOcrLines != null
+    var viewMode by remember(frame.frameId) {
+        mutableStateOf(if (canShowOcr) initialMode else LightboxViewMode.IMAGE_ONLY)
+    }
+    var ocrResult by remember(frame.frameId) { mutableStateOf<FrameOcrLinesResult?>(null) }
+    var loadingOcr by remember(frame.frameId) { mutableStateOf(false) }
+    val ocrListState = rememberLazyListState()
+
     LaunchedEffect(fullKey) {
         if (getCachedFrameBitmap(fullKey, true) == null && frame.imageUrl.isNotBlank()) {
             loadingFull = true
@@ -2013,189 +2140,337 @@ internal fun CaptureZoomLightboxDialog(
         }
     }
 
+    LaunchedEffect(frame.frameId, viewMode, canShowOcr) {
+        if (canShowOcr && viewMode != LightboxViewMode.IMAGE_ONLY && ocrResult == null) {
+            loadingOcr = true
+            ocrResult = loadFrameOcrLines?.invoke(frame)
+            loadingOcr = false
+        }
+    }
+
+    LaunchedEffect(ocrResult?.lines?.size, highlightLine, viewMode) {
+        val lines = ocrResult?.lines ?: return@LaunchedEffect
+        val targetLn = highlightLine ?: return@LaunchedEffect
+        if (targetLn > 0 && viewMode != LightboxViewMode.IMAGE_ONLY) {
+            val idx = lines.indexOfFirst { it.lineNumber >= targetLn }
+            if (idx >= 0) {
+                ocrListState.scrollToItem((idx - 2).coerceAtLeast(0))
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.97f))
                 .systemBarsPadding()
         ) {
-            val bmp = bitmap
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Full resolution capture ${frame.pageIndex}",
-                    contentScale = ContentScale.Fit,
+            // Top bar with Pg/Line metadata, view toggle & Close
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val hdr = buildString {
+                            append(if (frame.isMapFrame) "MAP Pg ${frame.pageIndex}" else "Pg ${frame.pageIndex}")
+                            if (frame.isWrapFrame && frame.wrapPlaceStamp.isNotBlank()) {
+                                append(" · ${frame.wrapPlaceStamp}")
+                            } else if (frame.topLine > 0 && frame.bottomLine >= frame.topLine) {
+                                append(" · Ln ${fmtInt(frame.topLine)}–${fmtInt(frame.bottomLine)}")
+                            } else if (frame.topLine > 0) {
+                                append(" · Ln ${fmtInt(frame.topLine)}")
+                            }
+                        }
+                        Text(
+                            hdr,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            if (loadingFull) "Loading full-resolution PNG..." else "Pinch to zoom · Tap image to return",
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Return to CoverFlow", tint = Color.White)
+                    }
+                }
+                if (canShowOcr) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LightboxViewMode.entries.forEach { mode ->
+                            val selected = (viewMode == mode)
+                            val accent = if (frame.isMapFrame) MonitorPalette.Amber else MonitorPalette.Cyan
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) accent.copy(alpha = 0.24f) else MonitorPalette.Surface)
+                                    .border(1.dp, if (selected) accent else MonitorPalette.Border, RoundedCornerShape(8.dp))
+                                    .clickable { viewMode = mode }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    mode.label,
+                                    color = if (selected) accent else MonitorPalette.TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Image Pane
+            if (viewMode != LightboxViewMode.OCR_ONLY) {
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(fullKey) {
-                            // Unified single-frame gesture handler:
-                            //   • Pinch (2 fingers) -> zoom in/out (1x..5x)
-                            //   • Drag while zoomed -> pan smoothly
-                            //   • Single tap (1 finger, < touchSlop, no multi-touch) -> close back to CoverFlow!
-                            awaitEachGesture {
-                                val firstDown = awaitFirstDown(requireUnconsumed = false)
-                                val downPos = firstDown.position
-                                var multiTouchUsed = false
-                                var movedPastSlop = false
+                        .fillMaxWidth()
+                        .weight(if (viewMode == LightboxViewMode.IMAGE_OCR) 0.50f else 1f)
+                ) {
+                    val bmp = bitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Full resolution capture ${frame.pageIndex}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(fullKey, viewMode) {
+                                    awaitEachGesture {
+                                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                                        val downPos = firstDown.position
+                                        var multiTouchUsed = false
+                                        var movedPastSlop = false
 
-                                do {
-                                    val event = awaitPointerEvent()
-                                    val pressedCount = event.changes.count { it.pressed }
-                                    if (pressedCount > 1) {
-                                        multiTouchUsed = true
-                                    }
-                                    val zoomChange = event.calculateZoom()
-                                    val panChange = event.calculatePan()
-                                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                    val isZooming = multiTouchUsed && (abs(zoomChange - 1f) > 0.005f || centroidSize > 0f)
-
-                                    if (!movedPastSlop) {
-                                        val primary = event.changes.firstOrNull { it.id == firstDown.id }
-                                        if (primary != null) {
-                                            val dist = hypot(
-                                                (primary.position.x - downPos.x).toDouble(),
-                                                (primary.position.y - downPos.y).toDouble()
-                                            )
-                                            if (dist > touchSlopPx) {
-                                                movedPastSlop = true
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount > 1) {
+                                                multiTouchUsed = true
                                             }
+                                            val zoomChange = event.calculateZoom()
+                                            val panChange = event.calculatePan()
+                                            val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                            val isZooming = multiTouchUsed && (abs(zoomChange - 1f) > 0.005f || centroidSize > 0f)
+
+                                            if (!movedPastSlop) {
+                                                val primary = event.changes.firstOrNull { it.id == firstDown.id }
+                                                if (primary != null) {
+                                                    val dist = hypot(
+                                                        (primary.position.x - downPos.x).toDouble(),
+                                                        (primary.position.y - downPos.y).toDouble()
+                                                    )
+                                                    if (dist > touchSlopPx) {
+                                                        movedPastSlop = true
+                                                    }
+                                                }
+                                            }
+
+                                            if (isZooming) {
+                                                val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                                                scale = nextScale
+                                                if (nextScale > 1.02f) {
+                                                    offsetX += panChange.x
+                                                    offsetY += panChange.y
+                                                } else {
+                                                    offsetX = 0f
+                                                    offsetY = 0f
+                                                }
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            } else if (movedPastSlop && scale > 1.02f) {
+                                                offsetX += panChange.x
+                                                offsetY += panChange.y
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+
+                                        if (!multiTouchUsed && !movedPastSlop && viewMode == LightboxViewMode.IMAGE_ONLY) {
+                                            onDismiss()
                                         }
                                     }
+                                }
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = offsetX
+                                    translationY = offsetY
+                                }
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = MonitorPalette.Cyan,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
 
-                                    if (isZooming) {
-                                        val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
-                                        scale = nextScale
-                                        if (nextScale > 1.02f) {
-                                            offsetX += panChange.x
-                                            offsetY += panChange.y
-                                        } else {
-                                            offsetX = 0f
-                                            offsetY = 0f
-                                        }
-                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                    } else if (movedPastSlop && scale > 1.02f) {
-                                        offsetX += panChange.x
-                                        offsetY += panChange.y
-                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                    }
-                                } while (event.changes.any { it.pressed })
+                    // Bottom-right Zoom In / Reset / Zoom Out controls
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                val next = (scale - 0.75f).coerceIn(1f, 5f)
+                                scale = next
+                                if (next <= 1.02f) {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "Zoom Out", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            String.format(Locale.US, "%.1fx", scale),
+                            color = MonitorPalette.Cyan,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clickable {
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                scale = (scale + 0.75f).coerceIn(1f, 5f)
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Zoom In", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
 
-                                // Clean single tap anywhere on the full-resolution image -> back out to CoverFlow!
-                                if (!multiTouchUsed && !movedPastSlop) {
-                                    onDismiss()
+            // OCR Text Pane
+            if (canShowOcr && viewMode != LightboxViewMode.IMAGE_ONLY) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(if (viewMode == LightboxViewMode.IMAGE_OCR) 0.50f else 1f)
+                        .background(MonitorPalette.SurfaceInset)
+                        .border(1.dp, MonitorPalette.BorderBright)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MonitorPalette.Surface)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (frame.isMapFrame) "OCR _map.md Lines" else "OCR Extracted Lines",
+                            color = if (frame.isMapFrame) MonitorPalette.Amber else MonitorPalette.Cyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        val countLbl = ocrResult?.lines?.size?.let { "$it ln" } ?: if (loadingOcr) "Loading..." else "0 ln"
+                        Text(
+                            countLbl,
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    val lines = ocrResult?.lines.orEmpty()
+                    when {
+                        loadingOcr -> Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = if (frame.isMapFrame) MonitorPalette.Amber else MonitorPalette.Cyan,
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                        lines.isEmpty() -> Box(
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "No OCR lines recorded for this capture frame yet.",
+                                color = MonitorPalette.TextMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        else -> LazyColumn(
+                            state = ocrListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 4.dp)
+                        ) {
+                            items(lines, key = { it.lineNumber }) { ln ->
+                                val isTarget = highlightLine != null && ln.lineNumber == highlightLine
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (isTarget) MonitorPalette.Amber.copy(alpha = 0.24f)
+                                            else Color.Transparent
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 2.5.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        ln.lineNumber.toString().padStart(5, ' '),
+                                        color = if (isTarget) Color(0xFFFDE68A) else MonitorPalette.TextMuted,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (isTarget) FontWeight.ExtraBold else FontWeight.Normal,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.width(44.dp)
+                                    )
+                                    Text(
+                                        ln.text.ifEmpty { " " },
+                                        color = if (isTarget) Color.White else MonitorPalette.TextPrimary,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        lineHeight = 15.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offsetX
-                            translationY = offsetY
-                        }
-                )
-            } else {
-                CircularProgressIndicator(
-                    color = MonitorPalette.Cyan,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-
-            // Top bar with Pg/Line metadata & Close
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.74f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    val hdr = buildString {
-                        append(if (frame.isMapFrame) "MAP Pg ${frame.pageIndex}" else "Pg ${frame.pageIndex}")
-                        if (frame.isWrapFrame && frame.wrapPlaceStamp.isNotBlank()) {
-                            append(" · ${frame.wrapPlaceStamp}")
-                        } else if (frame.topLine > 0 && frame.bottomLine >= frame.topLine) {
-                            append(" · Ln ${fmtInt(frame.topLine)}–${fmtInt(frame.bottomLine)}")
-                        } else if (frame.topLine > 0) {
-                            append(" · Ln ${fmtInt(frame.topLine)}")
-                        }
                     }
-                    Text(
-                        hdr,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        if (loadingFull) {
-                            "Loading full-resolution PNG..."
-                        } else {
-                            "Pinch to zoom · Tap image to return to CoverFlow"
-                        },
-                        color = MonitorPalette.TextSecondary,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Return to CoverFlow", tint = Color.White)
-                }
-            }
-
-            // Bottom-right Zoom In / Reset / Zoom Out controls (one-handed zoom without dismissing)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                IconButton(
-                    onClick = {
-                        val next = (scale - 0.75f).coerceIn(1f, 5f)
-                        scale = next
-                        if (next <= 1.02f) {
-                            offsetX = 0f
-                            offsetY = 0f
-                        }
-                    },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(Icons.Default.Remove, contentDescription = "Zoom Out", tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-                Text(
-                    String.format(Locale.US, "%.1fx", scale),
-                    color = MonitorPalette.Cyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier
-                        .clickable {
-                            scale = 1f
-                            offsetX = 0f
-                            offsetY = 0f
-                        }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
-                IconButton(
-                    onClick = {
-                        scale = (scale + 0.75f).coerceIn(1f, 5f)
-                    },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Zoom In", tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }
         }

@@ -22,6 +22,7 @@ import {
 import type { VisiblePanesMap, WorkbenchPaneId } from '../../hooks/useWorkspaceLayout';
 import type { ConnectionSyncState } from '../../hooks/useBackendPolling';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
+import type { AlertMapTarget, AlertPartTarget } from '../../utils/stallAlertLinks';
 import type { OcrAndCorrectionScores } from '../../types/dag';
 import type { ProjectBundleGroup, ProjectData } from '../../types';
 
@@ -74,6 +75,8 @@ export interface StudioNavbarProps {
   onToggleTelemetry: () => void;
   onPrimaryPipelineAction: () => void;
   onOpenSettings: () => void;
+  onOpenMapAtTarget?: (target: AlertMapTarget) => void;
+  onOpenPartAtLine?: (target: AlertPartTarget) => void;
 }
 
 export const StudioNavbar: React.FC<StudioNavbarProps> = ({
@@ -107,6 +110,8 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onToggleTelemetry,
   onPrimaryPipelineAction,
   onOpenSettings,
+  onOpenMapAtTarget,
+  onOpenPartAtLine,
 }) => {
   const allFilesVerified = totalFilesCount > 0 && verifiedFilesCount >= totalFilesCount;
 
@@ -232,7 +237,11 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
     </nav>
 
     <div className="navbar-right">
-      <DeviceMonitorPill apiBase={apiBase} />
+      <DeviceMonitorPill
+        apiBase={apiBase}
+        onOpenMapAtTarget={onOpenMapAtTarget}
+        onOpenPartAtLine={onOpenPartAtLine}
+      />
 
       <div
         className="global-progress-pill"

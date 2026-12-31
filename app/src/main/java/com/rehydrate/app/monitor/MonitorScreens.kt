@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Bolt
@@ -54,6 +56,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,7 +129,13 @@ fun RehydrateRoot(
     onRefreshCaptures: () -> Unit,
     onToggleCapturesPollPaused: () -> Unit,
     onBrowseMapCaptures: (String, String, String) -> Unit,
+    onBrowseMapAtLine: (String, String, String, Int?, Int?) -> Unit,
     onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
+    onOpenAlertMapTarget: (AlertMapTarget, String?) -> Unit,
+    onOpenAlertPartTarget: (AlertPartTarget, String?) -> Unit,
+    onJumpCapturesToLine: (Int) -> Unit,
+    onConsumePendingLightboxOpen: () -> Unit,
+    loadFrameOcrLines: suspend (CapturedFramePreview) -> FrameOcrLinesResult?,
     onFollowLiveCaptures: () -> Unit,
     onJumpMiniMapIndex: (Int) -> Unit,
     onRefreshProjectsTree: () -> Unit,
@@ -277,6 +287,7 @@ fun RehydrateRoot(
                     sessionNotifications = sessionNotifications,
                     getCachedFrameBitmap = getCachedFrameBitmap,
                     loadFrameBitmap = loadFrameBitmap,
+                    loadFrameOcrLines = loadFrameOcrLines,
                     onSelectCascadeProject = onSelectCascadeProject,
                     onSelectCascadePart = onSelectCascadePart,
                     onOpenCaptures = { onSelectTab(MonitorTab.CAPTURES) },
@@ -286,6 +297,8 @@ fun RehydrateRoot(
                         val mfn = d.mapInfo.mapFileName.ifBlank { "${d.projectName}_map.md" }
                         onBrowseMapCaptures(bid, mfn, mfn)
                     },
+                    onOpenAlertMapTarget = { tgt -> onOpenAlertMapTarget(tgt, state.selectedSessionId) },
+                    onOpenAlertPartTarget = { tgt -> onOpenAlertPartTarget(tgt, state.selectedSessionId) },
                     onOpenAlerts = { onSelectTab(MonitorTab.ALERTS) },
                     onOpenMapFiles = { onSelectTab(MonitorTab.MAP_FILES) },
                     onToggleSkipFile = onToggleSkipFile,
@@ -299,6 +312,9 @@ fun RehydrateRoot(
                     onBrowsePartCaptures = onBrowsePartCaptures,
                     onFollowLiveCaptures = onFollowLiveCaptures,
                     onJumpMiniMapIndex = onJumpMiniMapIndex,
+                    onJumpCapturesToLine = onJumpCapturesToLine,
+                    onConsumePendingLightboxOpen = onConsumePendingLightboxOpen,
+                    loadFrameOcrLines = loadFrameOcrLines,
                     onOpenProjectsBrowser = { onSelectTab(MonitorTab.MAP_FILES) },
                     onToggleSkipFile = onToggleSkipFile,
                     onDismissSkipBanner = onDismissSkipBanner,
@@ -313,6 +329,7 @@ fun RehydrateRoot(
                     onToggleFileExpanded = onToggleCascadeFileExpanded,
                     onSelectFileStatusFilter = onSelectFileStatusFilter,
                     onBrowseMapCaptures = onBrowseMapCaptures,
+                    onBrowseMapAtLine = onBrowseMapAtLine,
                     onBrowsePartCaptures = onBrowsePartCaptures,
                     onToggleSkipFile = onToggleSkipFile,
                     onDismissSkipBanner = onDismissSkipBanner
@@ -335,6 +352,8 @@ fun RehydrateRoot(
                     onEscalateAlertBySwipe = onEscalateAlertBySwipe,
                     onUndoLastCleared = onUndoLastClearedAlert,
                     onDismissBanner = onDismissAlertBanner,
+                    onOpenAlertMapTarget = onOpenAlertMapTarget,
+                    onOpenAlertPartTarget = onOpenAlertPartTarget,
                     onJumpToSession = { sid ->
                         onSelectSession(sid)
                         onSelectTab(MonitorTab.LIVE)
@@ -714,10 +733,13 @@ private fun LiveSessionScreen(
     sessionNotifications: List<NotificationRecord>,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
+    loadFrameOcrLines: suspend (CapturedFramePreview) -> FrameOcrLinesResult?,
     onSelectCascadeProject: (String) -> Unit,
     onSelectCascadePart: (String) -> Unit,
     onOpenCaptures: () -> Unit,
     onOpenMapCaptures: () -> Unit,
+    onOpenAlertMapTarget: (AlertMapTarget) -> Unit,
+    onOpenAlertPartTarget: (AlertPartTarget) -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenMapFiles: () -> Unit,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
@@ -774,11 +796,21 @@ private fun LiveSessionScreen(
         // 1. Severe Pipeline Halted Hero Banner OR Active Stall Alert Banner
         if (detail.isHalted || detail.status.equals("HALTED", ignoreCase = true)) {
             item(key = "halted_banner") {
-                ActivePipelineHaltedCard(detail = detail, onOpenAlerts = onOpenAlerts)
+                ActivePipelineHaltedCard(
+                    detail = detail,
+                    onOpenAlerts = onOpenAlerts,
+                    onOpenMapTarget = onOpenAlertMapTarget,
+                    onOpenPartTarget = onOpenAlertPartTarget
+                )
             }
         } else if (detail.isStalled) {
             item(key = "stall_banner") {
-                ActiveStallCard(detail = detail, onOpenAlerts = onOpenAlerts)
+                ActiveStallCard(
+                    detail = detail,
+                    onOpenAlerts = onOpenAlerts,
+                    onOpenMapTarget = onOpenAlertMapTarget,
+                    onOpenPartTarget = onOpenAlertPartTarget
+                )
             }
         } else if (detail.resolutionBanner.isNotBlank() || detail.lastResolutionSummary.isNotBlank()) {
             item(key = "resolution_banner") {
@@ -815,6 +847,7 @@ private fun LiveSessionScreen(
                 detail = detail,
                 getCachedFrameBitmap = getCachedFrameBitmap,
                 loadFrameBitmap = loadFrameBitmap,
+                loadFrameOcrLines = loadFrameOcrLines,
                 onOpenCaptures = onOpenCaptures,
                 onOpenMapCaptures = onOpenMapCaptures
             )
@@ -862,11 +895,129 @@ private fun LiveSessionScreen(
     }
 }
 
+private fun resolveSessionAlertTargets(detail: SessionDetail): Pair<AlertMapTarget?, AlertPartTarget?> {
+    val combined = listOf(detail.haltError, detail.rootCause, detail.stallReason, detail.activity.headline, detail.lineLabel)
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+    val mapFile = detail.mapInfo.mapFileName.ifBlank {
+        Regex("""([A-Za-z0-9_.\-]+_map\.md)""", RegexOption.IGNORE_CASE)
+            .find(combined)?.groupValues?.getOrNull(1).orEmpty()
+    }
+    val scanPg = Regex("""Scanning\s+'[^']*_map\.md'\s*(\d+)\s*/\s*\d+""", RegexOption.IGNORE_CASE)
+        .find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    val mapLn = if (detail.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR")) {
+        detail.activity.currentLine.takeIf { it > 0 } ?: scanPg
+    } else {
+        Regex("""\bMap\s+Ln\s*([\d,]+)""", RegexOption.IGNORE_CASE)
+            .find(combined)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull() ?: scanPg
+    }
+    val mapPg = if (detail.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR")) {
+        detail.activity.currentPage.takeIf { it > 0 } ?: scanPg
+    } else scanPg
+    val bid = detail.bundleId.ifBlank { detail.mapInfo.bundleId }
+    val mapTarget = if (mapFile.isNotBlank() || bid.isNotBlank()) {
+        AlertMapTarget(
+            bundleId = bid,
+            bundleName = detail.projectName,
+            mapFileName = mapFile,
+            pageIndex = mapPg,
+            lineNumber = mapLn
+        )
+    } else null
+
+    val partLn = Regex("""\bfrontier\s+Ln\s*([\d,]+)""", RegexOption.IGNORE_CASE)
+        .find(combined)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull()
+        ?: Regex("""\bLn\s*([\d,]+)(?:\s*/\s*[\d,]+)?""", RegexOption.IGNORE_CASE)
+            .find(combined)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull()
+        ?: detail.activity.currentLine.takeIf { it > 0 }
+    val partTarget = if (detail.projectId.isNotBlank() || detail.partFileName.isNotBlank()) {
+        AlertPartTarget(
+            bundleId = bid,
+            projectId = detail.projectId,
+            bundleName = detail.projectName,
+            partNumber = detail.partNumber.takeIf { it > 0 },
+            partFileName = detail.partFileName,
+            lineNumber = partLn
+        )
+    } else null
+    return mapTarget to partTarget
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActivePipelineHaltedCard(detail: SessionDetail, onOpenAlerts: () -> Unit) {
+private fun AlertCaptureJumpChips(
+    mapTarget: AlertMapTarget?,
+    partTarget: AlertPartTarget?,
+    onOpenMapTarget: (AlertMapTarget) -> Unit,
+    onOpenPartTarget: (AlertPartTarget) -> Unit
+) {
+    if (mapTarget == null && partTarget == null) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (mapTarget != null) {
+            val suffix = when {
+                mapTarget.lineNumber != null && mapTarget.lineNumber > 0 -> " · L${fmtNum(mapTarget.lineNumber)}"
+                mapTarget.pageIndex != null && mapTarget.pageIndex > 0 -> " · Pg ${mapTarget.pageIndex}"
+                else -> ""
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MonitorPalette.Amber.copy(alpha = 0.16f))
+                    .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                    .clickable { onOpenMapTarget(mapTarget) }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Default.Map, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(12.dp))
+                Text(
+                    "Map Capture & OCR$suffix",
+                    color = Color(0xFFFDE68A),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+        if (partTarget != null) {
+            val suffix = if (partTarget.lineNumber != null && partTarget.lineNumber > 0) " · L${fmtNum(partTarget.lineNumber)}" else ""
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MonitorPalette.Cyan.copy(alpha = 0.14f))
+                    .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .clickable { onOpenPartTarget(partTarget) }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Default.Description, contentDescription = null, tint = MonitorPalette.Cyan, modifier = Modifier.size(12.dp))
+                Text(
+                    "Part Capture & OCR$suffix",
+                    color = Color(0xFFBAE6FD),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivePipelineHaltedCard(
+    detail: SessionDetail,
+    onOpenAlerts: () -> Unit,
+    onOpenMapTarget: (AlertMapTarget) -> Unit,
+    onOpenPartTarget: (AlertPartTarget) -> Unit
+) {
     val nodeLbl = detail.haltedNodeLabel.ifBlank { detail.activity.dagNodeLabel.ifBlank { "Pipeline" } }
     val errTxt = detail.haltError.ifBlank { detail.rootCause.ifBlank { detail.stallReason.ifBlank { "DAG flow halted unexpectedly" } } }
     val actionTxt = detail.haltActionRequired.ifBlank { "Repair & resume the DAG pipeline in Rehydrate" }
+    val (mapTarget, partTarget) = remember(detail) { resolveSessionAlertTargets(detail) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFF3A0B12)),
@@ -953,12 +1104,25 @@ private fun ActivePipelineHaltedCard(detail: SessionDetail, onOpenAlerts: () -> 
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
+
+            AlertCaptureJumpChips(
+                mapTarget = mapTarget,
+                partTarget = partTarget,
+                onOpenMapTarget = onOpenMapTarget,
+                onOpenPartTarget = onOpenPartTarget
+            )
         }
     }
 }
 
 @Composable
-private fun ActiveStallCard(detail: SessionDetail, onOpenAlerts: () -> Unit) {
+private fun ActiveStallCard(
+    detail: SessionDetail,
+    onOpenAlerts: () -> Unit,
+    onOpenMapTarget: (AlertMapTarget) -> Unit,
+    onOpenPartTarget: (AlertPartTarget) -> Unit
+) {
+    val (mapTarget, partTarget) = remember(detail) { resolveSessionAlertTargets(detail) }
     Card(
         colors = CardDefaults.cardColors(containerColor = MonitorPalette.CrimsonSurface),
         border = BorderStroke(1.5.dp, MonitorPalette.Crimson),
@@ -1034,6 +1198,13 @@ private fun ActiveStallCard(detail: SessionDetail, onOpenAlerts: () -> Unit) {
                     MetaTag("Step Idle ${detail.processIdleSeconds.toInt()}s", MonitorPalette.Amber)
                 }
             }
+
+            AlertCaptureJumpChips(
+                mapTarget = mapTarget,
+                partTarget = partTarget,
+                onOpenMapTarget = onOpenMapTarget,
+                onOpenPartTarget = onOpenPartTarget
+            )
         }
     }
 }
@@ -1823,6 +1994,8 @@ private fun AlertsFeedScreen(
     onEscalateAlertBySwipe: (NotificationRecord) -> Unit,
     onUndoLastCleared: () -> Unit,
     onDismissBanner: () -> Unit,
+    onOpenAlertMapTarget: (AlertMapTarget, String?) -> Unit,
+    onOpenAlertPartTarget: (AlertPartTarget, String?) -> Unit,
     onJumpToSession: (String) -> Unit,
     onClearVisibleAlerts: (List<NotificationRecord>) -> Unit
 ) {
@@ -2192,6 +2365,8 @@ private fun AlertsFeedScreen(
                         NotificationDetailCard(
                             item = item,
                             showSessionSwitch = scopeAllSessions,
+                            onOpenMapTarget = { tgt -> onOpenAlertMapTarget(tgt, item.sessionId) },
+                            onOpenPartTarget = { tgt -> onOpenAlertPartTarget(tgt, item.sessionId) },
                             onJumpToSession = onJumpToSession
                         )
                     }
@@ -2237,6 +2412,8 @@ private fun AlertTogglePill(
 private fun NotificationDetailCard(
     item: NotificationRecord,
     showSessionSwitch: Boolean = true,
+    onOpenMapTarget: (AlertMapTarget) -> Unit,
+    onOpenPartTarget: (AlertPartTarget) -> Unit,
     onJumpToSession: (String) -> Unit
 ) {
     val accent = notificationAccent(item.eventKind)
@@ -2401,6 +2578,12 @@ private fun NotificationDetailCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            AlertCaptureJumpChips(
+                mapTarget = item.resolvedMapTarget,
+                partTarget = item.resolvedPartTarget,
+                onOpenMapTarget = onOpenMapTarget,
+                onOpenPartTarget = onOpenPartTarget
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2799,6 +2982,7 @@ private fun ProjectsBrowserScreen(
     onToggleFileExpanded: (String) -> Unit,
     onSelectFileStatusFilter: (String) -> Unit,
     onBrowseMapCaptures: (String, String, String) -> Unit,
+    onBrowseMapAtLine: (String, String, String, Int?, Int?) -> Unit,
     onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
     onDismissSkipBanner: () -> Unit
@@ -2992,7 +3176,8 @@ private fun ProjectsBrowserScreen(
                 item(key = "level2_project_detail_${selectedBundle.bundleId}") {
                     ProjectFineGrainedCard(
                         bundle = selectedBundle,
-                        onBrowseMapCaptures = onBrowseMapCaptures
+                        onBrowseMapCaptures = onBrowseMapCaptures,
+                        onBrowseMapAtLine = onBrowseMapAtLine
                     )
                 }
 
@@ -3315,8 +3500,10 @@ private fun SessionFineGrainedCard(
 @Composable
 private fun ProjectFineGrainedCard(
     bundle: ProjectBundleNode,
-    onBrowseMapCaptures: (String, String, String) -> Unit
+    onBrowseMapCaptures: (String, String, String) -> Unit,
+    onBrowseMapAtLine: (String, String, String, Int?, Int?) -> Unit
 ) {
+    var mapJumpLineInput by remember(bundle.bundleId) { mutableStateOf("") }
     Card(
         colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
         border = BorderStroke(
@@ -3448,6 +3635,75 @@ private fun ProjectFineGrainedCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(13.dp))
                     Text("View", color = MonitorPalette.Amber, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                }
+            }
+
+            // Jump straight to a `_map.md` line capture + OCR viewer
+            val triggerMapLineJump: () -> Unit = {
+                val parsedLn = mapJumpLineInput.trim().replace(",", "").toIntOrNull()
+                if (parsedLn != null && parsedLn > 0) {
+                    onBrowseMapAtLine(
+                        mf.bundleId.ifBlank { bundle.bundleId },
+                        mapTitle,
+                        "$mapTitle · L${fmtNum(parsedLn)}",
+                        parsedLn,
+                        null
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = mapJumpLineInput,
+                    onValueChange = { next -> mapJumpLineInput = next.filter { it.isDigit() } },
+                    placeholder = {
+                        Text(
+                            if (mf.mapEofTotalLines > 0) "Open map at line # (1–${fmtNum(mf.mapEofTotalLines)})"
+                            else "Open map at line #",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MonitorPalette.TextMuted
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { triggerMapLineJump() }),
+                    textStyle = LocalTextStyle.current.copy(
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MonitorPalette.TextPrimary
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MonitorPalette.Amber,
+                        unfocusedBorderColor = MonitorPalette.BorderBright,
+                        focusedContainerColor = MonitorPalette.SurfaceInset,
+                        unfocusedContainerColor = MonitorPalette.SurfaceInset
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                )
+                val validJumpLn = mapJumpLineInput.trim().toIntOrNull()?.let { it > 0 } == true
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (validJumpLn) MonitorPalette.Amber.copy(alpha = 0.22f) else MonitorPalette.SurfaceInset)
+                        .border(1.dp, if (validJumpLn) MonitorPalette.Amber else MonitorPalette.Border, RoundedCornerShape(8.dp))
+                        .clickable(enabled = validJumpLn) { triggerMapLineJump() }
+                        .padding(horizontal = 11.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Go L#",
+                        color = if (validJumpLn) Color(0xFFFDE68A) else MonitorPalette.TextMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
         }

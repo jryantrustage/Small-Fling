@@ -56,6 +56,8 @@ export interface PartFrameOcrSlideoutDrawerProps {
   fileEntry?: CodescanIndexEntry | null;
   frames: FrameData[];
   selectedFrameIndex: number;
+  targetLineNumber?: number;
+  navigationNonce?: number;
   viewMode: PartFrameDrawerViewMode;
   leftOffsetPx: number;
   totalProjectLines?: number;
@@ -153,6 +155,8 @@ export const PartFrameOcrSlideoutDrawer: React.FC<PartFrameOcrSlideoutDrawerProp
   fileEntry,
   frames,
   selectedFrameIndex,
+  targetLineNumber,
+  navigationNonce,
   viewMode,
   leftOffsetPx,
   totalProjectLines = 0,
@@ -200,6 +204,7 @@ export const PartFrameOcrSlideoutDrawer: React.FC<PartFrameOcrSlideoutDrawerProp
   const inspectCacheRef = useRef<Map<string, FrameInspectPayload>>(new Map());
   const inspectAbortRef = useRef<AbortController | null>(null);
   const ocrScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastTargetNavRef = useRef<string>('');
   const emptySelectedFrameIds = useMemo(() => new Set<string>(), []);
 
   const clampedIdx = frames.length > 0 ? Math.max(0, Math.min(selectedFrameIndex, frames.length - 1)) : 0;
@@ -306,6 +311,46 @@ export const PartFrameOcrSlideoutDrawer: React.FC<PartFrameOcrSlideoutDrawerProp
       inspectAbortRef.current?.abort();
     };
   }, [activeFrameId, viewMode, fetchInspect]);
+
+  // Auto-select frame containing targetLineNumber when opened from a stall alert
+  useEffect(() => {
+    if (!targetLineNumber || targetLineNumber <= 0 || frames.length === 0) return;
+    const navKey = `${projectId || partNumber}:${navigationNonce || 0}:${targetLineNumber}`;
+    if (lastTargetNavRef.current === navKey) return;
+    let bestIdx = frames.findIndex(
+      (f) => f.top_line > 0 && f.bottom_line >= f.top_line && targetLineNumber >= f.top_line && targetLineNumber <= f.bottom_line
+    );
+    if (bestIdx < 0) {
+      let bestDist = Number.POSITIVE_INFINITY;
+      frames.forEach((f, i) => {
+        const ref = f.top_line > 0 ? f.top_line : f.bottom_line;
+        if (ref > 0) {
+          const d = Math.abs(ref - targetLineNumber);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+      });
+    }
+    lastTargetNavRef.current = navKey;
+    if (bestIdx >= 0 && bestIdx !== clampedIdx) {
+      onChangeFrameIndex(bestIdx);
+    }
+    setActiveLineNumber(targetLineNumber);
+  }, [projectId, partNumber, frames, targetLineNumber, navigationNonce, clampedIdx, onChangeFrameIndex]);
+
+  // Auto-scroll highlighted target line into view once OCR lines load
+  useEffect(() => {
+    if (!targetLineNumber || targetLineNumber <= 0 || !ocrScrollRef.current) return;
+    const raf = requestAnimationFrame(() => {
+      const el = ocrScrollRef.current?.querySelector(`[data-part-ocr-line="${targetLineNumber}"]`);
+      if (el && typeof (el as HTMLElement).scrollIntoView === 'function') {
+        (el as HTMLElement).scrollIntoView({ block: 'center', behavior: 'auto' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [targetLineNumber, navigationNonce, inspectData?.image_id, inspectData?.lines?.length]);
 
   // Lightweight optional per-frame correlation lookup (never blocks OCR inspection)
   useEffect(() => {

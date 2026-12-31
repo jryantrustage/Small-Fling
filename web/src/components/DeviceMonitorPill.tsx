@@ -13,7 +13,16 @@ import {
   Save,
   ChevronDown,
   ChevronRight,
+  Map as MapIcon,
+  FileCode2,
 } from 'lucide-react';
+import {
+  parseAlertNavigationTargets,
+  tokenizeAlertTextWithLinks,
+  type AlertMapTarget,
+  type AlertNavigationInput,
+  type AlertPartTarget,
+} from '../utils/stallAlertLinks';
 
 interface MonitorConfig {
   enabled: boolean;
@@ -92,12 +101,32 @@ interface MonitorStatusSnapshot {
   evaluation: {
     is_running: boolean;
     status: string;
+    bundle_id?: string;
+    project_id?: string;
     project_name: string;
+    part_number?: number;
     part_label: string;
+    part_file_name?: string;
+    part_line?: number;
+    map_file_name?: string;
+    map_page?: number;
+    map_line?: number;
     active_file_name: string;
     line_label: string;
     active_node_label: string;
     map_summary: string;
+    map_info?: {
+      bundle_id?: string;
+      map_file_name?: string;
+      map_frames_captured?: number;
+      map_eof_total_lines?: number;
+    };
+    activity?: {
+      kind?: string;
+      headline?: string;
+      current_page?: number;
+      current_line?: number;
+    };
     capture_idle_seconds: number;
     process_idle_seconds: number;
     capture_threshold_seconds: number;
@@ -124,6 +153,19 @@ interface MonitorStatusSnapshot {
     resolution_summary?: string;
     delivered: boolean;
     is_test: boolean;
+    bundle_id?: string;
+    project_id?: string;
+    project_name?: string;
+    map_file_name?: string;
+    map_page?: number;
+    map_line?: number;
+    part_number?: number;
+    part_label?: string;
+    part_file_name?: string;
+    part_line?: number;
+    file_name?: string;
+    line_label?: string;
+    activity_headline?: string;
   }>;
 }
 
@@ -204,9 +246,15 @@ function buildDraftFromSnap(snap: MonitorStatusSnapshot | null, role: DeviceRole
 
 export interface DeviceMonitorPillProps {
   apiBase: string;
+  onOpenMapAtTarget?: (target: AlertMapTarget) => void;
+  onOpenPartAtLine?: (target: AlertPartTarget) => void;
 }
 
-export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase }) => {
+export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({
+  apiBase,
+  onOpenMapAtTarget,
+  onOpenPartAtLine,
+}) => {
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<MonitorStatusSnapshot | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -807,6 +855,159 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
   const secondaryAddrText = sec?.serial || sec?.configured_address || snap?.env_devices?.secondary?.address || '';
   const primaryAddrText = pri?.serial || pri?.configured_address || snap?.env_devices?.primary?.address || '';
 
+  const triggerMapLink = (target: AlertMapTarget) => {
+    if (!onOpenMapAtTarget) return;
+    setOpen(false);
+    onOpenMapAtTarget(target);
+  };
+
+  const triggerPartLink = (target: AlertPartTarget) => {
+    if (!onOpenPartAtLine) return;
+    setOpen(false);
+    onOpenPartAtLine(target);
+  };
+
+  const renderLinkedAlertText = (text: string, navInput: AlertNavigationInput) => {
+    if (!onOpenMapAtTarget && !onOpenPartAtLine) return text;
+    const tokens = tokenizeAlertTextWithLinks(text, navInput);
+    return tokens.map((tok, i) => {
+      if (tok.kind === 'map' && onOpenMapAtTarget) {
+        return (
+          <button
+            key={`map_tok_${i}`}
+            type="button"
+            data-testid="stall-alert-map-inline-link"
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerMapLink(tok.target);
+            }}
+            title="Open _map.md capture image & OCR at this line/page"
+            style={{
+              background: 'rgba(245, 158, 11, 0.16)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              borderRadius: '3px',
+              color: '#fcd34d',
+              padding: '0 3px',
+              margin: '0 1px',
+              fontFamily: 'inherit',
+              fontSize: 'inherit',
+              fontWeight: 700,
+              cursor: 'pointer',
+              textDecoration: 'underline',
+              textUnderlineOffset: '2px',
+            }}
+          >
+            {tok.text}
+          </button>
+        );
+      }
+      if (tok.kind === 'part' && onOpenPartAtLine) {
+        return (
+          <button
+            key={`part_tok_${i}`}
+            type="button"
+            data-testid="stall-alert-part-inline-link"
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerPartLink(tok.target);
+            }}
+            title="Open part file capture image & OCR at this line"
+            style={{
+              background: 'rgba(56, 189, 248, 0.14)',
+              border: '1px solid rgba(56, 189, 248, 0.42)',
+              borderRadius: '3px',
+              color: '#7dd3fc',
+              padding: '0 3px',
+              margin: '0 1px',
+              fontFamily: 'inherit',
+              fontSize: 'inherit',
+              fontWeight: 700,
+              cursor: 'pointer',
+              textDecoration: 'underline',
+              textUnderlineOffset: '2px',
+            }}
+          >
+            {tok.text}
+          </button>
+        );
+      }
+      return <React.Fragment key={`txt_tok_${i}`}>{tok.text}</React.Fragment>;
+    });
+  };
+
+  const renderQuickTargetChips = (navInput: AlertNavigationInput, testIdPrefix: string) => {
+    const { mapTarget, partTarget } = parseAlertNavigationTargets(navInput);
+    if ((!mapTarget || !onOpenMapAtTarget) && (!partTarget || !onOpenPartAtLine)) return null;
+    return (
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+        {mapTarget && onOpenMapAtTarget && (
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-open-map-btn`}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerMapLink(mapTarget);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '2px 7px',
+              borderRadius: '4px',
+              border: '1px solid rgba(245, 158, 11, 0.5)',
+              background: 'rgba(245, 158, 11, 0.14)',
+              color: '#fcd34d',
+              fontSize: '9.5px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+            title={`Open ${mapTarget.mapFileName || '_map.md'} capture & OCR`}
+          >
+            <MapIcon size={10} />
+            <span>
+              Map Capture &amp; OCR
+              {mapTarget.lineNumber
+                ? ` · L${mapTarget.lineNumber.toLocaleString()}`
+                : mapTarget.pageIndex
+                ? ` · Pg ${mapTarget.pageIndex}`
+                : ''}
+            </span>
+          </button>
+        )}
+        {partTarget && onOpenPartAtLine && (
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-open-part-btn`}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerPartLink(partTarget);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '2px 7px',
+              borderRadius: '4px',
+              border: '1px solid rgba(56, 189, 248, 0.48)',
+              background: 'rgba(56, 189, 248, 0.14)',
+              color: '#7dd3fc',
+              fontSize: '9.5px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+            title={`Open ${partTarget.partFileName || `Part ${partTarget.partNumber || ''}`} capture & OCR`}
+          >
+            <FileCode2 size={10} />
+            <span>
+              Part Capture &amp; OCR
+              {partTarget.lineNumber ? ` · L${partTarget.lineNumber.toLocaleString()}` : ''}
+            </span>
+          </button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div ref={containerRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
       <button
@@ -905,51 +1106,73 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
             </button>
           </div>
 
-          {ev && (
-            <div
-              style={{
-                padding: '8px',
-                borderRadius: '6px',
-                background: isStalled ? 'rgba(185, 28, 28, 0.22)' : 'rgba(22, 27, 34, 0.9)',
-                border: `1px solid ${isStalled ? 'rgba(248, 113, 113, 0.5)' : '#21262d'}`,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '3px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
-                <span style={{ color: isStalled ? '#fca5a5' : '#34d399' }}>
-                  {ev.project_name} · {ev.part_label}
-                </span>
-                <span style={{ color: isHalted ? '#f87171' : '#60a5fa' }}>
-                  {isHalted ? `⛔ HALTED · ${ev.halted_node_label || ev.active_node_label}` : ev.active_node_label}
-                </span>
-              </div>
-              <div style={{ color: '#cbd5e1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                File: {ev.active_file_name || '—'}
-              </div>
-              <div style={{ color: '#94a3b8', fontSize: '10px' }}>
-                {ev.line_label} · {ev.map_summary}
-              </div>
-              <div style={{ color: '#94a3b8', fontSize: '10px' }}>
-                Capture idle: <strong>{ev.capture_idle_seconds}s</strong>/{ev.capture_threshold_seconds}s · Step idle:{' '}
-                <strong>{ev.process_idle_seconds}s</strong>/{ev.dag_step_threshold_seconds}s
-              </div>
-              {isStalled && ev.stall_reason && (
-                <div style={{ color: '#fecaca', fontWeight: 700, fontSize: '10px', marginTop: '2px' }}>
-                  ⚠ {ev.stall_reason}
-                </div>
-              )}
-              {!isStalled && snap?.last_resolution?.summary && (
-                <div style={{ color: '#6ee7b7', fontSize: '10px', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <CheckCircle2 size={10} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    Last resolved: {snap.last_resolution.summary}
+          {ev && (() => {
+            const evNavInput: AlertNavigationInput = {
+              bundle_id: ev.bundle_id || ev.map_info?.bundle_id,
+              project_id: ev.project_id,
+              project_name: ev.project_name,
+              map_file_name: ev.map_file_name || ev.map_info?.map_file_name,
+              map_page: ev.map_page || ev.activity?.current_page,
+              map_line: ev.map_line || ev.activity?.current_line,
+              part_number: ev.part_number,
+              part_label: ev.part_label,
+              part_file_name: ev.part_file_name,
+              part_line: ev.part_line,
+              active_file_name: ev.active_file_name,
+              line_label: ev.line_label,
+              map_summary: ev.map_summary,
+              stall_reason: ev.stall_reason,
+              root_cause: ev.root_cause,
+              halt_error: ev.halt_error,
+              activity_headline: ev.activity?.headline,
+            };
+            return (
+              <div
+                style={{
+                  padding: '8px',
+                  borderRadius: '6px',
+                  background: isStalled ? 'rgba(185, 28, 28, 0.22)' : 'rgba(22, 27, 34, 0.9)',
+                  border: `1px solid ${isStalled ? 'rgba(248, 113, 113, 0.5)' : '#21262d'}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                  <span style={{ color: isStalled ? '#fca5a5' : '#34d399' }}>
+                    {ev.project_name} · {ev.part_label}
+                  </span>
+                  <span style={{ color: isHalted ? '#f87171' : '#60a5fa' }}>
+                    {isHalted ? `⛔ HALTED · ${ev.halted_node_label || ev.active_node_label}` : ev.active_node_label}
                   </span>
                 </div>
-              )}
-            </div>
-          )}
+                <div style={{ color: '#cbd5e1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  File: {renderLinkedAlertText(ev.active_file_name || '—', evNavInput)}
+                </div>
+                <div style={{ color: '#94a3b8', fontSize: '10px', lineHeight: 1.45 }}>
+                  {renderLinkedAlertText(`${ev.line_label} · ${ev.map_summary}`, evNavInput)}
+                </div>
+                <div style={{ color: '#94a3b8', fontSize: '10px' }}>
+                  Capture idle: <strong>{ev.capture_idle_seconds}s</strong>/{ev.capture_threshold_seconds}s · Step idle:{' '}
+                  <strong>{ev.process_idle_seconds}s</strong>/{ev.dag_step_threshold_seconds}s
+                </div>
+                {isStalled && ev.stall_reason && (
+                  <div style={{ color: '#fecaca', fontWeight: 700, fontSize: '10px', marginTop: '2px', lineHeight: 1.45 }}>
+                    ⚠ {renderLinkedAlertText(ev.stall_reason, evNavInput)}
+                  </div>
+                )}
+                {renderQuickTargetChips(evNavInput, 'stall-ev')}
+                {!isStalled && snap?.last_resolution?.summary && (
+                  <div style={{ color: '#6ee7b7', fontSize: '10px', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <CheckCircle2 size={10} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      Last resolved: {snap.last_resolution.summary}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Secondary Pixel 10 Alert & Connection Details */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', borderTop: '1px solid #21262d', paddingTop: '8px' }}>
@@ -1114,11 +1337,29 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
                     : 'rgba(96, 165, 250, 0.35)';
                   const titleCol = isGood ? '#6ee7b7' : isWarn ? '#fcd34d' : isStall ? '#fca5a5' : '#93c5fd';
                   const ts = item.timestamp_iso ? item.timestamp_iso.slice(11, 19) : '';
+                  const itemNavInput: AlertNavigationInput = {
+                    bundle_id: item.bundle_id,
+                    project_id: item.project_id,
+                    project_name: item.project_name,
+                    map_file_name: item.map_file_name,
+                    map_page: item.map_page,
+                    map_line: item.map_line,
+                    part_number: item.part_number,
+                    part_label: item.part_label,
+                    part_file_name: item.part_file_name,
+                    part_line: item.part_line,
+                    file_name: item.file_name,
+                    line_label: item.line_label,
+                    activity_headline: item.activity_headline,
+                    title: item.title,
+                    message: item.message,
+                    root_cause: item.root_cause,
+                  };
                   return (
                     <div
                       key={`${item.timestamp_iso}-${idx}`}
                       style={{
-                        padding: '4px 6px',
+                        padding: '5px 6px',
                         borderRadius: '5px',
                         background: 'rgba(22, 27, 34, 0.85)',
                         border: `1px solid ${borderCol}`,
@@ -1129,9 +1370,10 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.title}</span>
                         <span style={{ color: '#64748b', flexShrink: 0 }}>{ts}</span>
                       </div>
-                      <div style={{ color: '#cbd5e1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {item.message}
+                      <div style={{ color: '#cbd5e1', lineHeight: 1.4, wordBreak: 'break-word' }}>
+                        {renderLinkedAlertText(item.message, itemNavInput)}
                       </div>
+                      {renderQuickTargetChips(itemNavInput, `recent-alert-${idx}`)}
                     </div>
                   );
                 })}

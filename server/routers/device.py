@@ -1221,6 +1221,7 @@ async def get_mobile_monitor_recent_captures(
     bundle_id: Optional[str] = Query(None),
     map_file_name: Optional[str] = Query(None),
     anchor_line: Optional[int] = Query(None, ge=1),
+    anchor_page: Optional[int] = Query(None, ge=1),
 ):
     """On-demand strictly read-only CoverFlow captures & Mini-Map endpoint for Rehydrate."""
     from services import device_monitor_service as dms
@@ -1234,6 +1235,37 @@ async def get_mobile_monitor_recent_captures(
         bundle_id=bundle_id,
         map_file_name=map_file_name,
         anchor_line=anchor_line,
+        anchor_page=anchor_page,
+    )
+
+
+@router.get("/api/monitor/frame-ocr")
+async def get_mobile_monitor_frame_ocr(
+    frame_id: str = Query(..., min_length=1),
+    is_map_frame: bool = Query(False),
+    bundle_id: Optional[str] = Query(None),
+    bundle_name: Optional[str] = Query(None),
+    map_file_name: Optional[str] = Query(None),
+    project_id: Optional[str] = Query(None),
+    top_line: int = Query(0, ge=0),
+    bottom_line: int = Query(0, ge=0),
+    page_index: int = Query(0, ge=0),
+    target_session_id: Optional[str] = Query(None),
+):
+    """On-demand strictly read-only OCR text lines endpoint for a single map or part capture frame."""
+    from services import device_monitor_service as dms
+    return await asyncio.to_thread(
+        dms.get_monitor_frame_ocr_lines,
+        frame_id=frame_id,
+        is_map_frame=is_map_frame,
+        bundle_id=bundle_id or "",
+        bundle_name=bundle_name or "",
+        map_file_name=map_file_name or "",
+        project_id=project_id or "",
+        top_line=top_line,
+        bottom_line=bottom_line,
+        page_index=page_index,
+        selected_session_id=target_session_id,
     )
 
 

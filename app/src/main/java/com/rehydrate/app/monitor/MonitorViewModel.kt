@@ -214,18 +214,31 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
      * Strictly READ-ONLY browse of `_map.md` captures for any bundle.
      * Never alters the Web UI session or active capture/OCR process.
      */
-    fun browseMapCaptures(bundleId: String, mapFileName: String, label: String = "") {
+    fun browseMapCaptures(
+        bundleId: String,
+        mapFileName: String,
+        label: String = "",
+        anchorLine: Int? = null,
+        anchorPage: Int? = null,
+        openOcrOnLoad: Boolean = false
+    ) {
+        val effLine = anchorLine?.takeIf { it > 0 }
+        val effPage = anchorPage?.takeIf { it > 0 }
         val nextTarget = CaptureBrowseTarget(
             source = "map",
             bundleId = bundleId.trim(),
             mapFileName = mapFileName.trim(),
-            label = label.ifBlank { mapFileName.ifBlank { "_map.md" } }
+            label = label.ifBlank { mapFileName.ifBlank { "_map.md" } },
+            anchorLine = effLine,
+            anchorPage = effPage
         )
         _uiState.update {
             it.copy(
                 activeTab = MonitorTab.CAPTURES,
                 captureTarget = nextTarget,
-                capturesError = null
+                capturesError = null,
+                pendingLightboxOpenNonce = if (openOcrOnLoad) System.nanoTime() else it.pendingLightboxOpenNonce,
+                pendingLightboxAnchorLine = if (openOcrOnLoad) (effLine ?: effPage) else it.pendingLightboxAnchorLine
             )
         }
         reconcileCapturesPolling()
@@ -240,14 +253,44 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         projectId: String,
         bundleId: String = "",
         label: String = "",
-        anchorLine: Int? = null
+        anchorLine: Int? = null,
+        openOcrOnLoad: Boolean = false
     ) {
+        val effLine = anchorLine?.takeIf { it > 0 }
         val nextTarget = CaptureBrowseTarget(
             source = "part",
             projectId = projectId.trim(),
             bundleId = bundleId.trim(),
             label = label,
-            anchorLine = anchorLine?.takeIf { it > 0 }
+            anchorLine = effLine
+        )
+        _uiState.update {
+            it.copy(
+                activeTab = MonitorTab.CAPTURES,
+                captureTarget = nextTarget,
+                capturesError = null,
+                pendingLightboxOpenNonce = if (openOcrOnLoad) System.nanoTime() else it.pendingLightboxOpenNonce,
+                pendingLightboxAnchorLine = if (openOcrOnLoad) effLine else it.pendingLightboxAnchorLine
+            )
+        }
+        reconcileCapturesPolling()
+        viewModelScope.launch { fetchCapturesOnce(showSpinner = true, bumpFocus = true) }
+    }
+
+    fun jumpCapturesToLine(lineNumber: Int) {
+        if (lineNumber <= 0) return
+        val cur = _uiState.value
+        val snap = cur.recentCaptures
+        val curT = cur.captureTarget
+        val effSource = if (curT.source == "auto") snap.source.ifBlank { if (snap.isMapCaptures) "map" else "part" } else curT.source
+        val nextTarget = curT.copy(
+            source = effSource,
+            projectId = curT.projectId.ifBlank { snap.projectId },
+            bundleId = curT.bundleId.ifBlank { snap.bundleId },
+            mapFileName = curT.mapFileName.ifBlank { snap.mapFileName },
+            anchorLine = lineNumber,
+            anchorPage = null,
+            offset = 0
         )
         _uiState.update {
             it.copy(
@@ -258,6 +301,112 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         }
         reconcileCapturesPolling()
         viewModelScope.launch { fetchCapturesOnce(showSpinner = true, bumpFocus = true) }
+    }
+
+    fun openAlertMapTarget(target: AlertMapTarget, sessionId: String? = null) {
+        val targetSid = sessionId?.trim().takeIf { !it.isNullOrBlank() }
+        if (targetSid != null && targetSid != _uiState.value.selectedSessionId) {
+            selectSession(targetSid)
+        }
+        val cur = _uiState.value
+        val norm: (String) -> String = { s -> s.lowercase().replace(Regex("[^a-z0-9]+"), "") }
+        val tgtToks = listOf(
+            norm(target.bundleId),
+            norm(target.bundleId.replace(Regex("^bundle_", RegexOption.IGNORE_CASE), "")),
+            norm(target.bundleName),
+            norm(target.mapFileName.replace(Regex("_?map\\.md$", RegexOption.IGNORE_CASE), ""))
+        ).filter { it.isNotBlank() }
+
+        val matchedBundle = cur.projectsTree.bundles.firstOrNull { b ->
+            val bToks = listOf(
+                norm(b.bundleId),
+                norm(b.bundleId.replace(Regex("^bundle_", RegexOption.IGNORE_CASE), "")),
+                norm(b.bundleName),
+                norm(b.mapFile.mapFileName.replace(Regex("_?map\\.md$", RegexOption.IGNORE_CASE), ""))
+            ).filter { it.isNotBlank() }
+            tgtToks.any { it in bToks }
+        }
+        val effBid = target.bundleId.ifBlank { matchedBundle?.bundleId.orEmpty() }
+            .ifBlank { cur.selectedSession.bundleId }
+            .ifBlank { cur.selectedSession.mapInfo.bundleId }
+        val effMfn = target.mapFileName.ifBlank { matchedBundle?.mapFile?.mapFileName.orEmpty() }
+            .ifBlank { cur.selectedSession.mapInfo.mapFileName }
+            .ifBlank { target.bundleName.takeIf { it.isNotBlank() }?.let { "${it}_map.md" }.orEmpty() }
+        browseMapCaptures(
+            bundleId = effBid,
+            mapFileName = effMfn,
+            label = effMfn.ifBlank { "_map.md" },
+            anchorLine = target.lineNumber,
+            anchorPage = target.pageIndex,
+            openOcrOnLoad = true
+        )
+    }
+
+    fun openAlertPartTarget(target: AlertPartTarget, sessionId: String? = null) {
+        val targetSid = sessionId?.trim().takeIf { !it.isNullOrBlank() }
+        if (targetSid != null && targetSid != _uiState.value.selectedSessionId) {
+            selectSession(targetSid)
+        }
+        val cur = _uiState.value
+        val norm: (String) -> String = { s -> s.lowercase().replace(Regex("[^a-z0-9]+"), "") }
+        val tgtToks = listOf(
+            norm(target.bundleId),
+            norm(target.bundleId.replace(Regex("^bundle_", RegexOption.IGNORE_CASE), "")),
+            norm(target.bundleName),
+            norm(target.partFileName.replace(Regex("_part\\d+\\.md$", RegexOption.IGNORE_CASE), ""))
+        ).filter { it.isNotBlank() }
+
+        val matchedBundle = cur.projectsTree.bundles.firstOrNull { b ->
+            val bToks = listOf(
+                norm(b.bundleId),
+                norm(b.bundleId.replace(Regex("^bundle_", RegexOption.IGNORE_CASE), "")),
+                norm(b.bundleName)
+            ).filter { it.isNotBlank() }
+            tgtToks.any { it in bToks }
+        }
+        val matchedPart = matchedBundle?.parts?.firstOrNull { pt ->
+            (target.projectId.isNotBlank() && pt.projectId == target.projectId) ||
+                (target.partFileName.isNotBlank() && pt.partFileName.equals(target.partFileName, ignoreCase = true)) ||
+                (target.partNumber != null && pt.partNumber == target.partNumber)
+        } ?: cur.projectsTree.bundles.flatMap { it.parts }.firstOrNull { pt ->
+            (target.projectId.isNotBlank() && pt.projectId == target.projectId) ||
+                (target.partFileName.isNotBlank() && pt.partFileName.equals(target.partFileName, ignoreCase = true))
+        }
+        val effPid = target.projectId.ifBlank { matchedPart?.projectId.orEmpty() }
+            .ifBlank { cur.selectedSession.projectId }
+        val effBid = target.bundleId.ifBlank { matchedBundle?.bundleId.orEmpty() }
+            .ifBlank { matchedPart?.bundleId.orEmpty() }
+            .ifBlank { cur.selectedSession.bundleId }
+        val effLabel = target.partFileName.ifBlank { matchedPart?.partFileName.orEmpty() }
+            .ifBlank { target.partNumber?.let { "Part $it" }.orEmpty() }
+            .ifBlank { cur.selectedSession.partFileName.ifBlank { cur.selectedSession.partLabel } }
+        browsePartCaptures(
+            projectId = effPid,
+            bundleId = effBid,
+            label = effLabel,
+            anchorLine = target.lineNumber,
+            openOcrOnLoad = true
+        )
+    }
+
+    fun consumePendingLightboxOpen() {
+        _uiState.update { it.copy(pendingLightboxOpenNonce = 0L) }
+    }
+
+    suspend fun loadFrameOcrLines(frame: CapturedFramePreview): FrameOcrLinesResult? {
+        val cur = _uiState.value
+        val snap = cur.recentCaptures
+        val targetSid = cur.requestedSessionId ?: cur.selectedSessionId
+        val effBid = snap.bundleId.ifBlank { cur.captureTarget.bundleId }.ifBlank { cur.selectedSession.bundleId }
+        val effMfn = snap.mapFileName.ifBlank { cur.captureTarget.mapFileName }.ifBlank { cur.selectedSession.mapInfo.mapFileName }
+        val effPid = snap.projectId.ifBlank { cur.captureTarget.projectId }.ifBlank { cur.selectedSession.projectId }
+        return api.fetchFrameOcrLines(
+            frame = frame,
+            bundleId = effBid,
+            mapFileName = effMfn,
+            projectId = effPid,
+            sessionId = targetSid
+        ).getOrNull()
     }
 
     /** Returns Captures view to live auto-following of the selected session (still read-only). */
@@ -329,7 +478,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val mapCapturingNow = sel.mapInfo.liveCapturing ||
             (sel.isRunning && sel.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR")) ||
             state.recentCaptures.liveCapturing
-        if (mapCapturingNow && t.source == "map" && t.offset == 0 && t.anchorLine == null) {
+        if (mapCapturingNow && t.source == "map" && t.offset == 0 && t.anchorLine == null && t.anchorPage == null) {
             val activeBid = sel.bundleId.ifBlank { sel.mapInfo.bundleId }
             val activeMfn = sel.mapInfo.mapFileName
             if (t.bundleId.isBlank() || activeBid.isBlank() || t.bundleId.equals(activeBid, ignoreCase = true)) {
@@ -966,6 +1115,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val capturesBaseUrl: String = "",
         val captureTarget: CaptureBrowseTarget = CaptureBrowseTarget(),
         val captureFocusNonce: Long = 0L,
+        val pendingLightboxOpenNonce: Long = 0L,
+        val pendingLightboxAnchorLine: Int? = null,
         val recentCaptures: RecentCapturesSnapshot = RecentCapturesSnapshot(),
         val isLoadingProjectsTree: Boolean = false,
         val projectsTreeError: String? = null,

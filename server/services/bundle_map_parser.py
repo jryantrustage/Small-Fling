@@ -2609,6 +2609,9 @@ _SUMMARIES_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "data": None}
 # Per-snapshot lightweight metadata cache keyed by `(abs_path, mtime_ns, size)` so multi-MB
 # `*_map.json` files (e.g. 3.3MB DIXUI_impact) are NEVER re-read or re-parsed unless modified!
 _SNAPSHOT_META_CACHE: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+# Per-snapshot lightweight frames + OCR-lines-by-number cache keyed by `(abs_path, mtime_ns, size)`
+# so mobile CoverFlow `/api/monitor/recent-captures` and `/api/monitor/frame-ocr` respond in <50ms!
+_LIGHTWEIGHT_MAP_FRAMES_CACHE: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
 # Decoupled `p0_map_*.png` directory scan cache so normal `frame_*.png` saves during G3 capture
 # never trigger re-scanning 10,000+ PNG files on every poll!
 _DISK_MAP_SCAN_CACHE: Dict[str, Any] = {"dir": "", "ts": 0.0, "entries": []}
@@ -2619,7 +2622,284 @@ def invalidate_bundle_map_summaries_cache() -> None:
     _SUMMARIES_CACHE["ts"] = 0.0
     _SUMMARIES_CACHE["data"] = None
     _SNAPSHOT_META_CACHE.clear()
+    _LIGHTWEIGHT_MAP_FRAMES_CACHE.clear()
     _DISK_MAP_SCAN_CACHE["ts"] = 0.0
+
+
+def _find_best_snapshot_path_lightweight(
+    bundle_id: str = "",
+    bundle_name: str = "",
+    map_file_name: str = "",
+) -> Optional[Path]:
+    """Selects the highest-quality matching `*_map.json` snapshot using mtime-cached metadata."""
+    maps_dir = get_bundle_maps_dir()
+    if not maps_dir.exists():
+        return None
+
+    def _rank_meta(meta: Dict[str, Any], is_exact: bool) -> Tuple[int, int, int, int, int, int]:
+        aud = meta.get("audit") if isinstance(meta.get("audit"), dict) else {}
+        return (
+            1 if int(meta.get("map_frames_count") or 0) > 0 else 0,
+            1 if int(meta.get("total_parts") or 0) > 0 or int(meta.get("total_project_files") or 0) > 0 else 0,
+            1 if aud.get("passed") else 0,
+            int(meta.get("stitched_lines_count") or 0),
+            int(meta.get("total_project_files") or 0),
+            1 if is_exact else 0,
+        )
+
+    best_fp: Optional[Path] = None
+    best_rank: Tuple[int, int, int, int, int, int] = (-1, -1, -1, -1, -1, -1)
+
+    safe_bid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(bundle_id or "")).strip("_")
+    exact_path: Optional[Path] = None
+    if safe_bid:
+        exact = maps_dir / f"{safe_bid}_map.json"
+        if exact.exists() and exact.is_file():
+            exact_path = exact
+            meta = _extract_lightweight_snapshot_meta(exact)
+            if meta is not None:
+                best_fp = exact
+                best_rank = _rank_meta(meta, True)
+                if best_rank[0] == 1 and best_rank[1] == 1 and best_rank[3] > 0:
+                    return exact
+
+    candidates = [s for s in (bundle_id, bundle_name, map_file_name) if str(s or "").strip()]
+    if not candidates:
+        return best_fp
+
+    for fp in sorted(maps_dir.glob("*_map.json")):
+        if exact_path is not None and fp == exact_path:
+            continue
+        meta = _extract_lightweight_snapshot_meta(fp)
+        if meta is None:
+            continue
+        snap_tokens = [
+            str(meta.get("bundle_id") or ""),
+            str(meta.get("bundle_name") or ""),
+            str(meta.get("map_file_name") or ""),
+            fp.stem,
+        ]
+        if any(_slugs_match(c, st) for c in candidates for st in snap_tokens if st):
+            rk = _rank_meta(meta, False)
+            if rk > best_rank:
+                best_fp = fp
+                best_rank = rk
+    return best_fp
+
+
+def load_map_frames_lightweight(
+    bundle_id: str = "",
+    bundle_name: str = "",
+    map_file_name: str = "",
+) -> Dict[str, Any]:
+    """
+    Fast, mtime-cached loader for `_map.md` frames & OCR lines used by mobile CoverFlow
+    (`/api/monitor/recent-captures`) and frame OCR inspection (`/api/monitor/frame-ocr`).
+
+    Avoids calling `resolve_bundle_map_artifact(...)` (which re-parses multi-MB JSON and
+    calls `stat()` on every PNG every request). Returns in <5ms on cache hit.
+    """
+    bid = str(bundle_id or "").strip()
+    bname = str(bundle_name or "").strip()
+    mfn = str(map_file_name or "").strip()
+
+    best_fp = _find_best_snapshot_path_lightweight(bid, bname, mfn)
+    cached_payload: Optional[Dict[str, Any]] = None
+    if best_fp is not None:
+        try:
+            st = best_fp.stat()
+            cache_key = (str(best_fp.resolve()), int(st.st_mtime_ns), int(st.st_size))
+        except Exception:
+            cache_key = None
+        if cache_key is not None:
+            cached_payload = _LIGHTWEIGHT_MAP_FRAMES_CACHE.get(cache_key)
+        if cached_payload is None:
+            try:
+                raw = json.loads(best_fp.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    frames_norm: List[Dict[str, Any]] = []
+                    seen_ids = set()
+                    for idx, sf in enumerate(raw.get("map_frames") or [], start=1):
+                        if not isinstance(sf, dict):
+                            continue
+                        fid = str(sf.get("frame_id") or sf.get("filename") or "").strip().replace(".png", "")
+                        if not fid or fid in seen_ids:
+                            continue
+                        seen_ids.add(fid)
+                        pg = int(sf.get("page_index") or idx)
+                        top_l = int(sf.get("top_line") or 0)
+                        bot_l = int(sf.get("bottom_line") or 0)
+                        l_cnt = int(
+                            sf.get("lines_count")
+                            or (bot_l - top_l + 1 if (top_l > 0 and bot_l >= top_l) else 0)
+                        )
+                        frames_norm.append({
+                            "page_index": pg,
+                            "frame_id": fid,
+                            "filename": str(sf.get("filename") or f"{fid}.png"),
+                            "file_path": str(sf.get("file_path") or ""),
+                            "file_size": int(sf.get("file_size") or 0),
+                            "top_line": top_l,
+                            "bottom_line": bot_l,
+                            "lines_count": l_cnt,
+                            "has_codescan_map_start": bool(sf.get("has_codescan_map_start")),
+                            "has_codescan_map_end": bool(sf.get("has_codescan_map_end")),
+                            "captured_at": str(sf.get("captured_at") or ""),
+                            "exists": True,
+                        })
+                    frames_norm.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
+
+                    ocr_lines_by_num: Dict[int, str] = {}
+                    ocr_lines_by_frame: Dict[str, List[Dict[str, Any]]] = {}
+                    ocr_lines_by_page: Dict[int, List[Dict[str, Any]]] = {}
+                    for ol in raw.get("ocr_map_lines") or []:
+                        if not isinstance(ol, dict):
+                            continue
+                        ln = int(ol.get("line_number") or 0)
+                        if ln <= 0:
+                            continue
+                        txt = str(ol.get("text") if ol.get("text") is not None else "")
+                        conf = float(ol.get("confidence") or 0.0)
+                        fid_l = str(ol.get("frame_id") or "").strip().replace(".png", "")
+                        pg_l = int(ol.get("page_index") or 0)
+                        entry = {
+                            "line_number": ln,
+                            "text": txt,
+                            "confidence": conf,
+                            "frame_id": fid_l,
+                            "page_index": pg_l,
+                        }
+                        if ln not in ocr_lines_by_num:
+                            ocr_lines_by_num[ln] = txt
+                        if fid_l:
+                            ocr_lines_by_frame.setdefault(fid_l, []).append(entry)
+                        if pg_l > 0:
+                            ocr_lines_by_page.setdefault(pg_l, []).append(entry)
+
+                    payload = {
+                        "bundle_id": str(raw.get("bundle_id") or bid),
+                        "bundle_name": str(raw.get("bundle_name") or bname),
+                        "map_file_name": str(raw.get("map_file_name") or mfn),
+                        "map_eof_total_lines": max(
+                            int(raw.get("map_eof_total_lines") or 0),
+                            int(raw.get("map_end_line") or 0),
+                            len(ocr_lines_by_num),
+                        ),
+                        "map_end_line": int(raw.get("map_end_line") or 0),
+                        "map_frames": frames_norm,
+                        "ocr_lines_by_num": ocr_lines_by_num,
+                        "ocr_lines_by_frame": ocr_lines_by_frame,
+                        "ocr_lines_by_page": ocr_lines_by_page,
+                        "snapshot_path": str(best_fp),
+                    }
+                    if cache_key is not None:
+                        fp_str = cache_key[0]
+                        for old_k in [k for k in _LIGHTWEIGHT_MAP_FRAMES_CACHE.keys() if k[0] == fp_str and k != cache_key]:
+                            _LIGHTWEIGHT_MAP_FRAMES_CACHE.pop(old_k, None)
+                        _LIGHTWEIGHT_MAP_FRAMES_CACHE[cache_key] = payload
+                    cached_payload = payload
+            except Exception:
+                cached_payload = None
+
+    if cached_payload is not None and cached_payload.get("map_frames"):
+        return cached_payload
+
+    # Fallback: discover frames on disk, then session DB `frame_images`
+    eff_bid = str((cached_payload or {}).get("bundle_id") or bid)
+    eff_bname = str((cached_payload or {}).get("bundle_name") or bname)
+    eff_mfn = str((cached_payload or {}).get("map_file_name") or mfn)
+    fallback_frames: List[Dict[str, Any]] = []
+    if eff_bid or eff_bname or eff_mfn:
+        try:
+            fallback_frames = discover_map_frames_on_disk(eff_bid, eff_bname, eff_mfn) or []
+        except Exception:
+            fallback_frames = []
+        if not fallback_frames:
+            try:
+                from services.session_db_manager import session_db_manager
+                fallback_frames = session_db_manager.list_map_frames_for_bundle(eff_bid, eff_bname, eff_mfn) or []
+            except Exception:
+                fallback_frames = []
+
+    return {
+        "bundle_id": eff_bid,
+        "bundle_name": eff_bname,
+        "map_file_name": eff_mfn,
+        "map_eof_total_lines": int((cached_payload or {}).get("map_eof_total_lines") or 0),
+        "map_end_line": int((cached_payload or {}).get("map_end_line") or 0),
+        "map_frames": fallback_frames,
+        "ocr_lines_by_num": dict((cached_payload or {}).get("ocr_lines_by_num") or {}),
+        "ocr_lines_by_frame": dict((cached_payload or {}).get("ocr_lines_by_frame") or {}),
+        "ocr_lines_by_page": dict((cached_payload or {}).get("ocr_lines_by_page") or {}),
+        "snapshot_path": str((cached_payload or {}).get("snapshot_path") or ""),
+    }
+
+
+def get_map_frame_ocr_lines(
+    bundle_id: str = "",
+    bundle_name: str = "",
+    map_file_name: str = "",
+    *,
+    frame_id: str = "",
+    top_line: int = 0,
+    bottom_line: int = 0,
+    page_index: int = 0,
+) -> List[Dict[str, Any]]:
+    """Returns stitched OCR lines belonging to a specific `_map.md` capture frame (<5ms cached)."""
+    lw = load_map_frames_lightweight(bundle_id, bundle_name, map_file_name)
+    by_num: Dict[int, str] = lw.get("ocr_lines_by_num") or {}
+    by_frame: Dict[str, List[Dict[str, Any]]] = lw.get("ocr_lines_by_frame") or {}
+    by_page: Dict[int, List[Dict[str, Any]]] = lw.get("ocr_lines_by_page") or {}
+
+    fid = str(frame_id or "").strip().replace(".png", "")
+    tl = int(top_line or 0)
+    bl = int(bottom_line or 0)
+    pg = int(page_index or 0)
+
+    if (tl <= 0 or bl < tl) and (fid or pg > 0):
+        for mf in lw.get("map_frames") or []:
+            if (fid and str(mf.get("frame_id") or "") == fid) or (pg > 0 and int(mf.get("page_index") or 0) == pg):
+                if tl <= 0:
+                    tl = int(mf.get("top_line") or 0)
+                if bl <= 0:
+                    bl = int(mf.get("bottom_line") or 0)
+                if pg <= 0:
+                    pg = int(mf.get("page_index") or 0)
+                if not fid:
+                    fid = str(mf.get("frame_id") or "")
+                break
+
+    out: List[Dict[str, Any]] = []
+    if fid and fid in by_frame:
+        out = [dict(x) for x in by_frame[fid]]
+    elif tl > 0 and bl >= tl and by_num:
+        for ln in range(tl, bl + 1):
+            if ln in by_num:
+                out.append({
+                    "line_number": ln,
+                    "text": by_num[ln],
+                    "confidence": 0.0,
+                    "frame_id": fid,
+                    "page_index": pg,
+                })
+    elif pg > 0 and pg in by_page:
+        out = [dict(x) for x in by_page[pg]]
+
+    # Fill any gaps within frame span using global ocr_lines_by_num if line bounds exist
+    if tl > 0 and bl >= tl and by_num and len(out) < (bl - tl + 1):
+        have = {int(x.get("line_number") or 0) for x in out}
+        for ln in range(tl, bl + 1):
+            if ln not in have and ln in by_num:
+                out.append({
+                    "line_number": ln,
+                    "text": by_num[ln],
+                    "confidence": 0.0,
+                    "frame_id": fid,
+                    "page_index": pg,
+                })
+
+    out.sort(key=lambda x: int(x.get("line_number") or 0))
+    return out
 
 
 def _extract_lightweight_snapshot_meta(fp: Path) -> Optional[Dict[str, Any]]:

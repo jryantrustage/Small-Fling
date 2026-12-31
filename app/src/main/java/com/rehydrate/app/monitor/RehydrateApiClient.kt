@@ -305,6 +305,9 @@ class RehydrateApiClient {
             if (target.anchorLine != null && target.anchorLine > 0) {
                 append("&anchor_line=").append(target.anchorLine)
             }
+            if (target.anchorPage != null && target.anchorPage > 0) {
+                append("&anchor_page=").append(target.anchorPage)
+            }
         }
 
         for (base in candidates) {
@@ -640,7 +643,15 @@ class RehydrateApiClient {
                 delaySeconds = o.optInt("delay_seconds", 0),
                 downtimeSeconds = o.optInt("downtime_seconds", 0),
                 isTest = o.optBoolean("is_test", false),
-                source = "backend"
+                source = "backend",
+                bundleId = o.optString("bundle_id", ""),
+                projectId = o.optString("project_id", ""),
+                mapFileName = o.optString("map_file_name", ""),
+                mapPage = o.optInt("map_page", 0),
+                mapLine = o.optInt("map_line", 0),
+                partNumber = o.optInt("part_number", 0),
+                partFileName = o.optString("part_file_name", ""),
+                partLine = o.optInt("part_line", 0)
             )
         }
 
@@ -742,7 +753,15 @@ class RehydrateApiClient {
                 delaySeconds = o.optInt("delay_seconds", 0),
                 downtimeSeconds = o.optInt("downtime_seconds", 0),
                 isTest = o.optBoolean("is_test", false),
-                source = "backend"
+                source = "backend",
+                bundleId = o.optString("bundle_id", ""),
+                projectId = o.optString("project_id", ""),
+                mapFileName = o.optString("map_file_name", ""),
+                mapPage = o.optInt("map_page", 0),
+                mapLine = o.optInt("map_line", 0),
+                partNumber = o.optInt("part_number", 0),
+                partFileName = o.optString("part_file_name", ""),
+                partLine = o.optInt("part_line", 0)
             )
         }
 
@@ -1795,6 +1814,80 @@ class RehydrateApiClient {
         return (0 until arr.length()).mapNotNull { arr.optString(it, "").takeIf { s -> s.isNotBlank() } }
     }
 
+    /**
+     * Fetches OCR text lines belonging to a single `_map.md` or part capture frame.
+     * Strictly read-only — used by the mobile `Image` / `Image + OCR` / `OCR` lightbox toggle.
+     */
+    suspend fun fetchFrameOcrLines(
+        frame: CapturedFramePreview,
+        bundleId: String = "",
+        mapFileName: String = "",
+        projectId: String = "",
+        sessionId: String? = null
+    ): Result<FrameOcrLinesResult> = withContext(Dispatchers.IO) {
+        val effSid = sessionId?.trim().takeIf { !it.isNullOrBlank() } ?: "default"
+        val candidates = buildOrderedCandidates()
+        var lastError: Exception = IOException("No reachable Rehydrate server")
+        val queryParams = buildString {
+            append("?frame_id=").append(URLEncoder.encode(frame.frameId, "UTF-8"))
+            append("&is_map_frame=").append(frame.isMapFrame)
+            append("&target_session_id=").append(URLEncoder.encode(effSid, "UTF-8"))
+            if (bundleId.isNotBlank()) append("&bundle_id=").append(URLEncoder.encode(bundleId, "UTF-8"))
+            if (mapFileName.isNotBlank()) append("&map_file_name=").append(URLEncoder.encode(mapFileName, "UTF-8"))
+            if (projectId.isNotBlank()) append("&project_id=").append(URLEncoder.encode(projectId, "UTF-8"))
+            if (frame.topLine > 0) append("&top_line=").append(frame.topLine)
+            if (frame.bottomLine > 0) append("&bottom_line=").append(frame.bottomLine)
+            if (frame.pageIndex > 0) append("&page_index=").append(frame.pageIndex)
+        }
+        for (base in candidates) {
+            try {
+                val req = Request.Builder()
+                    .url("$base/api/monitor/frame-ocr$queryParams")
+                    .header("X-Rehydrate-Session", effSid)
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastError = IOException("HTTP ${resp.code} from $base")
+                        return@use
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    val root = JSONObject(body)
+                    val arr = root.optJSONArray("lines") ?: JSONArray()
+                    val lines = (0 until arr.length()).mapNotNull { i ->
+                        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val ln = o.optInt("line_number", 0)
+                        if (ln <= 0) return@mapNotNull null
+                        FrameOcrLine(
+                            lineNumber = ln,
+                            text = o.optString("text", ""),
+                            confidence = o.optDouble("confidence", 0.0),
+                            frameId = o.optString("frame_id", frame.frameId),
+                            pageIndex = o.optInt("page_index", frame.pageIndex)
+                        )
+                    }
+                    activeBaseUrl = base
+                    return@withContext Result.success(
+                        FrameOcrLinesResult(
+                            frameId = root.optString("frame_id", frame.frameId),
+                            isMapFrame = root.optBoolean("is_map_frame", frame.isMapFrame),
+                            bundleId = root.optString("bundle_id", bundleId),
+                            mapFileName = root.optString("map_file_name", mapFileName),
+                            projectId = root.optString("project_id", projectId),
+                            pageIndex = root.optInt("page_index", frame.pageIndex),
+                            topLine = root.optInt("top_line", frame.topLine),
+                            bottomLine = root.optInt("bottom_line", frame.bottomLine),
+                            lines = lines
+                        )
+                    )
+                }
+            } catch (ex: Exception) {
+                lastError = ex
+            }
+        }
+        Result.failure(lastError)
+    }
+
     private fun parseIsoToEpochMs(iso: String): Long {
         if (iso.isBlank()) return System.currentTimeMillis()
         val trimmed = iso.substringBefore(".").substringBefore("+").substringBefore("Z")
@@ -1806,8 +1899,8 @@ class RehydrateApiClient {
     companion object {
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(2500, TimeUnit.MILLISECONDS)
-                .readTimeout(5000, TimeUnit.MILLISECONDS)
+                .connectTimeout(3000, TimeUnit.MILLISECONDS)
+                .readTimeout(12000, TimeUnit.MILLISECONDS)
                 .writeTimeout(5000, TimeUnit.MILLISECONDS)
                 .build()
         }
@@ -1815,7 +1908,7 @@ class RehydrateApiClient {
         private val imageHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(3000, TimeUnit.MILLISECONDS)
-                .readTimeout(8000, TimeUnit.MILLISECONDS)
+                .readTimeout(15000, TimeUnit.MILLISECONDS)
                 .writeTimeout(5000, TimeUnit.MILLISECONDS)
                 .build()
         }

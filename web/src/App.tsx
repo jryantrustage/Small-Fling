@@ -46,6 +46,7 @@ import {
   type PartFrameDrawerOpenPayload,
   type PartFrameDrawerViewMode,
 } from './components/frames/PartFrameOcrSlideoutDrawer';
+import type { AlertMapTarget, AlertPartTarget } from './utils/stallAlertLinks';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
 import { FrameTracePanel } from './components/FrameTracePanel';
@@ -133,6 +134,9 @@ function AppContent() {
     mapFileName: string;
     frameIndex: number;
     viewMode: MapDrawerViewMode;
+    targetPageIndex?: number;
+    targetLineNumber?: number;
+    navigationNonce?: number;
   } | null>(null);
   const [partFrameSlideoutState, setPartFrameSlideoutState] = useState<{
     open: boolean;
@@ -144,6 +148,8 @@ function AppContent() {
     frames: FrameData[];
     frameIndex: number;
     viewMode: PartFrameDrawerViewMode;
+    targetLineNumber?: number;
+    navigationNonce?: number;
   } | null>(null);
   const [multipartState, setMultipartState] = useState<MultipartBundleState>({
     auto_chain_enabled: true, is_multipart: false, base_prefix: '', current_part: null, total_parts: null,
@@ -950,6 +956,180 @@ function AppContent() {
       initialView: 'image_ocr',
     });
   }, [handleOpenMapDrawer]);
+
+  const handleOpenMapAtTarget = useCallback((target: AlertMapTarget) => {
+    const norm = (s?: string) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const tgtToks = [
+      norm(target.bundleId),
+      norm((target.bundleId || '').replace(/^bundle_/i, '')),
+      norm(target.bundleName),
+      norm((target.mapFileName || '').replace(/_?map\.md$/i, '')),
+    ].filter(Boolean);
+
+    let resolvedBid = (target.bundleId || '').trim();
+    let resolvedBname = (target.bundleName || '').trim();
+    let resolvedMfn = (target.mapFileName || '').trim();
+
+    // Match against known bundleMapSummaries first, then projects list
+    if (!resolvedBid) {
+      const matchedSum = Object.values(bundleMapSummaries).find((bm) => {
+        const bmToks = [
+          norm(bm.bundle_id),
+          norm(bm.bundle_id.replace(/^bundle_/i, '')),
+          norm(bm.bundle_name),
+          norm(bm.map_file_name.replace(/_?map\.md$/i, '')),
+        ].filter(Boolean);
+        return tgtToks.some((t) => bmToks.includes(t));
+      });
+      if (matchedSum) {
+        resolvedBid = matchedSum.bundle_id;
+        resolvedBname = resolvedBname || matchedSum.bundle_name;
+        resolvedMfn = resolvedMfn || matchedSum.map_file_name;
+      }
+    }
+    if (!resolvedBid) {
+      const matchedProj = projects.find((p) => {
+        const pToks = [norm(p.bundle_id), norm(p.bundle_name), norm(p.name)].filter(Boolean);
+        return tgtToks.some((t) => pToks.includes(t));
+      });
+      if (matchedProj) {
+        resolvedBid = matchedProj.bundle_id || '';
+        resolvedBname = resolvedBname || matchedProj.bundle_name || matchedProj.name;
+      }
+    }
+    if (!resolvedBid && resolvedBname) {
+      resolvedBid = `bundle_${norm(resolvedBname)}`;
+    }
+    if (!resolvedBid) return;
+    if (!resolvedMfn && resolvedBname) {
+      resolvedMfn = `${resolvedBname}_map.md`;
+    }
+
+    const nonce = Date.now();
+    const cachedArt = mapArtifactsByBundle[resolvedBid] || null;
+    const cachedFrames = cachedArt?.map_frames || [];
+    let initialIdx = 0;
+    if (cachedFrames.length > 0) {
+      if (target.lineNumber && target.lineNumber > 0) {
+        const byLine = cachedFrames.findIndex(
+          (f) => f.top_line > 0 && f.bottom_line >= f.top_line && target.lineNumber! >= f.top_line && target.lineNumber! <= f.bottom_line
+        );
+        if (byLine >= 0) initialIdx = byLine;
+      } else if (target.pageIndex && target.pageIndex > 0) {
+        const byPg = cachedFrames.findIndex((f) => f.page_index === target.pageIndex);
+        initialIdx = byPg >= 0 ? byPg : Math.max(0, Math.min(cachedFrames.length - 1, target.pageIndex - 1));
+      }
+    } else if (target.pageIndex && target.pageIndex > 0) {
+      initialIdx = Math.max(0, target.pageIndex - 1);
+    }
+
+    setPartFrameSlideoutState(null);
+    lifecycle.setSelectedBundleMap({
+      bundleId: resolvedBid,
+      bundleName: resolvedBname || resolvedBid,
+      mapFileName: resolvedMfn,
+    });
+    layout.closePane('bundle_map');
+    setMapSlideoutState({
+      open: true,
+      bundleId: resolvedBid,
+      bundleName: resolvedBname || resolvedBid,
+      mapFileName: resolvedMfn,
+      frameIndex: initialIdx,
+      viewMode: 'image_ocr',
+      targetPageIndex: target.pageIndex,
+      targetLineNumber: target.lineNumber,
+      navigationNonce: nonce,
+    });
+  }, [bundleMapSummaries, projects, mapArtifactsByBundle, layout, lifecycle]);
+
+  const handleOpenPartAtLine = useCallback(async (target: AlertPartTarget) => {
+    const norm = (s?: string) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const tgtToks = [
+      norm(target.bundleId),
+      norm((target.bundleId || '').replace(/^bundle_/i, '')),
+      norm(target.bundleName),
+      norm((target.partFileName || '').replace(/_part\d+\.md$/i, '')),
+    ].filter(Boolean);
+
+    let matchedProj = target.projectId ? projects.find((p) => p.id === target.projectId) : undefined;
+    if (!matchedProj && target.partFileName) {
+      const pfLow = target.partFileName.toLowerCase();
+      matchedProj = projects.find((p) => (p.part_file_name || p.name || '').toLowerCase() === pfLow);
+    }
+    if (!matchedProj && target.partNumber) {
+      matchedProj = projects.find((p) => {
+        if ((p.part_number || 0) !== target.partNumber) return false;
+        const pToks = [norm(p.bundle_id), norm(p.bundle_name), norm(p.name)].filter(Boolean);
+        return tgtToks.length === 0 || tgtToks.some((t) => pToks.includes(t));
+      });
+    }
+    if (!matchedProj && tgtToks.length > 0) {
+      matchedProj = projects.find((p) => {
+        const pToks = [norm(p.bundle_id), norm(p.bundle_name), norm(p.name)].filter(Boolean);
+        return tgtToks.some((t) => pToks.includes(t));
+      });
+    }
+
+    const effPid = target.projectId || matchedProj?.id || activeProjectRef.current?.id;
+    const effPartNo = target.partNumber || matchedProj?.part_number || activeProjectRef.current?.part_number || 1;
+    const effPartFn = target.partFileName || matchedProj?.part_file_name || matchedProj?.name || `Part ${effPartNo}`;
+    const effBid = target.bundleId || matchedProj?.bundle_id;
+    if (!effPid) return;
+
+    // Strictly READ-ONLY frame fetch when inspecting a non-active part (never disrupts active capture!)
+    let targetFrames: FrameData[] = effPid === activeProjectRef.current?.id ? [...frames] : [];
+    if (targetFrames.length === 0) {
+      try {
+        const res = await fetch(`${API_BASE}/api/frames?project_id=${encodeURIComponent(effPid)}&include_boxes=false`);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) targetFrames = data;
+          else if (Array.isArray(data?.frames)) targetFrames = data.frames;
+        }
+      } catch {
+        targetFrames = [];
+      }
+    }
+
+    let bestIdx = 0;
+    if (target.lineNumber && target.lineNumber > 0 && targetFrames.length > 0) {
+      const exact = targetFrames.findIndex(
+        (f) => f.top_line > 0 && f.bottom_line >= f.top_line && target.lineNumber! >= f.top_line && target.lineNumber! <= f.bottom_line
+      );
+      if (exact >= 0) {
+        bestIdx = exact;
+      } else {
+        let bestDist = Number.POSITIVE_INFINITY;
+        targetFrames.forEach((f, i) => {
+          const ref = f.top_line > 0 ? f.top_line : f.bottom_line;
+          if (ref > 0) {
+            const d = Math.abs(ref - target.lineNumber!);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+        });
+      }
+    }
+
+    setMapSlideoutState(null);
+    lifecycle.setSelectedBundleMap(null);
+    setPartFrameSlideoutState({
+      open: true,
+      projectId: effPid,
+      bundleId: effBid,
+      partNumber: effPartNo,
+      partFileName: effPartFn,
+      fileEntry: null,
+      frames: targetFrames,
+      frameIndex: bestIdx,
+      viewMode: 'image_ocr',
+      targetLineNumber: target.lineNumber,
+      navigationNonce: Date.now(),
+    });
+  }, [projects, frames, lifecycle]);
 
   const handleSelectSidebarFileSimultaneous = useCallback(async (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => {
     const targetProjectId = partProjectId || activeProjectRef.current?.id;
@@ -1768,6 +1948,8 @@ function AppContent() {
           }
         }}
         onOpenSettings={() => setShowConfigModal(true)}
+        onOpenMapAtTarget={handleOpenMapAtTarget}
+        onOpenPartAtLine={(tgt) => { void handleOpenPartAtLine(tgt); }}
       />
 
       <BackendStatusBanners
@@ -1936,6 +2118,9 @@ function AppContent() {
                   mapFileName={mapSlideoutState.mapFileName}
                   artifact={mapArtifactsByBundle[mapSlideoutState.bundleId] || null}
                   selectedFrameIndex={mapSlideoutState.frameIndex}
+                  targetPageIndex={mapSlideoutState.targetPageIndex}
+                  targetLineNumber={mapSlideoutState.targetLineNumber}
+                  navigationNonce={mapSlideoutState.navigationNonce}
                   viewMode={mapSlideoutState.viewMode}
                   leftOffsetPx={layout.visiblePanes.explorer ? layout.framesPanelWidth + 6 : 0}
                   onChangeFrameIndex={(nextIdx) => {
@@ -1956,6 +2141,8 @@ function AppContent() {
                   fileEntry={partFrameSlideoutState.fileEntry}
                   frames={partFrameSlideoutState.frames}
                   selectedFrameIndex={partFrameSlideoutState.frameIndex}
+                  targetLineNumber={partFrameSlideoutState.targetLineNumber}
+                  navigationNonce={partFrameSlideoutState.navigationNonce}
                   viewMode={partFrameSlideoutState.viewMode}
                   leftOffsetPx={layout.visiblePanes.explorer ? layout.framesPanelWidth + 6 : 0}
                   totalProjectLines={documentData.total_lines || activeProject?.total_lines || 0}
