@@ -3935,6 +3935,7 @@ async def _check_g1_map_integrity_gate_before_downstream(
     target_group: str,
     serial: Optional[str] = None,
     payload: Optional[Dict[str, Any]] = None,
+    emit_error_on_block: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """
     Centralized hard gate preventing G2 (`initialize`) or G3 (`part_capture_alignment`)
@@ -3987,19 +3988,20 @@ async def _check_g1_map_integrity_gate_before_downstream(
                     else f"Blocked {target_group}: G1 _map.md scan failed — fix _map.md to 100% accuracy before running G2/G3."
                 )
             )
-            state.latest_telemetry["status_message"] = f"⛔ {reason}"
-            await emit_dag_telemetry_event(
-                category="ERROR",
-                message=f"⛔ {reason}",
-                dag=target_group,
-                level="error",
-                serial=serial,
-            )
-            await state.ws_manager.broadcast({
-                "type": "dag_updated",
-                "dag": state.dag_state,
-                "telemetry": state.latest_telemetry,
-            })
+            if emit_error_on_block:
+                state.latest_telemetry["status_message"] = f"⛔ {reason}"
+                await emit_dag_telemetry_event(
+                    category="ERROR",
+                    message=f"⛔ {reason}",
+                    dag=target_group,
+                    level="error",
+                    serial=serial,
+                )
+                await state.ws_manager.broadcast({
+                    "type": "dag_updated",
+                    "dag": state.dag_state,
+                    "telemetry": state.latest_telemetry,
+                })
             return {
                 "status": "error",
                 "group": target_group,
@@ -4008,6 +4010,7 @@ async def _check_g1_map_integrity_gate_before_downstream(
                 "error": reason,
                 "message": reason,
                 "audit": pms_aud,
+                "map_integrity_gate": pms_node.get("map_integrity_gate") if isinstance(pms_node.get("map_integrity_gate"), dict) else None,
             }
 
     # 2. Check persisted `<bundle_id>_map.json` snapshot on disk for THIS bundle (if one exists)
@@ -4034,19 +4037,20 @@ async def _check_g1_map_integrity_gate_before_downstream(
                 )
                 if not gate.get("passed"):
                     reason = f"Blocked {target_group}: {gate['reason']}"
-                    state.latest_telemetry["status_message"] = f"⛔ {reason}"
-                    await emit_dag_telemetry_event(
-                        category="ERROR",
-                        message=f"⛔ {reason}",
-                        dag=target_group,
-                        level="error",
-                        serial=serial,
-                    )
-                    await state.ws_manager.broadcast({
-                        "type": "dag_updated",
-                        "dag": state.dag_state,
-                        "telemetry": state.latest_telemetry,
-                    })
+                    if emit_error_on_block:
+                        state.latest_telemetry["status_message"] = f"⛔ {reason}"
+                        await emit_dag_telemetry_event(
+                            category="ERROR",
+                            message=f"⛔ {reason}",
+                            dag=target_group,
+                            level="error",
+                            serial=serial,
+                        )
+                        await state.ws_manager.broadcast({
+                            "type": "dag_updated",
+                            "dag": state.dag_state,
+                            "telemetry": state.latest_telemetry,
+                        })
                     return {
                         "status": "error",
                         "group": target_group,
@@ -4060,6 +4064,152 @@ async def _check_g1_map_integrity_gate_before_downstream(
         except Exception:
             pass
 
+    return None
+
+
+async def _ensure_g1_map_integrity_or_auto_heal(
+    *,
+    project_id: Optional[str],
+    target_group: str,
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Checks the G1 `_map.md` 100% integrity gate before running G2 (`initialize`) or
+    G3 (`part_capture_alignment`). When the gate fails on a live device because `_map.md`
+    is incomplete (e.g. a partial snapshot covering 48% with 1 gap), automatically resumes
+    G1 (`execute_dag_group_markdown_file_change` with preserved partial on-disk frames and
+    arrow-up/down gap fill), restores/reopens the user's target part project, and strictly
+    re-evaluates the 100% gate before allowing G2/G3 to proceed.
+    """
+    initial_block = await _check_g1_map_integrity_gate_before_downstream(
+        project_id=project_id,
+        target_group=target_group,
+        serial=serial,
+        payload=payload,
+        emit_error_on_block=False,
+    )
+    if initial_block is None:
+        return None
+
+    active_serial = await get_active_adb_serial(serial)
+    is_mock = bool(not active_serial or "mock" in str(active_serial).lower())
+    if isinstance(payload, dict) and payload.get("_inside_g1_map_auto_heal"):
+        allow_auto_heal = False
+    elif isinstance(payload, dict) and "auto_heal_map_before_downstream" in payload:
+        allow_auto_heal = bool(payload.get("auto_heal_map_before_downstream"))
+    else:
+        allow_auto_heal = not is_mock
+
+    if not allow_auto_heal:
+        return await _check_g1_map_integrity_gate_before_downstream(
+            project_id=project_id,
+            target_group=target_group,
+            serial=active_serial or serial,
+            payload=payload,
+            emit_error_on_block=True,
+        )
+
+    orig_proj = (db.get_project(project_id) if project_id else None) or db.get_active_project() or {}
+    orig_pid = str(orig_proj.get("id") or project_id or "").strip()
+    orig_bid = str(orig_proj.get("bundle_id") or "").strip()
+    orig_bname = str(orig_proj.get("bundle_name") or orig_proj.get("name") or "").strip()
+    orig_pnum = int(orig_proj.get("part_number") or 1)
+    orig_pfn = str(orig_proj.get("part_file_name") or "").strip()
+    orig_stack = str(orig_proj.get("tech_stack_folder") or "").strip()
+    orig_map_fn = str((initial_block.get("map_integrity_gate") or {}).get("map_file_name") or "").strip()
+
+    await emit_dag_telemetry_event(
+        category="SYSTEM",
+        message=(
+            f"🔄 G1 _map.md for '{orig_bname or orig_bid}' is incomplete ({initial_block.get('error')}) — "
+            f"automatically resuming G1 _map.md capture (preserving verified on-disk map frames & closing "
+            f"remaining gaps via arrowing UP/DOWN) before continuing {target_group}..."
+        ),
+        dag="markdown_file_change",
+        node_id="part_metadata_scan",
+        serial=active_serial,
+    )
+
+    g1_payload: Dict[str, Any] = {
+        **(
+            {}
+            if not isinstance(payload, dict)
+            else {k: v for k, v in payload.items() if k in ("serial", "display_id", "max_map_pages", "base_wait_s")}
+        ),
+        "bundle_id": orig_bid or None,
+        "bundle_name": orig_bname or None,
+        "map_file_name": orig_map_fn or None,
+        "reuse_parsed_map_json": True,
+        "reuse_captured_map_frames": True,
+        "force_rescan_verified": False,
+        "reopen_target_part": False,
+        "_inside_g1_map_auto_heal": True,
+    }
+    g1_res = await execute_dag_group_markdown_file_change(
+        serial=active_serial,
+        project_id=orig_pid or None,
+        display_id=display_id,
+        mode="scan_folder",
+        reopen_editor=False,
+        force_rescan=True,
+        handoff_to_init=False,
+        handoff_to_phase3=False,
+        payload=g1_payload,
+    )
+
+    if orig_pid and db.get_project(orig_pid):
+        try:
+            db.activate_project(orig_pid)
+        except Exception:
+            pass
+
+    recheck_block = await _check_g1_map_integrity_gate_before_downstream(
+        project_id=orig_pid or project_id,
+        target_group=target_group,
+        serial=active_serial,
+        payload=payload,
+        emit_error_on_block=True,
+    )
+    if recheck_block is not None:
+        return {
+            **recheck_block,
+            "auto_heal_attempted": True,
+            "g1_auto_heal_result": g1_res,
+        }
+
+    if orig_pfn and not is_mock:
+        try:
+            from services.ui_automator_service import open_specific_bundle_part_in_teams
+            await open_specific_bundle_part_in_teams(
+                serial=active_serial,
+                display_id=display_id,
+                target_part_number=orig_pnum,
+                target_file_name=orig_pfn,
+                base_prefix=orig_bname,
+                tech_stack_folder=orig_stack or None,
+                ensure_editor_ready=True,
+            )
+        except Exception as reopen_err:
+            await emit_dag_telemetry_event(
+                category="WARNING",
+                message=f"⚠️ G1 _map.md healed, but reopening '{orig_pfn}' warned: {reopen_err}",
+                dag=target_group,
+                level="warning",
+                serial=active_serial,
+            )
+
+    await emit_dag_telemetry_event(
+        category="SYSTEM",
+        message=(
+            f"✅ G1 _map.md 100% integrity gate healed & verified — continuing {target_group} "
+            f"on '{orig_pfn or orig_bname}'..."
+        ),
+        dag=target_group,
+        level="success",
+        serial=active_serial,
+    )
     return None
 
 
@@ -4087,7 +4237,7 @@ async def _execute_dag_group_initialize_impl(
             return True
         return False
 
-    map_gate_block = await _check_g1_map_integrity_gate_before_downstream(
+    map_gate_block = await _ensure_g1_map_integrity_or_auto_heal(
         project_id=project_id,
         target_group="initialize",
         serial=serial,
@@ -5000,10 +5150,11 @@ async def execute_dag_group_capture_alignment(
 
     payload = dict(payload or {})
     target_pid = project_id or payload.get("project_id") or state.get_current_project_id() or ""
-    map_gate_block = await _check_g1_map_integrity_gate_before_downstream(
+    map_gate_block = await _ensure_g1_map_integrity_or_auto_heal(
         project_id=target_pid or None,
         target_group="part_capture_alignment",
         serial=serial,
+        display_id=display_id,
         payload=payload,
     )
     if map_gate_block is not None:
@@ -5151,10 +5302,11 @@ async def run_decoupled_continuous_part_worker(
 
     bound_pid = project_id or state.get_current_project_id() or ""
     active_serial = await get_active_adb_serial(serial)
-    map_gate_block = await _check_g1_map_integrity_gate_before_downstream(
+    map_gate_block = await _ensure_g1_map_integrity_or_auto_heal(
         project_id=bound_pid or None,
         target_group="part_capture_alignment",
         serial=active_serial,
+        display_id=payload.get("display_id"),
         payload=payload,
     )
     if map_gate_block is not None:

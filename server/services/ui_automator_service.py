@@ -4176,7 +4176,8 @@ async def scan_bundle_map_pages(
                 if fill_cur_probe.get("caret_zone"):
                     fill_cur_caret = str(fill_cur_probe["caret_zone"])
 
-            coarse_used = False
+            coarse_hops_used = 0
+            max_coarse_hops = 3
             for att_i in range(1, max_arrow_attempts + 1):
                 # Already covering `required_line` cleanly without skipping!
                 is_eof_vis = bool(
@@ -4203,8 +4204,9 @@ async def scan_bundle_map_pages(
                 if cur_t > required_line:
                     # Viewport is BELOW the missing line -> corrective action: ARROW UP!
                     lines_up = max(1, cur_t - target_top)
-                    if lines_up > 240 and not coarse_used:
-                        coarse_used = True
+                    if lines_up > 240 and coarse_hops_used < max_coarse_hops:
+                        coarse_hops_used += 1
+                        coarse_attempts = max(10, min(28, int(lines_up // 900) + 6))
                         nav_c = await navigate_to_target_top_line(
                             target_top=target_top,
                             serial=ser,
@@ -4213,7 +4215,7 @@ async def scan_bundle_map_pages(
                             current_bottom=cur_b or None,
                             lines_per_page=visible_visual_rows,
                             use_page_keys=True,
-                            max_attempts=8,
+                            max_attempts=coarse_attempts,
                             caller_node="map_position_verify",
                         )
                         n_s = (nav_c or {}).get("snapshot_bytes")
@@ -4247,8 +4249,9 @@ async def scan_bundle_map_pages(
                 else:
                     # Viewport is ABOVE the missing line (`cur_b < required_line`) -> corrective action: ARROW DOWN!
                     lines_dn = max(1, target_top - max(1, cur_t)) if cur_t > 0 else max(1, visible_visual_rows - 2)
-                    if cur_t > 0 and lines_dn > 240 and not coarse_used:
-                        coarse_used = True
+                    if cur_t > 0 and lines_dn > 240 and coarse_hops_used < max_coarse_hops:
+                        coarse_hops_used += 1
+                        coarse_attempts = max(10, min(28, int(lines_dn // 900) + 6))
                         nav_c = await navigate_to_target_top_line(
                             target_top=target_top,
                             serial=ser,
@@ -4257,7 +4260,7 @@ async def scan_bundle_map_pages(
                             current_bottom=cur_b or None,
                             lines_per_page=visible_visual_rows,
                             use_page_keys=True,
-                            max_attempts=10,
+                            max_attempts=coarse_attempts,
                             caller_node="map_position_verify",
                         )
                         n_s = (nav_c or {}).get("snapshot_bytes")
