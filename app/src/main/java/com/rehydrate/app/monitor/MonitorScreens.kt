@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
@@ -150,6 +151,7 @@ fun RehydrateRoot(
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onClearLocalAlerts: () -> Unit,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onDismissSkipBanner: () -> Unit,
     onSaveCustomHost: (String) -> Unit,
     onTestCustomHost: (String) -> Unit,
@@ -251,6 +253,7 @@ fun RehydrateRoot(
                 loadFrameBitmap = loadFrameBitmap,
                 loadFrameOcrLines = loadFrameOcrLines,
                 onToggleSkipFile = onToggleSkipFile,
+                onRetryContinueDag = onRetryContinueDag,
                 onDismissSkipBanner = onDismissSkipBanner,
                 onToggleOverlayHud = onToggleOverlayHud,
                 onOpenArchitectureDashboard = onOpenArchitectureDashboard,
@@ -396,6 +399,7 @@ fun RehydrateRoot(
                     onOpenAlerts = { onSelectTab(MonitorTab.ALERTS) },
                     onOpenMapFiles = { onSelectTab(MonitorTab.MAP_FILES) },
                     onToggleSkipFile = onToggleSkipFile,
+                    onRetryContinueDag = onRetryContinueDag,
                     onDismissSkipBanner = onDismissSkipBanner
                 )
                 MonitorTab.CAPTURES -> PageFlowCapturesScreen(
@@ -448,6 +452,9 @@ fun RehydrateRoot(
                     onDismissBanner = onDismissAlertBanner,
                     onOpenAlertMapTarget = onOpenAlertMapTarget,
                     onOpenAlertPartTarget = onOpenAlertPartTarget,
+                    isRetryingContinueDag = state.retryingContinueDag,
+                    retryContinueStillLocked = state.retryContinueStillLocked,
+                    onRetryContinueDag = onRetryContinueDag,
                     onJumpToSession = { sid ->
                         onSelectSession(sid)
                         onSelectTab(MonitorTab.LIVE)
@@ -882,6 +889,7 @@ internal fun LiveSessionScreen(
     onOpenAlerts: () -> Unit,
     onOpenMapFiles: () -> Unit,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onDismissSkipBanner: () -> Unit
 ) {
     val detail = state.selectedSession
@@ -933,10 +941,13 @@ internal fun LiveSessionScreen(
         }
 
         // 1. Severe Pipeline Halted Hero Banner OR Active Stall Alert Banner
-        if (detail.isHalted || detail.status.equals("HALTED", ignoreCase = true)) {
+        if (detail.isHalted || detail.status.equals("HALTED", ignoreCase = true) || detail.pinLockoutActive) {
             item(key = "halted_banner") {
                 ActivePipelineHaltedCard(
                     detail = detail,
+                    isRetryingContinueDag = state.retryingContinueDag,
+                    retryContinueStillLocked = state.retryContinueStillLocked,
+                    onRetryContinueDag = onRetryContinueDag,
                     onOpenAlerts = onOpenAlerts,
                     onOpenMapTarget = onOpenAlertMapTarget,
                     onOpenPartTarget = onOpenAlertPartTarget
@@ -946,6 +957,9 @@ internal fun LiveSessionScreen(
             item(key = "stall_banner") {
                 ActiveStallCard(
                     detail = detail,
+                    isRetryingContinueDag = state.retryingContinueDag,
+                    retryContinueStillLocked = state.retryContinueStillLocked,
+                    onRetryContinueDag = onRetryContinueDag,
                     onOpenAlerts = onOpenAlerts,
                     onOpenMapTarget = onOpenAlertMapTarget,
                     onOpenPartTarget = onOpenAlertPartTarget
@@ -1146,16 +1160,154 @@ internal fun AlertCaptureJumpChips(
     }
 }
 
+private val PIN_ALERT_REGEX = Regex(
+    """incorrect\s*p[i1]n|teams\s*pin|pin\s*(?:lockout|rejected|guard|entry)""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun isPinRelatedSessionHalt(detail: SessionDetail): Boolean {
+    if (detail.pinLockoutActive || detail.waitingForManualPinResolution) return true
+    if (detail.stallSource in setOf("teams_incorrect_pin", "teams_pin_lockout")) return true
+    return PIN_ALERT_REGEX.containsMatchIn(
+        "${detail.haltError} ${detail.stallReason} ${detail.rootCause} ${detail.haltActionRequired}"
+    )
+}
+
+internal fun isPinRelatedNotification(item: NotificationRecord): Boolean {
+    return PIN_ALERT_REGEX.containsMatchIn(
+        "${item.title} ${item.message} ${item.rootCause} ${item.actionRequired}"
+    )
+}
+
+@Composable
+internal fun RetryContinueDagActionRow(
+    isPinHalt: Boolean,
+    isRetrying: Boolean,
+    stillLocked: Boolean,
+    onContinueDag: () -> Unit,
+    onForceContinueDag: () -> Unit,
+    showAutoContinueHint: Boolean = true
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (isPinHalt && showAutoContinueHint) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MonitorPalette.EmeraldSoft.copy(alpha = 0.45f))
+                    .border(1.dp, MonitorPalette.Emerald.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = MonitorPalette.Emerald,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    "Auto-continue watching (read-only): resumes automatically once Teams is unlocked on Pixel 8 — or tap below after entering the PIN.",
+                    color = Color(0xFFA7F3D0),
+                    fontSize = 10.sp,
+                    lineHeight = 13.5.sp
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MonitorPalette.Emerald.copy(alpha = if (isRetrying) 0.16f else 0.28f))
+                    .border(1.2.dp, MonitorPalette.Emerald.copy(alpha = 0.85f), RoundedCornerShape(9.dp))
+                    .clickable(enabled = !isRetrying) { onContinueDag() }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isRetrying) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 1.8.dp,
+                        color = Color(0xFFECFDF5)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                } else {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = Color(0xFFECFDF5),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                Text(
+                    when {
+                        isRetrying -> "Continuing DAG..."
+                        isPinHalt -> "PIN Resolved · Continue DAG"
+                        else -> "Retry & Continue DAG"
+                    },
+                    color = Color(0xFFECFDF5),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (stillLocked) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MonitorPalette.Amber.copy(alpha = 0.22f))
+                        .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.8f), RoundedCornerShape(9.dp))
+                        .clickable(enabled = !isRetrying) { onForceContinueDag() }
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Replay,
+                        contentDescription = null,
+                        tint = Color(0xFFFEF3C7),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        "Force",
+                        color = Color(0xFFFEF3C7),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ActivePipelineHaltedCard(
     detail: SessionDetail,
+    isRetryingContinueDag: Boolean = false,
+    retryContinueStillLocked: Boolean = false,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenAlerts: () -> Unit,
     onOpenMapTarget: (AlertMapTarget) -> Unit,
     onOpenPartTarget: (AlertPartTarget) -> Unit
 ) {
+    val isPinHalt = remember(detail) { isPinRelatedSessionHalt(detail) }
     val nodeLbl = detail.haltedNodeLabel.ifBlank { detail.activity.dagNodeLabel.ifBlank { "Pipeline" } }
     val errTxt = detail.haltError.ifBlank { detail.rootCause.ifBlank { detail.stallReason.ifBlank { "DAG flow halted unexpectedly" } } }
-    val actionTxt = detail.haltActionRequired.ifBlank { "Repair & resume the DAG pipeline in Rehydrate" }
+    val actionTxt = detail.haltActionRequired.ifBlank {
+        if (isPinHalt) "Unlock Teams manually on Pixel 8 — pipeline auto-continues once editor returns, or tap PIN Resolved · Continue DAG"
+        else "Repair & resume the DAG pipeline in Rehydrate"
+    }
     val (mapTarget, partTarget) = remember(detail) { resolveSessionAlertTargets(detail) }
 
     Card(
@@ -1244,6 +1396,19 @@ internal fun ActivePipelineHaltedCard(
                 fontWeight = FontWeight.SemiBold
             )
 
+            RetryContinueDagActionRow(
+                isPinHalt = isPinHalt,
+                isRetrying = isRetryingContinueDag,
+                stillLocked = retryContinueStillLocked,
+                onContinueDag = {
+                    onRetryContinueDag(detail.sessionId, detail.projectId, isPinHalt, true)
+                },
+                onForceContinueDag = {
+                    onRetryContinueDag(detail.sessionId, detail.projectId, true, false)
+                },
+                showAutoContinueHint = true
+            )
+
             AlertCaptureJumpChips(
                 mapTarget = mapTarget,
                 partTarget = partTarget,
@@ -1257,10 +1422,14 @@ internal fun ActivePipelineHaltedCard(
 @Composable
 internal fun ActiveStallCard(
     detail: SessionDetail,
+    isRetryingContinueDag: Boolean = false,
+    retryContinueStillLocked: Boolean = false,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenAlerts: () -> Unit,
     onOpenMapTarget: (AlertMapTarget) -> Unit,
     onOpenPartTarget: (AlertPartTarget) -> Unit
 ) {
+    val isPinHalt = remember(detail) { isPinRelatedSessionHalt(detail) }
     val (mapTarget, partTarget) = remember(detail) { resolveSessionAlertTargets(detail) }
     Card(
         colors = CardDefaults.cardColors(containerColor = MonitorPalette.CrimsonSurface),
@@ -1337,6 +1506,19 @@ internal fun ActiveStallCard(
                     MetaTag("Step Idle ${detail.processIdleSeconds.toInt()}s", MonitorPalette.Amber)
                 }
             }
+
+            RetryContinueDagActionRow(
+                isPinHalt = isPinHalt,
+                isRetrying = isRetryingContinueDag,
+                stillLocked = retryContinueStillLocked,
+                onContinueDag = {
+                    onRetryContinueDag(detail.sessionId, detail.projectId, isPinHalt, true)
+                },
+                onForceContinueDag = {
+                    onRetryContinueDag(detail.sessionId, detail.projectId, true, false)
+                },
+                showAutoContinueHint = isPinHalt
+            )
 
             AlertCaptureJumpChips(
                 mapTarget = mapTarget,
@@ -2135,6 +2317,9 @@ internal fun AlertsFeedScreen(
     onDismissBanner: () -> Unit,
     onOpenAlertMapTarget: (AlertMapTarget, String?) -> Unit,
     onOpenAlertPartTarget: (AlertPartTarget, String?) -> Unit,
+    isRetryingContinueDag: Boolean = false,
+    retryContinueStillLocked: Boolean = false,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onJumpToSession: (String) -> Unit,
     onClearVisibleAlerts: (List<NotificationRecord>) -> Unit
 ) {
@@ -2504,6 +2689,9 @@ internal fun AlertsFeedScreen(
                         NotificationDetailCard(
                             item = item,
                             showSessionSwitch = scopeAllSessions,
+                            isRetryingContinueDag = isRetryingContinueDag,
+                            retryContinueStillLocked = retryContinueStillLocked,
+                            onRetryContinueDag = onRetryContinueDag,
                             onOpenMapTarget = { tgt -> onOpenAlertMapTarget(tgt, item.sessionId) },
                             onOpenPartTarget = { tgt -> onOpenAlertPartTarget(tgt, item.sessionId) },
                             onJumpToSession = onJumpToSession
@@ -2551,10 +2739,15 @@ private fun AlertTogglePill(
 private fun NotificationDetailCard(
     item: NotificationRecord,
     showSessionSwitch: Boolean = true,
+    isRetryingContinueDag: Boolean = false,
+    retryContinueStillLocked: Boolean = false,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenMapTarget: (AlertMapTarget) -> Unit,
     onOpenPartTarget: (AlertPartTarget) -> Unit,
     onJumpToSession: (String) -> Unit
 ) {
+    val itemIsPin = remember(item) { isPinRelatedNotification(item) }
+    val showRetryAction = item.eventKind in setOf("stall", "pipeline_halted") || itemIsPin
     val accent = notificationAccent(item.eventKind)
     val priAccent = alertPriorityColor(item.priority)
     val kindLabel = when (item.eventKind) {
@@ -2723,6 +2916,20 @@ private fun NotificationDetailCard(
                 onOpenMapTarget = onOpenMapTarget,
                 onOpenPartTarget = onOpenPartTarget
             )
+            if (showRetryAction) {
+                RetryContinueDagActionRow(
+                    isPinHalt = itemIsPin,
+                    isRetrying = isRetryingContinueDag,
+                    stillLocked = retryContinueStillLocked,
+                    onContinueDag = {
+                        onRetryContinueDag(item.sessionId, item.projectId, itemIsPin, true)
+                    },
+                    onForceContinueDag = {
+                        onRetryContinueDag(item.sessionId, item.projectId, true, false)
+                    },
+                    showAutoContinueHint = itemIsPin
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

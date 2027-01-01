@@ -84,6 +84,8 @@ export function useWorkspaceLayout({
 }: UseWorkspaceLayoutParams) {
   // Simultaneous Multi-Pane Workbench state — EVERY pane is additive (toggling one NEVER closes or covers another!)
   const [visiblePanes, setVisiblePanes] = useState<VisiblePanesMap>(loadInitialVisiblePanes);
+  const visiblePanesRef = useRef<VisiblePanesMap>(visiblePanes);
+  visiblePanesRef.current = visiblePanes;
   const [soloPaneId, setSoloPaneId] = useState<WorkbenchPaneId | null>(null);
 
   // Resizable grid split ratios (persisted in localStorage)
@@ -131,15 +133,13 @@ export function useWorkspaceLayout({
 
   // Toggle a single pane on/off independently (never shifts or closes sibling panes)
   const togglePane = useCallback((paneId: WorkbenchPaneId) => {
-    setVisiblePanes((prev) => {
-      const nextVal = !prev[paneId];
-      if (!nextVal) {
-        setSoloPaneId((s) => (s === paneId ? null : s));
-      } else {
-        setSoloPaneId((s) => (s && s !== paneId ? null : s));
-      }
-      return { ...prev, [paneId]: nextVal };
-    });
+    const nextVal = !visiblePanesRef.current[paneId];
+    setVisiblePanes((prev) => ({ ...prev, [paneId]: !prev[paneId] }));
+    if (!nextVal) {
+      setSoloPaneId((s) => (s === paneId ? null : s));
+    } else {
+      setSoloPaneId((s) => (s && s !== paneId ? null : s));
+    }
   }, []);
 
   // Non-destructive temporary expand/restore for any single pane

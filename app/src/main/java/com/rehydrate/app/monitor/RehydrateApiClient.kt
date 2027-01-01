@@ -219,6 +219,78 @@ class RehydrateApiClient {
     }
 
     /**
+     * One-tap Retry & Continue DAG after a Teams Incorrect PIN lockout or pipeline halt/stall.
+     * Backend verifies Pixel 8 screen read-only when [verifyScreenFirst] is true (never auto-types PIN!),
+     * clears the lockout/halt state once resolved, clears Pixel 10 stall alerts, and resumes R.3 -> G3.1.
+     */
+    suspend fun retryContinueDag(
+        sessionId: String?,
+        projectId: String = "",
+        resetPinLockout: Boolean = true,
+        verifyScreenFirst: Boolean = true,
+        resumeMode: String = "continue_dag",
+        triggerSource: String = "mobile_stall_notice_retry_continue"
+    ): Result<RetryContinueDagResult> = withContext(Dispatchers.IO) {
+        val effSid = sessionId?.trim().takeIf { !it.isNullOrBlank() } ?: "default"
+        val candidates = buildOrderedCandidates()
+        var lastError: Exception = IOException("No reachable Rehydrate server")
+
+        val bodyJson = JSONObject().apply {
+            put("session_id", effSid)
+            if (projectId.isNotBlank()) put("project_id", projectId.trim())
+            put("reset_pin_lockout", resetPinLockout)
+            put("verify_screen_first", verifyScreenFirst)
+            put("resume_mode", resumeMode)
+            put("trigger_source", triggerSource)
+        }
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+
+        for (base in candidates) {
+            try {
+                val req = Request.Builder()
+                    .url("$base/api/monitor/retry-continue-dag")
+                    .header("X-Rehydrate-Session", effSid)
+                    .post(bodyJson.toString().toRequestBody(mediaType))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val detail = runCatching { JSONObject(raw).optString("detail", "") }.getOrDefault("")
+                        lastError = IOException(detail.ifBlank { "HTTP ${resp.code} from $base" })
+                        return@use
+                    }
+                    val root = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
+                    activeBaseUrl = base
+                    val statusStr = root.optString("status", "")
+                    val recovered = root.optBoolean("recovered", statusStr.equals("resumed", ignoreCase = true))
+                    val pinStill = root.optBoolean("pin_still_required", statusStr.equals("still_locked", ignoreCase = true))
+                    val msg = root.optString("message", "").ifBlank {
+                        when {
+                            pinStill -> "Teams PIN screen is still visible on Pixel 8 — unlock Teams first or tap Force Continue."
+                            recovered -> "DAG flow resumed from frontier"
+                            else -> "Retry request completed ($statusStr)"
+                        }
+                    }
+                    return@withContext Result.success(
+                        RetryContinueDagResult(
+                            status = statusStr,
+                            recovered = recovered,
+                            pinStillRequired = pinStill,
+                            pinLockoutCleared = root.optBoolean("pin_lockout_cleared", false),
+                            workerSpawned = root.optBoolean("worker_spawned", false),
+                            resumeTargetLine = root.optInt("resume_target_line", 0),
+                            message = msg
+                        )
+                    )
+                }
+            } catch (ex: Exception) {
+                lastError = ex
+            }
+        }
+        Result.failure(lastError)
+    }
+
+    /**
      * Fetches the strictly read-only nested Projects -> (`_map.md` + Markdown Parts) -> Files tree.
      * Falls back cleanly to `/api/projects` + `/api/projects/bundle-maps` when the desktop backend
      * has not yet restarted.
@@ -869,6 +941,9 @@ class RehydrateApiClient {
             haltedNodeLabel = o.optString("halted_node_label", ""),
             haltError = o.optString("halt_error", ""),
             haltActionRequired = o.optString("halt_action_required", ""),
+            pinLockoutActive = o.optBoolean("pin_lockout_active", false),
+            waitingForManualPinResolution = o.optBoolean("waiting_for_manual_pin_resolution", false),
+            canRetryContinueDag = o.optBoolean("can_retry_continue_dag", false),
             projectId = o.optString("project_id", ""),
             bundleId = o.optString("bundle_id", mapObj.optString("bundle_id", "")),
             projectName = o.optString("project_name", ""),

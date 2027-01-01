@@ -111,5 +111,33 @@ test.describe('Autonomous Halt Remediation DAG Flow (R.1 -> R.2 -> R.3 -> G3.1)'
     await expect(r2Node).toContainText('PIN 2992 GUARD: ARMED');
     await expect(r3Node).toContainText('Realign & Resume');
     await expect(r3Node).toContainText('11,845');
+
+    // Regression check: dispatching `rehydrate:dag-state-reset` must NEVER trigger
+    // React's "Cannot update a component (`AppContent`) while rendering a different component (`FlowDag`)" error!
+    const reactRenderErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && msg.text().includes('Cannot update a component')) {
+        reactRenderErrors.push(msg.text());
+      }
+    });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent('rehydrate:dag-state-reset', {
+          detail: { dag: { groups: {}, nodes: {}, edges: [] }, running_groups: [], is_any_dag_running: false },
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('rehydrate:map-frame-captured', {
+          detail: {
+            bundle_id: 'bundle_commonui_develop',
+            bundle_name: 'CommonUI_develop',
+            map_file_name: 'CommonUI_develop_map.md',
+            frame: { frame_id: 'p0_test_pg1', page_index: 1, top_line: 1, bottom_line: 20 },
+          },
+        })
+      );
+    });
+    await page.waitForTimeout(400);
+    expect(reactRenderErrors).toEqual([]);
   });
 });

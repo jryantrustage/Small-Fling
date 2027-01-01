@@ -233,6 +233,16 @@ data class SkipFileResult(
     val message: String = ""
 )
 
+data class RetryContinueDagResult(
+    val status: String = "",
+    val recovered: Boolean = false,
+    val pinStillRequired: Boolean = false,
+    val pinLockoutCleared: Boolean = false,
+    val workerSpawned: Boolean = false,
+    val resumeTargetLine: Int = 0,
+    val message: String = ""
+)
+
 data class MapMetadataInfo(
     val bundleId: String = "",
     val mapFileName: String = "",
@@ -547,6 +557,9 @@ data class SessionDetail(
     val haltedNodeLabel: String = "",
     val haltError: String = "",
     val haltActionRequired: String = "",
+    val pinLockoutActive: Boolean = false,
+    val waitingForManualPinResolution: Boolean = false,
+    val canRetryContinueDag: Boolean = false,
     val projectId: String = "",
     val bundleId: String = "",
     val projectName: String = "",

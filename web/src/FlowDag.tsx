@@ -189,6 +189,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
 
   const popoverRef = useRef<HTMLDivElement>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
+  const dagStatusRef = useRef<DagStatusData | null>(null);
+  dagStatusRef.current = dagStatus;
   const onDagStatusChangeRef = useRef(onDagStatusChange);
   useEffect(() => {
     onDagStatusChangeRef.current = onDagStatusChange;
@@ -260,21 +262,20 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       setStoppingPhase(null);
       setShowInitProgressGuardModal(false);
       if (detail?.dag) {
-        setDagStatus((prev) => {
-          const next: DagStatusData = {
-            ...(prev || ({} as DagStatusData)),
-            dag: detail.dag,
-            active_node: '',
-            capture_loop_running: false,
-            p0_running: false,
-            auto_pipeline_running: false,
-            running_groups: Array.isArray(detail.running_groups) ? detail.running_groups : [],
-            running_group_codes: [],
-            is_any_dag_running: Boolean(detail.is_any_dag_running),
-          };
-          onDagStatusChangeRef.current?.(next);
-          return next;
-        });
+        const next: DagStatusData = {
+          ...(dagStatusRef.current || ({} as DagStatusData)),
+          dag: detail.dag,
+          active_node: '',
+          capture_loop_running: false,
+          p0_running: false,
+          auto_pipeline_running: false,
+          running_groups: Array.isArray(detail.running_groups) ? detail.running_groups : [],
+          running_group_codes: [],
+          is_any_dag_running: Boolean(detail.is_any_dag_running),
+        };
+        dagStatusRef.current = next;
+        setDagStatus(next);
+        onDagStatusChangeRef.current?.(next);
       }
       fetchDagStatus();
     };
@@ -399,6 +400,42 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       setNodeActionFeedback(`⚠ ${e.message}`);
     } finally {
       setIsResettingPinGuard(false);
+    }
+  };
+
+  const handleRetryContinueDagAfterPin = async (verifyScreenFirst = true) => {
+    setIsResumingLoop(true);
+    setNodeActionFeedback(
+      verifyScreenFirst
+        ? 'Verifying Pixel 8 unlock & continuing DAG flow...'
+        : 'Clearing PIN lockout guard & continuing DAG flow...'
+    );
+    try {
+      const res = await fetch(`${apiBase}/api/monitor/retry-continue-dag`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: activeProjectId || undefined,
+          reset_pin_lockout: true,
+          verify_screen_first: verifyScreenFirst,
+          resume_mode: 'continue_dag_pin_resolved',
+          trigger_source: 'web_dag_banner_retry_continue',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.status === 'still_locked' || data?.pin_still_required) {
+        setNodeActionFeedback(`⚠ ${data?.message || 'Teams PIN prompt is still visible on Pixel 8 — unlock Teams manually first.'}`);
+      } else if (res.ok && (data?.recovered || data?.status === 'resumed')) {
+        setNodeActionFeedback(`✔ ${data?.message || 'PIN resolved — DAG flow continuing'}`);
+        await fetchDagStatus();
+        onRefresh?.();
+      } else {
+        setNodeActionFeedback(`⚠ ${data?.message || data?.detail || 'Failed to continue DAG flow'}`);
+      }
+    } catch (e: any) {
+      setNodeActionFeedback(`⚠ ${e.message}`);
+    } finally {
+      setIsResumingLoop(false);
     }
   };
 
@@ -1296,14 +1333,28 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             <button
               type="button"
               className="btn btn-sm btn-primary"
-              onClick={() => handleResumeLoopFromBanner(true)}
+              onClick={() =>
+                isTroubleshootLockout
+                  ? void handleRetryContinueDagAfterPin(true)
+                  : handleResumeLoopFromBanner(true)
+              }
               disabled={isResumingLoop}
               data-testid="resume-capture-loop-btn"
               style={{ padding: '3px 10px', fontSize: '11px' }}
-              title="Heal viewport & resume capture loop at next frontier line"
+              title={
+                isTroubleshootLockout
+                  ? 'Verify Teams is unlocked on Pixel 8, clear the PIN lockout guard, and continue the DAG flow'
+                  : 'Heal viewport & resume capture loop at next frontier line'
+              }
             >
               <Play size={11} />
-              <span>{isResumingLoop ? 'Resuming...' : `Resume (Ln ${loopDiag.next_expected_top_line})`}</span>
+              <span>
+                {isResumingLoop
+                  ? 'Continuing...'
+                  : isTroubleshootLockout
+                  ? `PIN Resolved · Continue (Ln ${loopDiag.next_expected_top_line})`
+                  : `Resume (Ln ${loopDiag.next_expected_top_line})`}
+              </span>
             </button>
           </div>
         </div>
@@ -2227,18 +2278,34 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                                 </div>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              className={`btn btn-sm ${isTroubleshootLockout ? 'btn-primary' : 'btn-outline'}`}
-                              onClick={handleResetTeamsPinGuard}
-                              disabled={isResettingPinGuard}
-                              data-testid="reset-teams-pin-guard-btn"
-                              style={{ padding: '3px 9px', fontSize: '10.5px' }}
-                              title="Reset lockout circuit breaker after manually verifying Corporate Portal on Phone Display #0"
-                            >
-                              <RotateCw size={10} className={isResettingPinGuard ? 'spin' : ''} />
-                              <span>{isResettingPinGuard ? 'Resetting...' : 'Reset PIN Guard'}</span>
-                            </button>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              {isTroubleshootLockout && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  onClick={() => void handleRetryContinueDagAfterPin(true)}
+                                  disabled={isResumingLoop || isResettingPinGuard}
+                                  data-testid="pin-guard-continue-dag-btn"
+                                  style={{ padding: '3px 9px', fontSize: '10.5px', background: 'rgba(16, 185, 129, 0.28)', borderColor: 'rgba(52, 211, 153, 0.65)', color: '#ecfdf5' }}
+                                  title="Verify Teams is unlocked on Pixel 8, clear lockout guard, and immediately continue the DAG flow"
+                                >
+                                  <Play size={10} />
+                                  <span>{isResumingLoop ? 'Continuing...' : 'PIN Resolved · Continue DAG'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${isTroubleshootLockout ? 'btn-outline' : 'btn-outline'}`}
+                                onClick={handleResetTeamsPinGuard}
+                                disabled={isResettingPinGuard}
+                                data-testid="reset-teams-pin-guard-btn"
+                                style={{ padding: '3px 9px', fontSize: '10.5px' }}
+                                title="Reset lockout circuit breaker after manually verifying Corporate Portal on Phone Display #0"
+                              >
+                                <RotateCw size={10} className={isResettingPinGuard ? 'spin' : ''} />
+                                <span>{isResettingPinGuard ? 'Resetting...' : 'Reset PIN Guard'}</span>
+                              </button>
+                            </div>
                           </div>
                           {teamsPinGuard?.failure_reason && (
                             <div style={{ marginTop: '6px', fontSize: '10.5px', color: '#fecaca', lineHeight: 1.35 }}>

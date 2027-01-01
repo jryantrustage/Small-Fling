@@ -2026,9 +2026,22 @@ def evaluate_data_driven_progress(
         part_file_name=part_file_name,
     )
 
+    orch_now = state.orchestration_state or {}
+    pin_guard_now = orch_now.get("teams_pin_lockout_guard") if isinstance(orch_now.get("teams_pin_lockout_guard"), dict) else {}
+    pin_lockout_active = bool(pin_guard_now.get("locked") or orch_now.get("teams_pin_incorrect_halted"))
+
     if pipeline_halted:
         stall_detected = True
-        stall_source = "pipeline_halted"
+        if pin_lockout_active:
+            pin_scr = str(pin_guard_now.get("last_screen_state") or "").lower()
+            is_incorrect_pin = (
+                "incorrect" in pin_scr
+                or "incorrect pin" in str(halt_error or "").lower()
+                or str(pin_guard_now.get("last_outcome") or "") == "failed_pin_rejected"
+            )
+            stall_source = "teams_incorrect_pin" if is_incorrect_pin else "teams_pin_lockout"
+        else:
+            stall_source = "pipeline_halted"
         root_cause = halt_error
         stall_reason = f"SEVERE: Pipeline halted on {halted_node_label} — {halt_error} ({project_name} {part_label} · {part_file_name or 'active part'} · Ln {frontier_line:,}/{map_expected_lines:,})"
         if not active_node_id:
@@ -2037,7 +2050,11 @@ def evaluate_data_driven_progress(
 
     severity = "critical" if pipeline_halted else ("error" if stall_detected else "normal")
     halt_action_required = (
-        "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Rehydrate"
+        (
+            "Unlock Teams manually on Pixel 8 — pipeline auto-continues once editor is visible, or tap 'PIN Resolved · Continue DAG'"
+            if pin_lockout_active
+            else "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Rehydrate"
+        )
         if pipeline_halted
         else ""
     )
@@ -2344,6 +2361,9 @@ def evaluate_data_driven_progress(
         "halt_error": halt_error,
         "halt_context": halt_context,
         "halt_action_required": halt_action_required,
+        "pin_lockout_active": pin_lockout_active,
+        "waiting_for_manual_pin_resolution": bool(pin_lockout_active and not is_running),
+        "can_retry_continue_dag": bool(pipeline_halted or stall_detected or pin_lockout_active),
         "stall_source": stall_source,
         "delay_seconds": delay_seconds,
         "root_cause": root_cause,
@@ -3468,6 +3488,9 @@ async def notify_pipeline_halted_immediately(
         "halted_node_label": node_lbl,
         "halt_error": halt_reason,
         "halt_action_required": action_req,
+        "pin_lockout_active": bool(eff_stall_source in ("teams_incorrect_pin", "teams_pin_lockout")),
+        "waiting_for_manual_pin_resolution": bool(eff_stall_source in ("teams_incorrect_pin", "teams_pin_lockout")),
+        "can_retry_continue_dag": True,
         "stall_detected": True,
         "stall_source": eff_stall_source,
         "root_cause": halt_reason,
@@ -3510,6 +3533,8 @@ def _pick_monitored_session_id() -> str:
             dag_nodes = ((getattr(ctx, "dag_state", None) or {}).get("nodes") or {})
             if (
                 orch.get("pipeline_halted_unexpectedly")
+                or orch.get("teams_pin_incorrect_halted")
+                or bool((orch.get("teams_pin_lockout_guard") or {}).get("locked"))
                 or str(orch.get("status") or "").upper() in ("HALTED", "ERROR")
                 or any(
                     isinstance(nd, dict) and (nd.get("status") in ("error", "failed", "aborted") or nd.get("error"))
@@ -3523,6 +3548,301 @@ def _pick_monitored_session_id() -> str:
 
 
 _watchdog_remediating_sessions: set[str] = set()
+_pin_resolution_watching_sessions: set[str] = set()
+_pin_resolution_probe_last_mono: Dict[str, float] = {}
+
+
+async def retry_and_continue_dag_after_halt(
+    *,
+    session_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+    reset_pin_lockout: bool = True,
+    verify_screen_first: bool = True,
+    resume_mode: str = "continue_dag",
+    serial: Optional[str] = None,
+    secondary_serial: Optional[str] = None,
+    trigger_source: str = "manual_retry_continue_dag",
+) -> Dict[str, Any]:
+    """
+    Clears an active Teams Incorrect PIN / lockout halt (or general pipeline stall/halt)
+    after the operator has resolved the issue on Pixel 8, resets the recovery circuit breaker,
+    and seamlessly hands off to R.3 (`auto_resume_handoff`) to continue the DAG flow from the
+    current frontier line without losing progress.
+
+    STRICT SAFETY INVARIANT:
+    - Never submits automated Teams PIN keystrokes.
+    - When `verify_screen_first=True` on a live non-mock device and PIN lockout is active,
+      performs a strictly read-only screenshot check first and returns `status='still_locked'`
+      if Teams is STILL showing an auth / 'Incorrect PIN' screen.
+    """
+    eff_sid = sanitize_session_id(session_id) if session_id else _pick_monitored_session_id()
+    tok = set_current_session_id(eff_sid)
+    try:
+        primary_ser = serial
+        sec_ser = secondary_serial
+        if not primary_ser or not sec_ser:
+            res_pri, res_sec_dev = await resolve_primary_and_secondary_devices()
+            primary_ser = primary_ser or res_pri
+            if not sec_ser and isinstance(res_sec_dev, dict):
+                sec_ser = res_sec_dev.get("serial")
+
+        orch = state.orchestration_state or {}
+        pin_guard = orch.get("teams_pin_lockout_guard") if isinstance(orch.get("teams_pin_lockout_guard"), dict) else {}
+        pin_lockout_was_active = bool(
+            pin_guard.get("locked")
+            or orch.get("teams_pin_incorrect_halted")
+            or adb.get_teams_pin_lockout_guard().get("locked")
+        )
+        orig_cause = str(
+            orch.get("halt_reason")
+            or pin_guard.get("failure_reason")
+            or "Pipeline halted / stalled"
+        ).strip()[:220]
+
+        is_mock_dev = bool(not primary_ser or "mock" in str(primary_ser).lower())
+        probe_res: Optional[Dict[str, Any]] = None
+        if verify_screen_first and pin_lockout_was_active and not is_mock_dev:
+            probe_res = await adb.probe_desktop_pin_resolved_readonly(serial=primary_ser)
+            if probe_res.get("checked") and probe_res.get("auth_still_active"):
+                msg = (
+                    "Teams PIN / 'Incorrect PIN' screen is still visible on Pixel 8 Desktop. "
+                    "Finish entering the PIN manually on Pixel 8, then tap Continue DAG again "
+                    "(or use Force Continue)."
+                )
+                return {
+                    "status": "still_locked",
+                    "recovered": False,
+                    "pin_still_required": True,
+                    "pin_lockout_cleared": False,
+                    "screen_state": str(probe_res.get("screen_state") or ""),
+                    "probe": probe_res,
+                    "session_id": eff_sid,
+                    "message": msg,
+                    "monitor": get_monitor_status_snapshot(),
+                }
+
+        eff_pid = str(project_id or state.get_current_project_id() or "").strip()
+
+        # 1. Clear PIN lockout guard & halt flags (ZERO automated PIN keystrokes!)
+        if reset_pin_lockout or pin_lockout_was_active:
+            adb._mark_teams_pin_verified_unlocked("desktop")
+            adb.reset_teams_pin_lockout_guard(
+                f"Resolved via {trigger_source} ({resume_mode})"
+            )
+
+        try:
+            from dag_nodes.halt_diagnostics_node import reset_recovery_circuit_breaker
+            reset_recovery_circuit_breaker(project_id=eff_pid or None)
+        except Exception:
+            pass
+
+        state.orchestration_state.update({
+            "user_stopped_pipeline": False,
+            "scan_aborted": False,
+            "teams_pin_incorrect_halted": False,
+            "pipeline_halted_unexpectedly": False,
+            "manual_attention_required": False,
+            "halt_reason": None,
+            "halted_node_id": None,
+            "halted_group_id": None,
+            "halted_at_iso": None,
+        })
+
+        tr_node = state.dag_state.get("nodes", {}).get("troubleshoot_recovery")
+        if isinstance(tr_node, dict):
+            tr_node.update({
+                "status": "completed" if pin_lockout_was_active else "idle",
+                "is_active": False,
+                "error": None,
+                "telemetry_insight": (
+                    "Teams PIN resolved — continuing DAG flow"
+                    if pin_lockout_was_active
+                    else "Halt cleared — resuming DAG flow"
+                ),
+            })
+        tr_grp = state.dag_state.get("groups", {}).get("troubleshooting")
+        if isinstance(tr_grp, dict) and tr_grp.get("status") in ("error", "failed", "active"):
+            tr_grp["status"] = "completed" if pin_lockout_was_active else "idle"
+            if isinstance(tr_grp.get("progress"), dict):
+                tr_grp["progress"]["error"] = None
+
+        # Clear stale error on part_metadata_scan if halted during map scan
+        pms_node = state.dag_state.get("nodes", {}).get("part_metadata_scan")
+        if isinstance(pms_node, dict) and (pms_node.get("status") in ("error", "failed", "aborted") or pms_node.get("error")):
+            pms_node.update({"status": "idle", "is_active": False, "error": None})
+
+        # 2. Hand off to R.3 (`auto_resume_handoff`) to realign frontier & relaunch G3 worker
+        worker_spawned = False
+        resume_target_line = 0
+        r3_data: Dict[str, Any] = {}
+        has_live_project = bool(
+            eff_pid and not state.is_project_id_deleted(eff_pid) and db.get_project(eff_pid) is not None
+        )
+        classification = "teams_pin_manually_resolved" if pin_lockout_was_active else "manual_retry_continue"
+        playbook = "pin_resolved_auto_continue" if pin_lockout_was_active else "manual_retry_continue"
+
+        if has_live_project:
+            from dag_nodes.auto_resume_handoff_node import AutoResumeHandoffNode
+            from dag_nodes.base import DagBlackboard
+
+            bb = DagBlackboard(
+                project_id=eff_pid,
+                active_serial=primary_ser,
+                payload={
+                    "project_id": eff_pid,
+                    "serial": primary_ser,
+                    "classification": classification,
+                    "remediation_playbook": playbook,
+                    "exact_root_cause": orig_cause,
+                    "halt_reason": orig_cause,
+                    "spawn_worker_if_idle": True,
+                    "skip_viewport_align": bool(is_mock_dev or (probe_res and probe_res.get("editor_visible"))),
+                },
+            )
+            r3_res = await AutoResumeHandoffNode().execute_core(bb)
+            r3_data = dict(r3_res.data or {}) if hasattr(r3_res, "data") else {}
+            worker_spawned = bool(r3_data.get("worker_spawned", False))
+            resume_target_line = int(r3_data.get("resume_target_line") or 0)
+            if r3_res.status != "success":
+                return {
+                    "status": "error",
+                    "recovered": False,
+                    "pin_lockout_cleared": pin_lockout_was_active,
+                    "session_id": eff_sid,
+                    "project_id": eff_pid,
+                    "message": str(r3_res.error or r3_res.message or "Failed to resume DAG flow"),
+                    "r3": r3_data,
+                    "monitor": get_monitor_status_snapshot(),
+                }
+        else:
+            state.orchestration_state["status"] = "IDLE"
+
+        res_summary = (
+            (
+                f"Teams PIN resolved — DAG flow automatically continued at Ln {resume_target_line:,}"
+                if resume_target_line > 0
+                else "Teams PIN resolved — DAG flow ready & continuing"
+            )
+            if pin_lockout_was_active
+            else (
+                f"DAG flow resumed from Ln {resume_target_line:,}"
+                if resume_target_line > 0
+                else "Halt cleared — DAG flow resumed"
+            )
+        )
+        if trigger_source == "passive_pin_resolution_watcher":
+            res_summary = f"Auto-Detected Manual PIN Unlock — {res_summary}"
+
+        # 3. Record green resolution banner, clear Pixel 10 stall notice & sync Pixel 8 HUD
+        fresh_ev = evaluate_data_driven_progress()
+        try:
+            await send_recovery_clear_to_secondary(
+                fresh_ev,
+                secondary_serial=sec_ser,
+                resolution_summary=res_summary,
+                original_root_cause=orig_cause,
+            )
+        except Exception:
+            pass
+        try:
+            await push_overlay_status_to_primary(fresh_ev, primary_serial=primary_ser, force=True)
+        except Exception:
+            pass
+        try:
+            await state.ws_manager.broadcast({
+                "type": "pipeline_stall_recovered",
+                "session_id": eff_sid,
+                "project_id": eff_pid,
+                "pin_resolved": pin_lockout_was_active,
+                "trigger_source": trigger_source,
+                "worker_spawned": worker_spawned,
+                "resume_target_line": resume_target_line,
+                "message": res_summary,
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+            })
+        except Exception:
+            pass
+
+        return {
+            "status": "resumed",
+            "recovered": True,
+            "pin_still_required": False,
+            "pin_lockout_cleared": pin_lockout_was_active,
+            "worker_spawned": worker_spawned,
+            "resume_target_line": resume_target_line,
+            "session_id": eff_sid,
+            "project_id": eff_pid,
+            "trigger_source": trigger_source,
+            "probe": probe_res,
+            "r3": r3_data,
+            "message": res_summary,
+            "monitor": get_monitor_status_snapshot(),
+        }
+    finally:
+        reset_current_session_id(tok)
+
+
+async def _try_auto_continue_after_manual_pin_resolution(
+    evaluation: Dict[str, Any],
+    *,
+    session_id: str,
+    primary_serial: Optional[str],
+    secondary_serial: Optional[str],
+    force_probe: bool = False,
+    min_probe_interval_s: float = 4.0,
+) -> Optional[Dict[str, Any]]:
+    """
+    Passive, strictly READ-ONLY resolution watcher for Teams PIN / 'Incorrect PIN' halts.
+    While automated PIN entry remains safely locked (ZERO HID keystrokes/taps/PIN input!),
+    periodically inspects Pixel 8 Desktop screenshots. The moment the operator finishes entering
+    the PIN manually and the live Markdown editor is cleanly visible again, automatically unlocks
+    the guard, clears the halt alert, and resumes the DAG flow from the frontier line.
+    """
+    if not evaluation.get("pin_lockout_active") or evaluation.get("is_running"):
+        return None
+    if session_id in _pin_resolution_watching_sessions:
+        return None
+
+    orch = state.orchestration_state or {}
+    if orch.get("user_stopped_pipeline") or orch.get("scan_aborted"):
+        return None
+
+    if not primary_serial or "mock" in str(primary_serial).lower():
+        return None
+
+    now_m = time.monotonic()
+    last_m = float(_pin_resolution_probe_last_mono.get(session_id, 0.0))
+    if not force_probe and (now_m - last_m) < max(1.0, float(min_probe_interval_s)):
+        return None
+    _pin_resolution_probe_last_mono[session_id] = now_m
+
+    _pin_resolution_watching_sessions.add(session_id)
+    try:
+        probe = await adb.probe_desktop_pin_resolved_readonly(serial=primary_serial)
+        if not probe.get("resolved"):
+            return {
+                "status": "waiting_manual_pin",
+                "recovered": False,
+                "probe": probe,
+            }
+
+        # Operator manually unlocked Teams and the Markdown editor is cleanly visible!
+        return await retry_and_continue_dag_after_halt(
+            session_id=session_id,
+            project_id=str(evaluation.get("project_id") or "") or None,
+            reset_pin_lockout=True,
+            verify_screen_first=False,
+            resume_mode="auto_continue_pin_resolved",
+            serial=primary_serial,
+            secondary_serial=secondary_serial,
+            trigger_source="passive_pin_resolution_watcher",
+        )
+    except Exception as pr_e:
+        print(f"[DeviceMonitor] Passive PIN resolution check note: {pr_e}")
+        return {"status": "probe_error", "recovered": False, "error": str(pr_e)}
+    finally:
+        _pin_resolution_watching_sessions.discard(session_id)
 
 
 async def _try_watchdog_auto_remediate_halted_session(
@@ -3628,7 +3948,16 @@ async def run_monitor_tick() -> Dict[str, Any]:
             await ensure_secondary_adb_reverse(sec_serial)
 
         auto_remediation_res: Optional[Dict[str, Any]] = None
-        if evaluation.get("pipeline_halted") and not evaluation.get("is_running"):
+        if evaluation.get("pin_lockout_active") and not evaluation.get("is_running"):
+            auto_remediation_res = await _try_auto_continue_after_manual_pin_resolution(
+                evaluation,
+                session_id=target_sid,
+                primary_serial=primary_serial,
+                secondary_serial=sec_serial,
+            )
+            if isinstance(auto_remediation_res, dict) and auto_remediation_res.get("recovered"):
+                evaluation = await run_in_session_thread(evaluate_data_driven_progress)
+        elif evaluation.get("pipeline_halted") and not evaluation.get("is_running"):
             auto_remediation_res = await _try_watchdog_auto_remediate_halted_session(
                 evaluation,
                 session_id=target_sid,
@@ -4040,6 +4369,9 @@ def _compute_mobile_dashboard_snapshot_uncached(selected_session_id: Optional[st
         "halted_node_label": str(ev_clean.get("halted_node_label") or ""),
         "halt_error": str(ev_clean.get("halt_error") or ""),
         "halt_action_required": str(ev_clean.get("halt_action_required") or ""),
+        "pin_lockout_active": bool(ev_clean.get("pin_lockout_active")),
+        "waiting_for_manual_pin_resolution": bool(ev_clean.get("waiting_for_manual_pin_resolution")),
+        "can_retry_continue_dag": bool(ev_clean.get("can_retry_continue_dag")),
         "project_id": str(ev_clean.get("project_id") or ""),
         "bundle_id": str(ev_clean.get("bundle_id") or ""),
         "project_name": str(ev_clean.get("project_name") or ""),

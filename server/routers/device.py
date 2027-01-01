@@ -1562,6 +1562,32 @@ async def push_primary_overlay_now(req: Request):
     return {**res, "evaluation": ev}
 
 
+@router.post("/api/monitor/retry-continue-dag")
+async def retry_continue_dag_after_halt_endpoint(req: Request):
+    """
+    One-tap Retry & Continue DAG after a Teams Incorrect PIN lockout or pipeline halt/stall.
+    Verifies the desktop screen read-only when `verify_screen_first=True` (never auto-types PIN!),
+    clears the lockout/halt guard once resolved, clears Pixel 10 stall notices, and hands off
+    to R.3 (`auto_resume_handoff`) to resume the DAG flow from the frontier line.
+    """
+    from services import device_monitor_service as dms
+    data = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    header_sid = (req.headers.get("X-Rehydrate-Session") or "").strip() or None
+    return await dms.retry_and_continue_dag_after_halt(
+        session_id=(str(data.get("session_id") or "").strip() or header_sid),
+        project_id=(str(data.get("project_id") or "").strip() or None),
+        reset_pin_lockout=bool(data.get("reset_pin_lockout", True)),
+        verify_screen_first=bool(data.get("verify_screen_first", True)),
+        resume_mode=str(data.get("resume_mode") or "continue_dag"),
+        serial=(str(data.get("serial") or "").strip() or None),
+        trigger_source=str(data.get("trigger_source") or "manual_retry_continue_dag"),
+    )
+
+
 @router.get("/api/architecture/dashboard")
 async def get_architecture_dashboard_endpoint(
     refresh: bool = Query(False, description="Bypass 12s cache and re-probe PostgreSQL, SQLite, and Pixel 8 / Pixel 10 ADB state"),

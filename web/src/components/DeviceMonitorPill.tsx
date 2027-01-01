@@ -15,6 +15,8 @@ import {
   ChevronRight,
   Map as MapIcon,
   FileCode2,
+  Play,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   parseAlertNavigationTargets,
@@ -138,6 +140,9 @@ interface MonitorStatusSnapshot {
     halted_node_label?: string;
     halt_error?: string;
     halt_action_required?: string;
+    pin_lockout_active?: boolean;
+    waiting_for_manual_pin_resolution?: boolean;
+    can_retry_continue_dag?: boolean;
     stall_source: string;
     stall_reason: string;
     root_cause?: string;
@@ -259,6 +264,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({
   const [snap, setSnap] = useState<MonitorStatusSnapshot | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; kind: 'ok' | 'err' | 'info' } | null>(null);
+  const [retryStillLocked, setRetryStillLocked] = useState<boolean>(false);
   const [editingRole, setEditingRole] = useState<DeviceRole | null>(null);
   const [drafts, setDrafts] = useState<Record<DeviceRole, DeviceFormDraft>>({
     secondary: buildDraftFromSnap(null, 'secondary'),
@@ -549,6 +555,64 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({
     }
   };
 
+  const handleRetryContinueDag = async (opts?: {
+    projectId?: string;
+    isPinHalt?: boolean;
+    verifyScreenFirst?: boolean;
+  }) => {
+    const verifyFirst = opts?.verifyScreenFirst ?? true;
+    const isPin = Boolean(opts?.isPinHalt);
+    setBusyAction(verifyFirst ? 'retry_continue_dag' : 'force_continue_dag');
+    setFeedback({
+      kind: 'info',
+      text: isPin
+        ? verifyFirst
+          ? 'Verifying Pixel 8 screen & continuing DAG flow...'
+          : 'Clearing PIN lockout guard & continuing DAG flow...'
+        : 'Retrying & continuing DAG flow from frontier...',
+    });
+    try {
+      const res = await fetch(`${apiBase}/api/monitor/retry-continue-dag`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: opts?.projectId || snap?.evaluation?.project_id || undefined,
+          reset_pin_lockout: true,
+          verify_screen_first: verifyFirst,
+          resume_mode: isPin ? 'continue_dag_pin_resolved' : 'continue_dag',
+          trigger_source: verifyFirst ? 'web_stall_notice_retry_continue' : 'web_stall_notice_force_continue',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.monitor) setSnap(data.monitor);
+      if (data?.status === 'still_locked' || data?.pin_still_required) {
+        setRetryStillLocked(true);
+        setFeedback({
+          kind: 'err',
+          text:
+            data?.message ||
+            "Teams PIN / 'Incorrect PIN' screen is still visible on Pixel 8. Unlock Teams manually first, or click Force Continue.",
+        });
+      } else if (res.ok && (data?.recovered || data?.status === 'resumed')) {
+        setRetryStillLocked(false);
+        setFeedback({
+          kind: 'ok',
+          text: data?.message || 'DAG flow resumed from frontier ✔',
+        });
+        void fetchMonitorStatus(false);
+      } else {
+        setFeedback({
+          kind: 'err',
+          text: data?.message || data?.detail || 'Unable to continue DAG flow right now',
+        });
+      }
+    } catch {
+      setFeedback({ kind: 'err', text: 'Failed to reach backend to retry & continue DAG flow' });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const sec = snap?.secondary_device;
   const pri = snap?.primary_device;
   const ev = snap?.evaluation;
@@ -556,6 +620,14 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({
   const availableDevices = snap?.available_devices || [];
   const isHalted = Boolean(ev?.pipeline_halted || ev?.is_halted || ev?.status === 'HALTED');
   const isStalled = Boolean(ev?.stall_detected || isHalted);
+  const isPinHalt = Boolean(
+    ev?.pin_lockout_active ||
+      ev?.stall_source === 'teams_incorrect_pin' ||
+      ev?.stall_source === 'teams_pin_lockout' ||
+      /incorrect\s*p[i1]n|teams\s*pin|pin\s*(?:lockout|rejected|guard|entry)/i.test(
+        `${ev?.stall_reason || ''} ${ev?.halt_error || ''} ${ev?.root_cause || ''}`
+      )
+  );
   const alertsArmed = Boolean(cfg?.secondary_alerts_enabled && sec?.connected);
 
   const renderDeviceConnectionEditor = (role: DeviceRole) => {
@@ -1161,6 +1233,110 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({
                     ⚠ {renderLinkedAlertText(ev.stall_reason, evNavInput)}
                   </div>
                 )}
+                {(isStalled || isHalted || isPinHalt) && (
+                  <div
+                    data-testid="stall-retry-continue-actions"
+                    style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '5px' }}
+                  >
+                    {isPinHalt && (
+                      <div
+                        data-testid="pin-auto-continue-hint"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: '5px',
+                          padding: '5px 6px',
+                          borderRadius: '5px',
+                          background: 'rgba(16, 185, 129, 0.12)',
+                          border: '1px solid rgba(52, 211, 153, 0.35)',
+                          color: '#a7f3d0',
+                          fontSize: '9.5px',
+                          lineHeight: 1.35,
+                        }}
+                      >
+                        <ShieldCheck size={12} style={{ flexShrink: 0, marginTop: '1px', color: '#34d399' }} />
+                        <span>
+                          <strong>Auto-continue active (read-only):</strong> resumes automatically once Teams is unlocked on Pixel 8 — or click below right after entering the PIN.
+                        </span>
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', gap: '5px' }}>
+                      <button
+                        type="button"
+                        data-testid="stall-retry-continue-dag-btn"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          void handleRetryContinueDag({
+                            projectId: ev.project_id,
+                            isPinHalt,
+                            verifyScreenFirst: true,
+                          })
+                        }
+                        style={{
+                          flex: 1,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '5px',
+                          padding: '6px 8px',
+                          borderRadius: '5px',
+                          border: '1px solid rgba(52, 211, 153, 0.65)',
+                          background: 'rgba(16, 185, 129, 0.24)',
+                          color: '#ecfdf5',
+                          fontSize: '10.5px',
+                          fontWeight: 800,
+                          cursor: busyAction !== null ? 'wait' : 'pointer',
+                        }}
+                        title={
+                          isPinHalt
+                            ? 'Verify Pixel 8 screen is unlocked, clear PIN lockout guard, and continue the DAG flow from the frontier line'
+                            : 'Clear halt/stall state and retry continuing the DAG flow from the frontier line'
+                        }
+                      >
+                        <Play size={11} />
+                        <span>
+                          {busyAction === 'retry_continue_dag'
+                            ? 'Continuing DAG...'
+                            : isPinHalt
+                            ? 'PIN Resolved · Continue DAG'
+                            : 'Retry & Continue DAG'}
+                        </span>
+                      </button>
+                      {retryStillLocked && (
+                        <button
+                          type="button"
+                          data-testid="stall-force-continue-dag-btn"
+                          disabled={busyAction !== null}
+                          onClick={() =>
+                            void handleRetryContinueDag({
+                              projectId: ev.project_id,
+                              isPinHalt: true,
+                              verifyScreenFirst: false,
+                            })
+                          }
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '4px',
+                            padding: '6px 8px',
+                            borderRadius: '5px',
+                            border: '1px solid rgba(251, 191, 36, 0.65)',
+                            background: 'rgba(217, 119, 6, 0.22)',
+                            color: '#fef3c7',
+                            fontSize: '10px',
+                            fontWeight: 700,
+                            cursor: busyAction !== null ? 'wait' : 'pointer',
+                            flexShrink: 0,
+                          }}
+                          title="Skip desktop screen check, clear the PIN lockout guard, and resume the DAG immediately"
+                        >
+                          <span>{busyAction === 'force_continue_dag' ? 'Forcing...' : 'Force Continue'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {renderQuickTargetChips(evNavInput, 'stall-ev')}
                 {!isStalled && snap?.last_resolution?.summary && (
                   <div style={{ color: '#6ee7b7', fontSize: '10px', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -1328,6 +1504,9 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({
                   const isGood = kind === 'recovered' || kind === 'issue_resolved' || kind === 'bundle_complete';
                   const isWarn = kind === 'auto_recovering';
                   const isStall = kind === 'stall' || kind === 'pipeline_halted';
+                  const itemIsPin = /incorrect\s*p[i1]n|teams\s*pin|pin\s*(?:lockout|rejected|guard|entry)/i.test(
+                    `${item.title || ''} ${item.message || ''} ${item.root_cause || ''}`
+                  );
                   const borderCol = isGood
                     ? 'rgba(52, 211, 153, 0.35)'
                     : isWarn
@@ -1374,6 +1553,38 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({
                         {renderLinkedAlertText(item.message, itemNavInput)}
                       </div>
                       {renderQuickTargetChips(itemNavInput, `recent-alert-${idx}`)}
+                      {(isStall || itemIsPin) && (
+                        <div style={{ marginTop: '4px', display: 'flex', gap: '4px' }}>
+                          <button
+                            type="button"
+                            data-testid={`recent-alert-retry-continue-btn-${idx}`}
+                            disabled={busyAction !== null}
+                            onClick={() =>
+                              void handleRetryContinueDag({
+                                projectId: item.project_id || ev?.project_id,
+                                isPinHalt: itemIsPin || isPinHalt,
+                                verifyScreenFirst: true,
+                              })
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '3px 7px',
+                              borderRadius: '4px',
+                              border: '1px solid rgba(52, 211, 153, 0.55)',
+                              background: 'rgba(16, 185, 129, 0.18)',
+                              color: '#6ee7b7',
+                              fontSize: '9.5px',
+                              fontWeight: 700,
+                              cursor: busyAction !== null ? 'wait' : 'pointer',
+                            }}
+                          >
+                            <Play size={9} />
+                            <span>{itemIsPin ? 'PIN Resolved · Continue DAG' : 'Retry & Continue DAG'}</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

@@ -1570,7 +1570,8 @@ async def _halt_and_alert_teams_pin_failure(
         )
         action_str = (
             "URGENT: Automated PIN entry stopped after 1 attempt to prevent lockout. "
-            "Verify Teams PIN in Rehydrate Settings → PIN & Security, unlock Teams manually, then reset PIN guard."
+            "Unlock Teams manually on Pixel 8 — pipeline will auto-continue once the editor is visible, "
+            "or tap 'PIN Resolved · Continue DAG' in Rehydrate."
         )
         alert_res = await device_monitor_service.notify_pipeline_halted_immediately(
             halt_reason=reason,
@@ -1586,6 +1587,123 @@ async def _halt_and_alert_teams_pin_failure(
         alert_res = {"status": "error", "error": str(mon_e)}
 
     return {"guard_state": tripped, "alert_result": alert_res}
+
+
+async def probe_desktop_pin_resolved_readonly(
+    serial: Optional[str] = None,
+    ext_display_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Strictly READ-ONLY verification of whether the operator has manually resolved a
+    Microsoft Teams PIN / 'Incorrect PIN' lockout on Pixel 8 Desktop Display.
+    NEVER sends any ADB keyevents, taps, ESC, or PIN digits.
+    """
+    ser = await get_active_adb_serial(serial)
+    if not ser or "mock" in str(ser).lower():
+        return {
+            "checked": False,
+            "is_mock": True,
+            "resolved": False,
+            "unlocked": True,
+            "auth_still_active": False,
+            "incorrect_pin_visible": False,
+            "editor_visible": False,
+            "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+            "gutter_bounds": [0, 0],
+            "reason": "Mock or unavailable ADB device",
+        }
+
+    ext_id = ext_display_id if (ext_display_id and ext_display_id > 0) else await detect_external_display_id(ser)
+    if not ext_id or ext_id <= 0:
+        return {
+            "checked": False,
+            "is_mock": False,
+            "resolved": False,
+            "unlocked": False,
+            "auth_still_active": True,
+            "incorrect_pin_visible": False,
+            "editor_visible": False,
+            "screen_state": TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+            "gutter_bounds": [0, 0],
+            "reason": "External desktop display unavailable",
+        }
+
+    desk_bytes = await capture_display_screenshot(
+        target_display="desktop",
+        serial=ser,
+        display_id=ext_id,
+        max_cache_age_s=0.35,
+        bypass_lock=True,
+    )
+    if not desk_bytes or len(desk_bytes) < 1500:
+        return {
+            "checked": False,
+            "is_mock": False,
+            "resolved": False,
+            "unlocked": False,
+            "auth_still_active": True,
+            "incorrect_pin_visible": False,
+            "editor_visible": False,
+            "screen_state": TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+            "gutter_bounds": [0, 0],
+            "reason": "Failed to capture desktop display frame",
+        }
+
+    def _analyze(raw_b: bytes) -> Dict[str, Any]:
+        img = cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
+        if img is None or img.size == 0:
+            return {
+                "checked": False,
+                "resolved": False,
+                "unlocked": False,
+                "auth_still_active": True,
+                "incorrect_pin_visible": False,
+                "editor_visible": False,
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+                "gutter_bounds": [0, 0],
+                "reason": "Failed to decode desktop PNG",
+            }
+        auth_cv = detect_teams_auth_or_fingerprint_screen_cv(img, allow_dark_desktop_ocr=True)
+        from dag_nodes.troubleshooting_recovery_node import evaluate_tracking_health_sync
+        tracking = evaluate_tracking_health_sync(raw_b, dpi_factor=1.0)
+        incorrect_pin = bool(
+            auth_cv.get("desktop_incorrect_pin_detected")
+            or auth_cv.get("pin_error_detected")
+            or auth_cv.get("auth_type") == "pin_error"
+        )
+        auth_active = bool(
+            auth_cv.get("detected")
+            or incorrect_pin
+            or auth_cv.get("desktop_teams_pin_needed_white")
+            or auth_cv.get("desktop_all_white_pin_prompt_detected")
+            or tracking.get("auth_suspected")
+            or tracking.get("blank_white_desktop")
+        )
+        editor_visible = bool(tracking.get("tracking_in_effect")) and not auth_active
+        top_l = int(tracking.get("top_line") or 0)
+        bot_l = int(tracking.get("bottom_line") or 0)
+        scr_state = str(auth_cv.get("screen_state") or TEAMS_SCREEN_STATE_CLEAR)
+        if auth_active:
+            rsn = str(auth_cv.get("details") or tracking.get("reason") or "Teams authentication prompt still visible on desktop")
+        elif editor_visible:
+            rsn = f"Teams PIN resolved — live Markdown editor visible ({tracking.get('reason') or f'Ln {top_l}-{bot_l}'})"
+        else:
+            rsn = f"Teams auth screen cleared (no PIN prompt visible), editor not yet in focus ({tracking.get('reason') or ''})"
+        return {
+            "checked": True,
+            "is_mock": False,
+            "resolved": bool(not auth_active and editor_visible),
+            "unlocked": bool(not auth_active),
+            "auth_still_active": auth_active,
+            "incorrect_pin_visible": incorrect_pin,
+            "editor_visible": editor_visible,
+            "screen_state": scr_state,
+            "gutter_bounds": [top_l, bot_l],
+            "tracking_reason": str(tracking.get("reason") or ""),
+            "reason": rsn,
+        }
+
+    return await asyncio.to_thread(_analyze, desk_bytes)
 
 
 def detect_teams_auth_or_fingerprint_screen_cv(

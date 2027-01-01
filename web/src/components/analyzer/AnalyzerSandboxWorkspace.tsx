@@ -422,6 +422,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const onClearInitialTargetRef = useLatestRef(onClearInitialTarget);
   const onLineSelectionChangeRef = useLatestRef(onLineSelectionChange);
   const activeFileRef = useLatestRef(activeFile);
+  const selectedFilePathRef = useLatestRef(selectedFilePath);
   const isDirtyRef = useLatestRef(isDirty);
 
   const workspaceAbortRef = useRef<AbortController | null>(null);
@@ -508,17 +509,16 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       if (parsed100Files.length === 0) {
         setVfsScopeFilter((curr) => (curr === 'parsed_100' ? 'all' : curr));
       }
-      setSelectedFilePath((curr) => {
-        const match = findVfsFile(files, curr);
-        const chosen = match || parsed100Files[0] || files[0];
-        if (!isDirtyRef.current || !match) {
-          setEditorContent(chosen.content || '');
-          setIsDirty(false);
-        }
-        return chosen.normalized_path || chosen.path;
-      });
+      const match = findVfsFile(files, selectedFilePathRef.current);
+      const chosen = match || parsed100Files[0] || files[0];
+      const nextPath = chosen.normalized_path || chosen.path;
+      setSelectedFilePath(nextPath);
+      if (!isDirtyRef.current || !match) {
+        setEditorContent(chosen.content || '');
+        setIsDirty(false);
+      }
     }
-  }, [onScoresUpdatedRef, isDirtyRef]);
+  }, [onScoresUpdatedRef, isDirtyRef, selectedFilePathRef]);
 
   const fetchBundleDataset = useCallback(
     async (force = false) => {

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
@@ -132,6 +133,7 @@ internal fun DesktopWorkbenchScreen(
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     loadFrameOcrLines: suspend (CapturedFramePreview) -> FrameOcrLinesResult?,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onDismissSkipBanner: () -> Unit,
     onToggleOverlayHud: () -> Unit,
     onOpenArchitectureDashboard: () -> Unit,
@@ -362,6 +364,7 @@ internal fun DesktopWorkbenchScreen(
                             },
                             onOpenMapFiles = { showLeftExplorer = true },
                             onToggleSkipFile = onToggleSkipFile,
+                            onRetryContinueDag = onRetryContinueDag,
                             onDismissSkipBanner = onDismissSkipBanner
                         )
                     }
@@ -394,6 +397,9 @@ internal fun DesktopWorkbenchScreen(
                             // Ultra-slim Live Pipeline & G1-G5 DAG Strip (~60–90dp max)
                             DesktopCompactPipelineDock(
                                 detail = detail,
+                                isRetryingContinueDag = state.retryingContinueDag,
+                                retryContinueStillLocked = state.retryContinueStillLocked,
+                                onRetryContinueDag = onRetryContinueDag,
                                 onOpenAlerts = {
                                     showRightInspector = true
                                     rightTab = DesktopRightTab.ALERTS
@@ -498,6 +504,9 @@ internal fun DesktopWorkbenchScreen(
                             onDismissBanner = onDismissAlertBanner,
                             onOpenAlertMapTarget = handleDesktopOpenAlertMap,
                             onOpenAlertPartTarget = handleDesktopOpenAlertPart,
+                            isRetryingContinueDag = state.retryingContinueDag,
+                            retryContinueStillLocked = state.retryContinueStillLocked,
+                            onRetryContinueDag = onRetryContinueDag,
                             onJumpToSession = onSelectSession,
                             onClearVisibleAlerts = { visible ->
                                 if (visible.isNotEmpty()) onClearSessionAlerts(visible)
@@ -1329,12 +1338,16 @@ private fun CompactDarkInput(
 @Composable
 private fun DesktopCompactPipelineDock(
     detail: SessionDetail,
+    isRetryingContinueDag: Boolean = false,
+    retryContinueStillLocked: Boolean = false,
+    onRetryContinueDag: (String?, String?, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenAlerts: () -> Unit,
     onOpenAlertMapTarget: (AlertMapTarget) -> Unit,
     onOpenAlertPartTarget: (AlertPartTarget) -> Unit
 ) {
     val act = detail.activity
-    val isUrgent = detail.isHalted || detail.isStalled
+    val isPinHalt = remember(detail) { isPinRelatedSessionHalt(detail) }
+    val isUrgent = detail.isHalted || detail.isStalled || isPinHalt
     val accent = when {
         isUrgent -> MonitorPalette.Crimson
         detail.isRunning -> MonitorPalette.Emerald
@@ -1378,6 +1391,58 @@ private fun DesktopCompactPipelineDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (isUrgent) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(MonitorPalette.Emerald.copy(alpha = if (isRetryingContinueDag) 0.16f else 0.28f))
+                            .border(1.dp, MonitorPalette.Emerald.copy(alpha = 0.85f), RoundedCornerShape(5.dp))
+                            .clickable(enabled = !isRetryingContinueDag) {
+                                onRetryContinueDag(detail.sessionId, detail.projectId, isPinHalt, true)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFFECFDF5), modifier = Modifier.size(11.dp))
+                        Text(
+                            when {
+                                isRetryingContinueDag -> "Continuing..."
+                                isPinHalt -> "PIN Resolved · Continue"
+                                else -> "Continue DAG"
+                            },
+                            color = Color(0xFFECFDF5),
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (retryContinueStillLocked) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(MonitorPalette.Amber.copy(alpha = 0.22f))
+                                .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.8f), RoundedCornerShape(5.dp))
+                                .clickable(enabled = !isRetryingContinueDag) {
+                                    onRetryContinueDag(detail.sessionId, detail.projectId, true, false)
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Force",
+                                color = Color(0xFFFEF3C7),
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
                 if (isUrgent && mapTarget != null) {
                     Row(
                         modifier = Modifier

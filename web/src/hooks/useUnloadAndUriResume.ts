@@ -95,6 +95,8 @@ export function useUnloadAndUriResume(params: UseUnloadAndUriResumeParams) {
     message: string;
   } | null>(null);
   const [unloadPrompt, setUnloadPrompt] = useState<UnloadPromptRequest | null>(null);
+  const unloadPromptRef = useRef<UnloadPromptRequest | null>(null);
+  unloadPromptRef.current = unloadPrompt;
   const [deferredViteReload, setDeferredViteReload] = useState<{ detail: string } | null>(null);
 
   const allowUnloadOnceRef = useRef(false);
@@ -118,14 +120,13 @@ export function useUnloadAndUriResume(params: UseUnloadAndUriResumeParams) {
   }, [openUnloadPrompt]);
 
   const handleStayOnPage = useCallback(() => {
-    setUnloadPrompt((cur) => {
-      if (cur?.trigger === 'vite_reload') {
-        setDeferredViteReload({
-          detail: cur.detail || 'Dev server updated — reload when ready to pick up the latest build.',
-        });
-      }
-      return null;
-    });
+    const cur = unloadPromptRef.current;
+    setUnloadPrompt(null);
+    if (cur?.trigger === 'vite_reload') {
+      setDeferredViteReload({
+        detail: cur.detail || 'Dev server updated — reload when ready to pick up the latest build.',
+      });
+    }
   }, []);
 
   const handleConfirmUnload = useCallback(() => {

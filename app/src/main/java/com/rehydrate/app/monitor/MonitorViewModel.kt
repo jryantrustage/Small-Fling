@@ -1203,6 +1203,78 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun retryContinueDag(
+        sessionId: String? = null,
+        projectId: String? = null,
+        isPinAlert: Boolean = false,
+        verifyScreenFirst: Boolean = true
+    ) {
+        val cur = _uiState.value
+        if (cur.retryingContinueDag) return
+        val targetSid = sessionId?.takeIf { it.isNotBlank() }
+            ?: cur.selectedSession.sessionId.ifBlank { cur.selectedSessionId }
+        val targetPid = projectId?.takeIf { it.isNotBlank() }
+            ?: cur.selectedSession.projectId
+        val startBanner = if (isPinAlert) {
+            if (verifyScreenFirst) "Verifying Pixel 8 unlock & continuing DAG..."
+            else "Clearing PIN guard & forcing DAG continue..."
+        } else {
+            "Retrying & continuing DAG flow..."
+        }
+
+        _uiState.update {
+            it.copy(
+                retryingContinueDag = true,
+                skipActionBanner = startBanner,
+                skipActionIsError = false,
+                lastAlertActionBanner = startBanner
+            )
+        }
+
+        viewModelScope.launch {
+            val res = api.retryContinueDag(
+                sessionId = targetSid,
+                projectId = targetPid,
+                resetPinLockout = true,
+                verifyScreenFirst = verifyScreenFirst,
+                resumeMode = if (isPinAlert) "continue_dag_pin_resolved" else "continue_dag",
+                triggerSource = if (verifyScreenFirst) "mobile_stall_notice_retry_continue" else "mobile_stall_notice_force_continue"
+            )
+            res.onSuccess { info ->
+                val stillLocked = info.pinStillRequired || info.status.equals("still_locked", ignoreCase = true)
+                val ok = info.recovered || info.status.equals("resumed", ignoreCase = true)
+                val bannerText = info.message.ifBlank {
+                    if (stillLocked) "Teams PIN screen still visible on Pixel 8 — unlock Teams first."
+                    else if (ok) "DAG flow resumed from frontier ✔"
+                    else "Retry completed (${info.status})"
+                }
+                _uiState.update {
+                    it.copy(
+                        retryingContinueDag = false,
+                        retryContinueStillLocked = stillLocked,
+                        skipActionBanner = bannerText,
+                        skipActionIsError = !ok,
+                        lastAlertActionBanner = bannerText
+                    )
+                }
+                if (ok) {
+                    refreshNow(silent = true)
+                    refreshProjectsTree(silent = true)
+                }
+            }.onFailure { err ->
+                val errMsg = "Continue DAG failed: ${err.message ?: "Server unreachable"}"
+                _uiState.update {
+                    it.copy(
+                        retryingContinueDag = false,
+                        skipActionBanner = errMsg,
+                        skipActionIsError = true,
+                        lastAlertActionBanner = errMsg
+                    )
+                }
+            }
+        }
+    }
+
     private fun applyBroadcastFallback(detail: SessionDetail) {
         val card = SessionSummary(
             sessionId = detail.sessionId,
@@ -1390,6 +1462,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val expandedFileKey: String = "",
         val fileStatusFilter: String = "all",
         val skippingFileKey: String? = null,
+        val retryingContinueDag: Boolean = false,
+        val retryContinueStillLocked: Boolean = false,
         val skipActionBanner: String = "",
         val skipActionIsError: Boolean = false,
         val showArchitectureDashboard: Boolean = false,

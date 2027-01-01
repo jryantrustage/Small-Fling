@@ -116,6 +116,8 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
   const [outerFramesExpanded, setOuterFramesExpanded] = useState(false);
 
   const [localArtifact, setLocalArtifact] = useState<BundleMapArtifact | null>(sharedArtifact || null);
+  const localArtifactRef = useRef<BundleMapArtifact | null>(sharedArtifact || null);
+  localArtifactRef.current = sharedArtifact || localArtifact;
   const [loading, setLoading] = useState(false);
   const [reocring, setReocring] = useState(false);
   const [reocrNote, setReocrNote] = useState<string | null>(null);
@@ -242,54 +244,54 @@ export const SidebarBundleMapSection: React.FC<SidebarBundleMapSectionProps> = (
         captured_at: String(incoming.captured_at || ''),
         exists: true,
       };
-      setLocalArtifact((prev) => {
-        const base: BundleMapArtifact = prev || {
-          status: 'ok',
-          found: true,
-          bundle_id: bundleId,
-          bundle_name: String(detail.bundle_name || bundleName || bundleId),
-          map_file_name: String(detail.map_file_name || mapFileName || `${bundleName}_map.md`),
-          map_files: [String(detail.map_file_name || mapFileName || `${bundleName}_map.md`)],
-          parse_mode: 'capturing_live',
-          map_eof_total_lines: Number(detail.map_eof_total_lines || 0),
-          totals: {
-            total_parts: totalParts,
-            total_project_files: totalFiles,
-            total_lines: totalLines,
-            total_chars: 0,
-            total_size_bytes: 0,
-            total_size_kb: 0,
-            map_frames_captured: Number(detail.map_frames_captured || 1),
-            stitched_lines_count: 0,
-          },
-          map_frames: [],
-          ocr_map_lines: [],
-          stitched_markdown: '',
-          recreated_map_json: {},
-          parts: [],
-        };
-        const existingFrames = Array.isArray(base.map_frames) ? base.map_frames : [];
-        const idx = existingFrames.findIndex((f) => f.frame_id === nextFrame.frame_id);
-        const updatedFrames =
-          idx >= 0
-            ? existingFrames.map((f, i) => (i === idx ? nextFrame : f))
-            : [...existingFrames, nextFrame].sort((a, b) => (a.page_index || 0) - (b.page_index || 0));
-        const updated: BundleMapArtifact = {
-          ...base,
-          found: true,
-          map_eof_total_lines: Math.max(
-            Number(base.map_eof_total_lines || 0),
-            Number(detail.map_eof_total_lines || 0)
-          ),
-          totals: {
-            ...base.totals,
-            map_frames_captured: Math.max(updatedFrames.length, Number(detail.map_frames_captured || 0)),
-          },
-          map_frames: updatedFrames,
-        };
-        onArtifactChange?.(bundleId, updated);
-        return updated;
-      });
+      const prev = localArtifactRef.current;
+      const base: BundleMapArtifact = prev || {
+        status: 'ok',
+        found: true,
+        bundle_id: bundleId,
+        bundle_name: String(detail.bundle_name || bundleName || bundleId),
+        map_file_name: String(detail.map_file_name || mapFileName || `${bundleName}_map.md`),
+        map_files: [String(detail.map_file_name || mapFileName || `${bundleName}_map.md`)],
+        parse_mode: 'capturing_live',
+        map_eof_total_lines: Number(detail.map_eof_total_lines || 0),
+        totals: {
+          total_parts: totalParts,
+          total_project_files: totalFiles,
+          total_lines: totalLines,
+          total_chars: 0,
+          total_size_bytes: 0,
+          total_size_kb: 0,
+          map_frames_captured: Number(detail.map_frames_captured || 1),
+          stitched_lines_count: 0,
+        },
+        map_frames: [],
+        ocr_map_lines: [],
+        stitched_markdown: '',
+        recreated_map_json: {},
+        parts: [],
+      };
+      const existingFrames = Array.isArray(base.map_frames) ? base.map_frames : [];
+      const idx = existingFrames.findIndex((f) => f.frame_id === nextFrame.frame_id);
+      const updatedFrames =
+        idx >= 0
+          ? existingFrames.map((f, i) => (i === idx ? nextFrame : f))
+          : [...existingFrames, nextFrame].sort((a, b) => (a.page_index || 0) - (b.page_index || 0));
+      const updated: BundleMapArtifact = {
+        ...base,
+        found: true,
+        map_eof_total_lines: Math.max(
+          Number(base.map_eof_total_lines || 0),
+          Number(detail.map_eof_total_lines || 0)
+        ),
+        totals: {
+          ...base.totals,
+          map_frames_captured: Math.max(updatedFrames.length, Number(detail.map_frames_captured || 0)),
+        },
+        map_frames: updatedFrames,
+      };
+      localArtifactRef.current = updated;
+      setLocalArtifact(updated);
+      onArtifactChange?.(bundleId, updated);
     };
     window.addEventListener('rehydrate:map-frame-captured', onLiveMapFrame);
     return () => window.removeEventListener('rehydrate:map-frame-captured', onLiveMapFrame);

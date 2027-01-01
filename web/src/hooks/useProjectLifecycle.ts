@@ -884,13 +884,11 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
         });
       }
     }
-    cur.setProjects((prev) => {
-      const remaining = prev.filter((pr) => pr.id !== id);
-      if (wasActiveBeforeDelete) {
-        cur.setActiveProject(remaining.find((pr) => pr.is_active) || remaining[0] || null);
-      }
-      return remaining;
-    });
+    const remainingAfterProjDelete = cur.projects.filter((pr) => pr.id !== id);
+    cur.setProjects((prev) => prev.filter((pr) => pr.id !== id));
+    if (wasActiveBeforeDelete) {
+      cur.setActiveProject(remainingAfterProjDelete.find((pr) => pr.is_active) || remainingAfterProjDelete[0] || null);
+    }
     if (wasActiveBeforeDelete) {
       resetTransientPipelineUiState();
       clearActiveWorkspaceState();
@@ -957,11 +955,11 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
       return next;
     });
     const wasActiveInBundle = Boolean(cur.activeProjectRef.current && partIds.includes(cur.activeProjectRef.current.id));
-    cur.setProjects((prev) => {
-      const remaining = prev.filter((pr) => pr.bundle_id !== bundleId && !partIds.includes(pr.id));
-      if (wasActiveInBundle) cur.setActiveProject(remaining.find((pr) => pr.is_active) || remaining[0] || null);
-      return remaining;
-    });
+    const remainingAfterBundleDelete = cur.projects.filter((pr) => pr.bundle_id !== bundleId && !partIds.includes(pr.id));
+    cur.setProjects((prev) => prev.filter((pr) => pr.bundle_id !== bundleId && !partIds.includes(pr.id)));
+    if (wasActiveInBundle) {
+      cur.setActiveProject(remainingAfterBundleDelete.find((pr) => pr.is_active) || remainingAfterBundleDelete[0] || null);
+    }
     if (wasActiveInBundle) {
       resetTransientPipelineUiState();
       clearActiveWorkspaceState();

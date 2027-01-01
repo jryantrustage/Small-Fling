@@ -913,27 +913,27 @@ function AppContent() {
       setMapArtifactsByBundle((prev) => ({ ...prev, [payload.bundleId]: payload.artifact! }));
     }
     layout.closePane('bundle_map');
-    setMapSlideoutState((prev) => {
-      if (prev?.open && prev.bundleId === payload.bundleId) {
-        lifecycle.setSelectedBundleMap(null);
-        return null;
-      }
-      setPartFrameSlideoutState(null);
-      lifecycle.setSelectedBundleMap({
-        bundleId: payload.bundleId,
-        bundleName: payload.bundleName,
-        mapFileName: payload.mapFileName,
-      });
-      return {
-        open: true,
-        bundleId: payload.bundleId,
-        bundleName: payload.bundleName,
-        mapFileName: payload.mapFileName,
-        frameIndex: Number.isFinite(payload.frameIndex) ? payload.frameIndex : 0,
-        viewMode: payload.initialView || 'image_ocr',
-      };
+    const isClosingSame = Boolean(mapSlideoutState?.open && mapSlideoutState.bundleId === payload.bundleId);
+    if (isClosingSame) {
+      setMapSlideoutState(null);
+      lifecycle.setSelectedBundleMap(null);
+      return;
+    }
+    setPartFrameSlideoutState(null);
+    lifecycle.setSelectedBundleMap({
+      bundleId: payload.bundleId,
+      bundleName: payload.bundleName,
+      mapFileName: payload.mapFileName,
     });
-  }, [layout, lifecycle]);
+    setMapSlideoutState({
+      open: true,
+      bundleId: payload.bundleId,
+      bundleName: payload.bundleName,
+      mapFileName: payload.mapFileName,
+      frameIndex: Number.isFinite(payload.frameIndex) ? payload.frameIndex : 0,
+      viewMode: payload.initialView || 'image_ocr',
+    });
+  }, [layout, lifecycle, mapSlideoutState]);
 
   const handleCloseMapDrawer = useCallback(() => {
     setMapSlideoutState(null);
@@ -2476,16 +2476,15 @@ function AppContent() {
                   reprocessingFrameId={frameActions.reprocessingFrameId}
                   deletingFrameId={frameActions.deletingFrameId}
                   onChangeFrameIndex={(nextIdx) => {
-                    setPartFrameSlideoutState((prev) => {
-                      if (!prev) return prev;
-                      const clamped = Math.max(0, Math.min(nextIdx, Math.max(0, prev.frames.length - 1)));
-                      const nextFrame = prev.frames[clamped];
-                      if (nextFrame && prev.projectId && prev.projectId === activeProjectRef.current?.id) {
-                        setSelectedFrameId(nextFrame.frame_id);
-                        setOcrInspectImageId(nextFrame.frame_id);
-                      }
-                      return { ...prev, frameIndex: clamped };
-                    });
+                    const curDrawer = partFrameSlideoutState;
+                    if (!curDrawer) return;
+                    const clamped = Math.max(0, Math.min(nextIdx, Math.max(0, curDrawer.frames.length - 1)));
+                    const nextFrame = curDrawer.frames[clamped];
+                    setPartFrameSlideoutState((prev) => (prev ? { ...prev, frameIndex: clamped } : prev));
+                    if (nextFrame && curDrawer.projectId && curDrawer.projectId === activeProjectRef.current?.id) {
+                      setSelectedFrameId(nextFrame.frame_id);
+                      setOcrInspectImageId(nextFrame.frame_id);
+                    }
                   }}
                   onChangeViewMode={(nextMode) => {
                     setPartFrameSlideoutState((prev) => (prev ? { ...prev, viewMode: nextMode } : prev));

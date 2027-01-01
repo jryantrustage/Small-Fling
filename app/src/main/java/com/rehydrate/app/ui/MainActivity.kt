@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
                     loadFrameBitmap = viewModel::loadFrameBitmap,
                     onClearLocalAlerts = viewModel::clearLocalAlerts,
                     onToggleSkipFile = viewModel::toggleSkipFile,
+                    onRetryContinueDag = viewModel::retryContinueDag,
                     onDismissSkipBanner = viewModel::dismissSkipActionBanner,
                     onSaveCustomHost = viewModel::saveCustomServerHost,
                     onTestCustomHost = viewModel::testCustomServerHost,
