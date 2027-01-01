@@ -3434,7 +3434,6 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
         db_cnt, db_first_ts = _lookup_db_map_count(bid, bname, mfn)
         snap_frames_cnt = int((matched_snap or {}).get("map_frames_count") or 0)
         frames_cnt = snap_frames_cnt if (matched_snap is not None and snap_frames_cnt > 0) else max(disk_cnt, db_cnt, snap_frames_cnt)
-        frames_cnt = max(frames_cnt, db_cnt)
         map_bytes = int((matched_snap or {}).get("map_size_bytes") or (matched_snap or {}).get("file_size_bytes") or 0)
 
         snap_audit = matched_snap.get("audit") if isinstance(matched_snap, dict) and isinstance(matched_snap.get("audit"), dict) else None

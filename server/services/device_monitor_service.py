@@ -95,7 +95,9 @@ NODE_FRIENDLY_LABELS: Dict[str, str] = {
     "markdown_tag_parser": "G5.1 Parse VFS",
     "ast_compiler_validator": "G5.2 Verify AST",
     "sandbox_ide": "G5.3 Sandbox IDE",
-    "troubleshoot_recovery": "R Recovery Detour",
+    "halt_diagnostics": "R.1 Halt Classifier",
+    "troubleshoot_recovery": "R.2 Auth & Surface Heal",
+    "auto_resume_handoff": "R.3 Realign & Resume",
 }
 
 
@@ -935,10 +937,17 @@ def _build_activity_snapshot(
         active_group_id == "post_capture_analyzer"
         or active_node_id in ("markdown_tag_parser", "ast_compiler_validator", "sandbox_ide")
     )
-    is_recovery = bool(active_node_id == "troubleshoot_recovery" or active_group_id == "troubleshooting")
+    is_recovery = bool(
+        active_node_id in ("halt_diagnostics", "troubleshoot_recovery", "auto_resume_handoff")
+        or active_group_id == "troubleshooting"
+    )
 
     if is_recovery:
-        stage_d = active_group_stage or str((dag_nodes.get("troubleshoot_recovery") or {}).get("reason") or "Running automated recovery")
+        r_active_nd = dag_nodes.get(active_node_id or "troubleshoot_recovery") or {}
+        stage_d = (
+            active_group_stage
+            or str(r_active_nd.get("telemetry_insight") or r_active_nd.get("reason") or "Running R.1->R.3 autonomous halt recovery")
+        )
         proc_line = current_bottom_line or frontier_line
         return ({
             "kind": "RECOVERY",
@@ -3513,6 +3522,94 @@ def _pick_monitored_session_id() -> str:
     return DEFAULT_SESSION_ID
 
 
+_watchdog_remediating_sessions: set[str] = set()
+
+
+async def _try_watchdog_auto_remediate_halted_session(
+    evaluation: Dict[str, Any],
+    *,
+    session_id: str,
+    primary_serial: Optional[str],
+    secondary_serial: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """
+    Autonomous Watchdog -> Group R (`R.1 -> R.2 -> R.3 -> G3.1`) self-healing bridge.
+    Whenever a monitored session sits in a recoverable HALTED state (e.g. unexpected G3.1 exit,
+    folder view drift, transient ADB blip), automatically triggers bounded R.1->R.2->R.3
+    remediation instead of repeating identical SEVERE alerts forever.
+    Never overrides operator stop, deleted projects, or the Teams PIN 2992 lockout breaker.
+    """
+    if not evaluation.get("pipeline_halted") or evaluation.get("is_running"):
+        return None
+    if session_id in _watchdog_remediating_sessions:
+        return None
+
+    orch = state.orchestration_state or {}
+    if orch.get("user_stopped_pipeline") or orch.get("scan_aborted"):
+        return None
+    pin_g = orch.get("teams_pin_lockout_guard") if isinstance(orch.get("teams_pin_lockout_guard"), dict) else {}
+    if pin_g.get("locked") or orch.get("teams_pin_incorrect_halted"):
+        return None
+
+    try:
+        from services.dag_catalog_service import get_scope_config
+        r_cfg = get_scope_config("group", "troubleshooting")
+    except Exception:
+        r_cfg = {}
+
+    if not bool(r_cfg.get("auto_remediate_unexpected_halts", True)):
+        return None
+    if not bool(r_cfg.get("watchdog_auto_remediate_halted_sessions", True)):
+        return None
+
+    # Only auto-remediate when the active project is genuinely incomplete
+    pid = str(evaluation.get("project_id") or state.get_current_project_id() or "").strip()
+    if not pid:
+        return None
+    if state.is_project_id_deleted(pid) or db.get_project(pid) is None:
+        return None
+
+    _watchdog_remediating_sessions.add(session_id)
+    try:
+        from routers.dag_helpers import execute_dag_group_halt_remediation
+        rem = await execute_dag_group_halt_remediation(
+            serial=primary_serial,
+            payload={
+                "project_id": pid,
+                "halt_reason": str(evaluation.get("halt_error") or orch.get("halt_reason") or ""),
+                "halted_node_id": str(evaluation.get("halted_node_id") or orch.get("halted_node_id") or "frame_acquire"),
+                "halted_group_id": str(orch.get("halted_group_id") or "part_capture_alignment"),
+                "frontier_line": int(evaluation.get("frontier_line") or 0),
+                "target_total_lines": int(evaluation.get("target_total_lines") or 0),
+                "capture_loop_dropped": bool(
+                    "halted unexpectedly before completing" in str(evaluation.get("halt_error") or "").lower()
+                ),
+                "trigger_source": "watchdog_auto_remediate",
+                "trigger_reason": str(evaluation.get("halt_error") or "Watchdog detected halted session"),
+                "enforce_cooldown": True,
+                "spawn_worker_if_idle": True,
+                "max_auto_remediations_per_frontier": int(r_cfg.get("max_auto_remediations_per_frontier", 3) or 3),
+            },
+        )
+        if rem.get("recovered") and secondary_serial:
+            await send_status_update_to_secondary(
+                evaluation,
+                secondary_serial=secondary_serial,
+                event_kind="auto_recovering",
+                title=f"Auto-Remediation Resumed ({evaluation.get('part_label') or 'Part'})",
+                message=str(rem.get("message") or f"R.1->R.3 recovered '{rem.get('classification')}' & resumed G3"),
+                issue_detail=str(rem.get("exact_root_cause") or evaluation.get("halt_error") or ""),
+                resolution_detail=f"Playbook: {rem.get('remediation_playbook')} -> Ln {int(rem.get('resume_target_line') or 0):,}",
+                alert_user=True,
+            )
+        return rem
+    except Exception as wd_e:
+        print(f"[DeviceMonitor] Watchdog R.1->R.3 auto-remediation note: {wd_e}")
+        return {"status": "error", "recovered": False, "error": str(wd_e)}
+    finally:
+        _watchdog_remediating_sessions.discard(session_id)
+
+
 async def run_monitor_tick() -> Dict[str, Any]:
     """Executes one evaluation + Pixel 8 overlay push + gated Pixel 10 stall/resolution/status cycle."""
     if not monitor_config.get("enabled", True):
@@ -3529,6 +3626,17 @@ async def run_monitor_tick() -> Dict[str, Any]:
         sec_serial = secondary_dev.get("serial") if secondary_dev else None
         if sec_serial:
             await ensure_secondary_adb_reverse(sec_serial)
+
+        auto_remediation_res: Optional[Dict[str, Any]] = None
+        if evaluation.get("pipeline_halted") and not evaluation.get("is_running"):
+            auto_remediation_res = await _try_watchdog_auto_remediate_halted_session(
+                evaluation,
+                session_id=target_sid,
+                primary_serial=primary_serial,
+                secondary_serial=sec_serial,
+            )
+            if isinstance(auto_remediation_res, dict) and auto_remediation_res.get("recovered"):
+                evaluation = await run_in_session_thread(evaluate_data_driven_progress)
 
         alert_res: Dict[str, Any] = {"status": "skipped", "reason": "healthy"}
         status_updates: List[Dict[str, Any]] = []
@@ -3553,6 +3661,7 @@ async def run_monitor_tick() -> Dict[str, Any]:
         "secondary_serial": sec_serial,
         "overlay": overlay_res,
         "alert": alert_res,
+        "auto_remediation": auto_remediation_res,
         "status_updates": status_updates,
     }
 

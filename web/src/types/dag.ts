@@ -560,16 +560,38 @@ export const NODES_METADATA: NodeMeta[] = [
     accentColor: '#10b981',
     hasConfig: true
   },
-  // R · Recovery Detour
+  // R · Autonomous Halt & Surface Recovery Detour (R.1 -> R.2 -> R.3 -> G3.1)
   {
-    id: 'troubleshoot_recovery',
-    step: 'R',
-    shortName: 'Auth & Recovery',
-    fullName: 'R. AUTH & SURFACE RECOVERY',
-    subhead: 'Tracking Loss · Phone PIN 2992 Guard',
-    desc: 'Triggered automatically when line-number or wrapped content tracking is lost. Audits Phone & Desktop Corporate Portal auth, submits Teams PIN 2992 at most once with lockout circuit-breaker protection, restores editor modes, and realigns frontier.',
+    id: 'halt_diagnostics',
+    step: '1',
+    shortName: 'Halt Classifier',
+    fullName: 'R.1 HALT DIAGNOSTICS & CIRCUIT BREAKER',
+    subhead: 'Classify Root Cause · Breaker',
+    desc: 'Captures exact failure cause (exception, stop_reason, ADB/display, Teams file drift), enforces safety gates (operator stop, PIN 2992 lockout, per-frontier circuit breaker), and selects the deterministic remediation playbook.',
     group: 'troubleshooting',
     accentColor: '#f59e0b',
+    hasConfig: true
+  },
+  {
+    id: 'troubleshoot_recovery',
+    step: '2',
+    shortName: 'Auth & Surface',
+    fullName: 'R.2 AUTH, DISPLAY & TARGET-FILE RECOVERY',
+    subhead: 'ADB · PIN 2992 (1x) · Target .md',
+    desc: 'Executes the selected playbook: reconnects ADB/display, audits Phone Display #0 & Desktop Corporate Portal auth with single-attempt Teams PIN 2992 lockout guard, re-opens the target part .md file (leaving folder/_map.md view), maximizes via □, and enforces Dark & Edit mode.',
+    group: 'troubleshooting',
+    accentColor: '#f59e0b',
+    hasConfig: true
+  },
+  {
+    id: 'auto_resume_handoff',
+    step: '3',
+    shortName: 'Realign & Resume',
+    fullName: 'R.3 FRONTIER REALIGN & AUTONOMOUS RESUME',
+    subhead: 'Gap/Frontier · Clear Halt · G3',
+    desc: 'Verifies target part tracking is live, prunes regressed frames, navigates to the first missing gap line or active frontier, clears HALTED flags, notifies Web UI & Pixel 10, and hands back seamlessly into G3.1 Image Capture.',
+    group: 'troubleshooting',
+    accentColor: '#34d399',
     hasConfig: true
   }
 ];

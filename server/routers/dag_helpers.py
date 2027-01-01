@@ -5454,26 +5454,60 @@ async def run_decoupled_continuous_part_worker(
             )
             prev_frontier_loop = max((int(f.get("bottom_line") or 0) for f in prev_frames_loop), default=0)
 
-            cap_res = await execute_dag_group_capture_alignment(
-                serial=active_serial,
-                project_id=eff_pid_loop or None,
-                display_id=target_disp_id,
-                resume_from_line=cur_resume_ln,
-                payload=cap_payload,
-            )
+            cap_exc_type = ""
+            cap_exc_msg = ""
+            try:
+                cap_res = await execute_dag_group_capture_alignment(
+                    serial=active_serial,
+                    project_id=eff_pid_loop or None,
+                    display_id=target_disp_id,
+                    resume_from_line=cur_resume_ln,
+                    payload=cap_payload,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as g3_exc:
+                cap_exc_type = type(g3_exc).__name__
+                cap_exc_msg = str(g3_exc)
+                active_nid_exc = str(state.dag_state.get("current_active_node") or "frame_acquire")
+                cap_res = {
+                    "status": "error",
+                    "group": "part_capture_alignment",
+                    "project_id": eff_pid_loop,
+                    "stop_reason": f"unhandled_exception:{cap_exc_type}",
+                    "halted_node_id": active_nid_exc,
+                    "exception_type": cap_exc_type,
+                    "exception_message": cap_exc_msg,
+                    "error": f"{cap_exc_type} on {active_nid_exc}: {cap_exc_msg}",
+                    "message": f"{cap_exc_type} on {active_nid_exc}: {cap_exc_msg}",
+                }
             cur_resume_ln = None
             if total_heals > 0:
                 cap_res["auto_heal_resume_cycles"] = total_heals
 
-            if cap_res.get("status") == "success" or not state.capture_loop_running:
+            user_stopped_loop = bool(
+                state.orchestration_state.get("user_stopped_pipeline")
+                or state.orchestration_state.get("scan_aborted")
+                or (eff_pid_loop and (state.is_project_id_deleted(eff_pid_loop) or db.get_project(eff_pid_loop) is None))
+            )
+            # Self-repair spurious loop flag drop: if G3 succeeded cleanly while operator did NOT stop, restore running flag!
+            if cap_res.get("status") == "success":
+                if not state.capture_loop_running and not user_stopped_loop:
+                    state.capture_loop_running = True
                 return cap_res
+
             if (
-                cap_res.get("status") in ("cancelled", "stopped")
+                user_stopped_loop
+                or cap_res.get("status") in ("cancelled", "stopped")
                 or cap_res.get("lockout_protected")
                 or cap_res.get("stop_reason") in non_recoverable_reasons
-                or (eff_pid_loop and (state.is_project_id_deleted(eff_pid_loop) or db.get_project(eff_pid_loop) is None))
             ):
                 return cap_res
+
+            # If capture_loop_running dropped unexpectedly without operator stop, treat as recoverable spurious_loop_drop
+            loop_dropped_mid_g3 = not state.capture_loop_running
+            if loop_dropped_mid_g3 and not user_stopped_loop:
+                state.capture_loop_running = True
 
             new_frames_loop = (
                 db.get_frames(eff_pid_loop) if eff_pid_loop else list(state.captured_frames.values())
@@ -5491,91 +5525,170 @@ async def run_decoupled_continuous_part_worker(
                 return cap_res
 
             total_heals += 1
-            halt_diag = cap_res.get("error") or cap_res.get("message") or cap_res.get("stop_reason") or "G3 interrupted before EOF"
+            halt_diag = (
+                cap_res.get("error")
+                or cap_res.get("message")
+                or cap_res.get("stop_reason")
+                or (f"{cap_exc_type}: {cap_exc_msg}" if cap_exc_type else "")
+                or f"G3 interrupted before EOF at Ln {new_frontier_loop:,}"
+            )
+            cap_gap_ranges = list(((cap_res.get("gap_audit") or {}).get("gap_ranges")) or [])
+            cap_eff_target = int((cap_res.get("target_assurance") or {}).get("effective_target_lines") or 0)
+            halted_nid_g3 = str(
+                cap_res.get("halted_node_id")
+                or next(
+                    (
+                        nid for nid, nd in (state.dag_state.get("nodes") or {}).items()
+                        if isinstance(nd, dict) and (nd.get("status") in ("error", "failed", "aborted") or nd.get("error"))
+                    ),
+                    "frame_acquire",
+                )
+            )
             ahr_msg = (
-                f"🔄 G3 Auto Heal & Resume ({total_heals}/{max_total_heals}) at frontier Ln {new_frontier_loop:,} "
+                f"🔄 G3 -> R Autonomous Halt Remediation ({total_heals}/{max_total_heals}) at frontier Ln {new_frontier_loop:,} "
                 f"after recoverable halt: {halt_diag}"
             )
             state.latest_telemetry["status_message"] = ahr_msg
-            try:
-                state.record_diagnostics_trace_event(
-                    event_type="LOOP_AUTO_HEAL_AND_RESUME",
-                    node_id="verification_trigger",
-                    target_top_line=max(1, new_frontier_loop + 1),
-                    reason=ahr_msg,
-                    recovery_action="Running automatic viewport heal + frontier realignment and resuming G3 capture to EOF",
-                )
-            except Exception:
-                pass
             await emit_dag_telemetry_event(
                 category="SYSTEM",
                 message=ahr_msg,
-                dag="part_capture_alignment",
-                node_id="verification_trigger",
+                dag="troubleshooting",
+                node_id="halt_diagnostics",
                 serial=active_serial,
             )
 
-            if not is_mock_worker:
-                try:
-                    await auto_fix_viewport(active_serial, target_disp_id)
-                except Exception as af_e:
-                    print(f"[DecoupledWorker] Auto Heal autofix-viewport note: {af_e}")
-                heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
-                try:
-                    heal_out = await heal_fn(active_serial, target_disp_id, "verification_trigger")
-                    if isinstance(heal_out, dict) and heal_out.get("lockout_protected"):
-                        return {
-                            **cap_res,
-                            "status": "error",
-                            "lockout_protected": True,
-                            "stop_reason": "teams_pin_lockout_protected",
-                            "error": heal_out.get("message") or "Teams PIN lockout guard halted Auto Heal & Resume",
-                            "auto_heal_resume_cycles": total_heals,
-                        }
-                except Exception as ah_e:
-                    print(f"[DecoupledWorker] Auto Heal env note: {ah_e}")
+            # Route through the structured R.1 -> R.2 -> R.3 Autonomous Halt Remediation DAG Flow!
+            rem_res = await execute_dag_group_halt_remediation(
+                serial=active_serial,
+                payload={
+                    "display_id": target_disp_id,
+                    "project_id": eff_pid_loop,
+                    "halt_reason": halt_diag,
+                    "stop_reason": str(cap_res.get("stop_reason") or ""),
+                    "halted_node_id": halted_nid_g3,
+                    "halted_group_id": "part_capture_alignment",
+                    "exception_type": cap_exc_type,
+                    "exception_message": cap_exc_msg,
+                    "frontier_line": new_frontier_loop,
+                    "target_total_lines": cap_eff_target or int(state.latest_telemetry.get("target_total_lines") or 0),
+                    "gap_ranges": cap_gap_ranges,
+                    "capture_loop_dropped": loop_dropped_mid_g3,
+                    "last_result_status": str(cap_res.get("status") or ""),
+                    "trigger_source": "part_capture_alignment_halt",
+                    "trigger_reason": halt_diag,
+                    "max_auto_remediations_per_frontier": max(max_auto_heal_cycles, 1),
+                    "max_total_remediations_per_part": max(max_total_heals, 3),
+                    "in_worker_inline": True,
+                    "spawn_worker_if_idle": False,
+                    "enforce_cooldown": False,
+                },
+            )
+            if rem_res.get("lockout_protected"):
+                return {
+                    **cap_res,
+                    "status": "error",
+                    "lockout_protected": True,
+                    "stop_reason": "teams_pin_lockout_protected",
+                    "halted_node_id": "troubleshoot_recovery",
+                    "error": rem_res.get("error") or "Teams PIN 2992 lockout guard halted autonomous remediation",
+                    "remediation_result": rem_res,
+                    "auto_heal_resume_cycles": total_heals,
+                }
+            if not rem_res.get("recovered", False):
+                # R.1 circuit breaker tripped or R.2/R.3 could not restore clean tracking -> surface exact root cause!
+                return {
+                    **cap_res,
+                    "status": "error",
+                    "halted_node_id": str(rem_res.get("halted_node_id") or halted_nid_g3),
+                    "error": str(rem_res.get("exact_root_cause") or rem_res.get("error") or halt_diag),
+                    "message": str(rem_res.get("message") or rem_res.get("error") or halt_diag),
+                    "remediation_result": rem_res,
+                    "auto_heal_resume_cycles": total_heals,
+                }
 
-            try:
-                state.prune_regressed_frames()
-            except Exception:
-                pass
-            try:
-                state.sync_resume_frontier_state()
-            except Exception:
-                pass
-            # If EOF was already reached and only small internal gap(s) blocked the 0-Gap Gate,
-            # align directly to the first missing gap line instead of jumping back to EOF!
-            gap_override_ln: Optional[int] = None
-            cap_gap_ranges = list(((cap_res.get("gap_audit") or {}).get("gap_ranges")) or [])
-            cap_eff_target = int((cap_res.get("target_assurance") or {}).get("effective_target_lines") or 0)
-            if (
-                cap_gap_ranges
-                and (cap_res.get("eof_reached") or (cap_eff_target > 0 and new_frontier_loop >= max(1, cap_eff_target - 4)))
-            ):
-                first_gap_lo = int(cap_gap_ranges[0][0] or 0)
-                if first_gap_lo > 0 and first_gap_lo < new_frontier_loop:
-                    gap_override_ln = max(1, first_gap_lo - 2)
-            try:
-                await align_viewport_for_auto_resume(
-                    serial=active_serial,
-                    disp_id=target_disp_id,
-                    override_resume_top_line=gap_override_ln,
-                )
-            except Exception as al_e:
-                print(f"[DecoupledWorker] Auto Heal align note: {al_e}")
-
+            # Restore clean running flags and pass R.3's target line into the next G3 iteration
+            state.capture_loop_running = True
             state.orchestration_state["manual_attention_required"] = False
             state.orchestration_state["halt_reason"] = None
+            state.orchestration_state["pipeline_halted_unexpectedly"] = False
+            r3_target = int(rem_res.get("resume_target_line") or 0)
+            if r3_target > 0 and cap_gap_ranges and (cap_res.get("eof_reached") or (cap_eff_target > 0 and new_frontier_loop >= max(1, cap_eff_target - 4))):
+                cur_resume_ln = r3_target
             await state.ws_manager.broadcast({
                 "type": "capture_loop_status",
                 "running": True,
                 "auto_healed_and_resumed": True,
                 "auto_heal_cycle": total_heals,
+                "remediation_playbook": rem_res.get("remediation_playbook"),
                 "dag": state.dag_state,
                 "telemetry": state.latest_telemetry,
             })
             if not is_mock_worker:
                 await asyncio.sleep(0.25)
+
+    async def _ensure_target_part_open_with_r_recovery(
+        *,
+        target_proj: Dict[str, Any],
+        target_pid: str,
+        target_disp_id: int,
+        target_part_number: int,
+    ) -> Dict[str, Any]:
+        """
+        Ensures Teams has the exact target part `.md` open before G2/G3; if Teams is on a
+        folder view, `_map.md`, wrong part, blank auth screen, or ADB hiccupped, automatically
+        routes through R.1 -> R.2 -> R.3 (`wrong_file_or_folder_view`) and retries cleanly!
+        """
+        if is_mock_worker:
+            return {"ok": True, "switched": False, "status": "mock"}
+        from services.ui_automator_service import ensure_target_part_file_open_for_capture
+        part_open = await ensure_target_part_file_open_for_capture(
+            serial=active_serial,
+            display_id=target_disp_id,
+            project=target_proj,
+            project_id=target_pid or state.get_current_project_id(),
+            target_part_number=target_part_number,
+            ensure_editor_ready=True,
+        )
+        if part_open.get("ok"):
+            return part_open
+        err_open = str(part_open.get("error") or f"Failed to open Part {target_part_number} before capture")
+        rem_open = await execute_dag_group_halt_remediation(
+            serial=active_serial,
+            payload={
+                "display_id": target_disp_id,
+                "project_id": target_pid or state.get_current_project_id() or "",
+                "halt_reason": err_open,
+                "stop_reason": "wrong_file_open_map_not_part",
+                "halted_node_id": "frame_acquire",
+                "halted_group_id": "part_capture_alignment",
+                "trigger_source": "pre_g3_target_part_guard",
+                "trigger_reason": err_open,
+                "in_worker_inline": True,
+                "spawn_worker_if_idle": False,
+                "skip_viewport_align": True,
+                "enforce_cooldown": False,
+            },
+        )
+        if rem_open.get("lockout_protected"):
+            return {
+                "ok": False,
+                "lockout_protected": True,
+                "stop_reason": "teams_pin_lockout_protected",
+                "error": rem_open.get("error") or err_open,
+            }
+        if rem_open.get("recovered"):
+            retry_open = await ensure_target_part_file_open_for_capture(
+                serial=active_serial,
+                display_id=target_disp_id,
+                project=target_proj,
+                project_id=target_pid or state.get_current_project_id(),
+                target_part_number=target_part_number,
+                ensure_editor_ready=True,
+            )
+            if retry_open.get("ok"):
+                return {**retry_open, "recovered_via_r_dag": True}
+            return {**retry_open, "remediation_result": rem_open}
+        return {**part_open, "remediation_result": rem_open}
 
     with state.track_project_task("decoupled_capture_loop", project_id=bound_pid or None):
         try:
@@ -5690,23 +5803,26 @@ async def run_decoupled_continuous_part_worker(
                         state.update_project_task_context(project_id=part_pid, bundle_id=eff_bundle_id or None)
 
                     # Hard Guard: even when active_pno == pno (e.g. Part 1 hydrated by G1), ensure Teams switched
-                    # off `*_map.md` (or folder view) onto this part's actual `.md` file BEFORE G2/G3!
+                    # off `*_map.md` (or folder view) onto this part's actual `.md` file BEFORE G2/G3 (with R.1->R.3 auto-recovery)!
                     if not is_mock_worker:
-                        from services.ui_automator_service import ensure_target_part_file_open_for_capture
-                        part_open_a = await ensure_target_part_file_open_for_capture(
-                            serial=active_serial,
-                            display_id=disp_id,
-                            project=active_now,
-                            project_id=part_pid or state.get_current_project_id(),
+                        part_open_a = await _ensure_target_part_open_with_r_recovery(
+                            target_proj=active_now,
+                            target_pid=part_pid or state.get_current_project_id() or "",
+                            target_disp_id=disp_id,
                             target_part_number=pno,
-                            ensure_editor_ready=True,
                         )
                         if not part_open_a.get("ok"):
                             err_pa = str(part_open_a.get("error") or f"Failed to open Part {pno} before capture")
-                            last_result = {"status": "error", "error": err_pa, "stop_reason": "wrong_file_open_map_not_part"}
+                            last_result = {
+                                "status": "error",
+                                "error": err_pa,
+                                "stop_reason": str(part_open_a.get("stop_reason") or "wrong_file_open_map_not_part"),
+                                "lockout_protected": bool(part_open_a.get("lockout_protected", False)),
+                            }
                             capture_stage_failed = True
                             state.orchestration_state["manual_attention_required"] = True
                             state.orchestration_state["halt_reason"] = err_pa
+                            state.orchestration_state["halted_node_id"] = "troubleshoot_recovery" if part_open_a.get("lockout_protected") else "frame_acquire"
                             break
 
                     state.prune_regressed_frames()
@@ -5799,12 +5915,25 @@ async def run_decoupled_continuous_part_worker(
                     })
                     last_result = part_cap_res
 
-                    if part_cap_res.get("status") != "success" or not state.capture_loop_running:
+                    if part_cap_res.get("status") != "success":
                         capture_stage_failed = True
                         if part_cap_res.get("status") not in ("cancelled", "stopped"):
                             state.orchestration_state["manual_attention_required"] = True
-                            state.orchestration_state["halt_reason"] = part_cap_res.get("error") or part_cap_res.get("message")
+                            state.orchestration_state["halt_reason"] = (
+                                part_cap_res.get("error")
+                                or part_cap_res.get("message")
+                                or part_cap_res.get("stop_reason")
+                                or f"G3 capture failed on Part {pno} (status={part_cap_res.get('status')})"
+                            )
+                            if part_cap_res.get("halted_node_id"):
+                                state.orchestration_state["halted_node_id"] = str(part_cap_res["halted_node_id"])
                         break
+                    if not state.capture_loop_running:
+                        if state.orchestration_state.get("user_stopped_pipeline") or state.orchestration_state.get("scan_aborted"):
+                            capture_stage_failed = True
+                            break
+                        # Spurious flag drop after clean part capture -> restore flag so bundle chaining continues!
+                        state.capture_loop_running = True
 
                 # Stage B: After ALL parts complete G3 capture -> Run G4 OCR Scan & File-Type-Specific Stitching across Parts 1..N!
                 if (
@@ -5869,20 +5998,23 @@ async def run_decoupled_continuous_part_worker(
                     # ALWAYS verify Teams switched from `*_map.md` to the target part file BEFORE G2/G3!
                     switched_part_b = False
                     if not is_mock_worker:
-                        from services.ui_automator_service import ensure_target_part_file_open_for_capture
-                        part_open_b = await ensure_target_part_file_open_for_capture(
-                            serial=active_serial,
-                            display_id=disp_id,
-                            project=cur_p_obj,
-                            project_id=cur_pid_chk or state.get_current_project_id(),
+                        part_open_b = await _ensure_target_part_open_with_r_recovery(
+                            target_proj=cur_p_obj,
+                            target_pid=cur_pid_chk or state.get_current_project_id() or "",
+                            target_disp_id=disp_id,
                             target_part_number=cur_pno_b,
-                            ensure_editor_ready=True,
                         )
                         if not part_open_b.get("ok"):
                             err_pb = str(part_open_b.get("error") or f"Failed to open target part '{cur_p_obj.get('name') or cur_pno_b}' before capture")
-                            last_result = {"status": "error", "error": err_pb, "stop_reason": "wrong_file_open_map_not_part"}
+                            last_result = {
+                                "status": "error",
+                                "error": err_pb,
+                                "stop_reason": str(part_open_b.get("stop_reason") or "wrong_file_open_map_not_part"),
+                                "lockout_protected": bool(part_open_b.get("lockout_protected", False)),
+                            }
                             state.orchestration_state["manual_attention_required"] = True
                             state.orchestration_state["halt_reason"] = err_pb
+                            state.orchestration_state["halted_node_id"] = "troubleshoot_recovery" if part_open_b.get("lockout_protected") else "frame_acquire"
                             break
                         switched_part_b = bool(part_open_b.get("switched"))
 
@@ -5967,11 +6099,22 @@ async def run_decoupled_continuous_part_worker(
                     )
                     resume_from_line = None
 
-                    if last_result.get("status") != "success" or not state.capture_loop_running:
+                    if last_result.get("status") != "success":
                         if last_result.get("status") not in ("cancelled", "stopped"):
                             state.orchestration_state["manual_attention_required"] = True
-                            state.orchestration_state["halt_reason"] = last_result.get("error") or last_result.get("message")
+                            state.orchestration_state["halt_reason"] = (
+                                last_result.get("error")
+                                or last_result.get("message")
+                                or last_result.get("stop_reason")
+                                or f"G3 capture failed on Part {cur_pno_b} (status={last_result.get('status')})"
+                            )
+                            if last_result.get("halted_node_id"):
+                                state.orchestration_state["halted_node_id"] = str(last_result["halted_node_id"])
                         break
+                    if not state.capture_loop_running:
+                        if state.orchestration_state.get("user_stopped_pipeline") or state.orchestration_state.get("scan_aborted"):
+                            break
+                        state.capture_loop_running = True
 
                     # Multi-part auto-chain: switch to next part if bundle has more pending parts
                     mp_state = state.sync_multipart_state_from_alignment()
@@ -5993,10 +6136,64 @@ async def run_decoupled_continuous_part_worker(
             was_cancelled = True
             last_result = {"status": "cancelled", "message": "Decoupled capture loop cancelled"}
             raise
+        except Exception as worker_exc:
+            exc_type_w = type(worker_exc).__name__
+            exc_msg_w = str(worker_exc)
+            failed_nid_w = str(state.dag_state.get("current_active_node") or "frame_acquire")
+            exact_exc_err = f"Unhandled {exc_type_w} on {failed_nid_w}: {exc_msg_w}"
+            last_result = {
+                "status": "error",
+                "group": "part_capture_alignment",
+                "halted_node_id": failed_nid_w,
+                "stop_reason": f"unhandled_exception:{exc_type_w}",
+                "exception_type": exc_type_w,
+                "exception_message": exc_msg_w,
+                "error": exact_exc_err,
+                "message": exact_exc_err,
+            }
+            state.orchestration_state["manual_attention_required"] = True
+            state.orchestration_state["halt_reason"] = exact_exc_err
+            state.orchestration_state["halted_node_id"] = failed_nid_w
+            state.orchestration_state["halted_group_id"] = "part_capture_alignment"
+            # Attempt autonomous R.1 -> R.2 -> R.3 recovery + worker relaunch before surfacing a SEVERE halt!
+            try:
+                r_grp_cfg = get_scope_config("group", "troubleshooting")
+                if bool(r_grp_cfg.get("auto_remediate_unexpected_halts", True)) and not state.orchestration_state.get("user_stopped_pipeline"):
+                    state.capture_loop_running = False
+                    rem_exc_res = await execute_dag_group_halt_remediation(
+                        serial=active_serial,
+                        payload={
+                            "project_id": bound_pid or state.get_current_project_id() or "",
+                            "halt_reason": exact_exc_err,
+                            "stop_reason": f"unhandled_exception:{exc_type_w}",
+                            "halted_node_id": failed_nid_w,
+                            "halted_group_id": "part_capture_alignment",
+                            "exception_type": exc_type_w,
+                            "exception_message": exc_msg_w,
+                            "trigger_source": "worker_unexpected_halt",
+                            "trigger_reason": exact_exc_err,
+                            "spawn_worker_if_idle": True,
+                            "enforce_cooldown": False,
+                        },
+                    )
+                    if rem_exc_res.get("recovered") and rem_exc_res.get("worker_spawned"):
+                        last_result = {
+                            "status": "auto_remediated",
+                            "group": "troubleshooting",
+                            "remediation_result": rem_exc_res,
+                            "message": rem_exc_res.get("message") or "Recovered & resumed G3 automatically",
+                        }
+                        state.orchestration_state["manual_attention_required"] = False
+                        state.orchestration_state["halt_reason"] = None
+            except Exception as rem_e:
+                print(f"[DecoupledWorker] Post-exception R.1->R.3 remediation note: {rem_e}")
         finally:
-            state.capture_loop_running = False
-            state.latest_telemetry["is_pacing"] = False
-            state.dag_state["current_active_node"] = None
+            res_status_fin = str((last_result or {}).get("status") or "").lower()
+            auto_remediated_spawned = bool(res_status_fin == "auto_remediated")
+            if not auto_remediated_spawned:
+                state.capture_loop_running = False
+                state.latest_telemetry["is_pacing"] = False
+                state.dag_state["current_active_node"] = None
             user_stopped_fin = bool(
                 was_cancelled
                 or state.orchestration_state.get("user_stopped_pipeline")
@@ -6004,9 +6201,9 @@ async def run_decoupled_continuous_part_worker(
                 or (bound_pid and state.is_project_id_deleted(bound_pid))
                 or not db.get_active_project()
             )
-            res_status_fin = str((last_result or {}).get("status") or "").lower()
             unexpected_halt_fin = bool(
                 not user_stopped_fin
+                and not auto_remediated_spawned
                 and (
                     res_status_fin in ("error", "failed", "busy")
                     or state.orchestration_state.get("manual_attention_required")
@@ -6016,14 +6213,10 @@ async def run_decoupled_continuous_part_worker(
             if user_stopped_fin and (not db.get_active_project() or (bound_pid and state.is_project_id_deleted(bound_pid))):
                 state.orchestration_state["status"] = "IDLE"
             elif unexpected_halt_fin:
-                halt_msg_fin = str(
-                    state.orchestration_state.get("halt_reason")
-                    or (last_result or {}).get("error")
-                    or (last_result or {}).get("message")
-                    or "Capture pipeline halted unexpectedly before completing"
-                )
+                from dag_nodes.halt_diagnostics_node import classify_pipeline_halt
                 halted_nid_fin = str(
                     state.orchestration_state.get("halted_node_id")
+                    or (last_result or {}).get("halted_node_id")
                     or next(
                         (
                             nid for nid, nd in (state.dag_state.get("nodes") or {}).items()
@@ -6033,6 +6226,25 @@ async def run_decoupled_continuous_part_worker(
                     )
                 )
                 halted_gid_fin = str(state.orchestration_state.get("halted_group_id") or (last_result or {}).get("group") or "part_capture_alignment")
+                fin_diag = classify_pipeline_halt(
+                    halt_reason=str(state.orchestration_state.get("halt_reason") or (last_result or {}).get("error") or (last_result or {}).get("message") or ""),
+                    stop_reason=str((last_result or {}).get("stop_reason") or ""),
+                    halted_node_id=halted_nid_fin,
+                    halted_group_id=halted_gid_fin,
+                    exception_type=str((last_result or {}).get("exception_type") or ""),
+                    exception_message=str((last_result or {}).get("exception_message") or ""),
+                    frontier_line=int(state.latest_telemetry.get("current_bottom_line") or 0),
+                    target_total_lines=int(state.latest_telemetry.get("target_total_lines") or 0),
+                    capture_loop_dropped=bool(res_status_fin in ("", "idle", "success")),
+                    last_result_status=res_status_fin,
+                )
+                halt_msg_fin = str(
+                    state.orchestration_state.get("halt_reason")
+                    or (last_result or {}).get("error")
+                    or (last_result or {}).get("message")
+                    or fin_diag.get("exact_root_cause")
+                    or "Capture pipeline halted unexpectedly before completing"
+                )
                 state.orchestration_state.update({
                     "status": "HALTED",
                     "pipeline_halted_unexpectedly": True,
@@ -6040,6 +6252,8 @@ async def run_decoupled_continuous_part_worker(
                     "halt_reason": halt_msg_fin,
                     "halted_node_id": halted_nid_fin,
                     "halted_group_id": halted_gid_fin,
+                    "halt_classification": fin_diag.get("classification"),
+                    "halt_remediation_playbook": fin_diag.get("remediation_playbook"),
                     "halted_at_iso": datetime.now().isoformat(),
                 })
                 state.latest_telemetry["status_message"] = f"⛔ PIPELINE HALTED: {halt_msg_fin[:140]}"
@@ -6047,7 +6261,7 @@ async def run_decoupled_continuous_part_worker(
                     state.record_diagnostics_trace_event(
                         event_type="LOOP_STOPPED",
                         node_id=halted_nid_fin,
-                        reason=f"PIPELINE HALTED: {halt_msg_fin}",
+                        reason=f"PIPELINE HALTED [{fin_diag.get('classification')}]: {halt_msg_fin}",
                     )
                 except Exception:
                     pass
@@ -6060,14 +6274,15 @@ async def run_decoupled_continuous_part_worker(
                     )
                 except Exception as _halt_alert_err:
                     print(f"[DecoupledWorker] Halt alert dispatch note: {_halt_alert_err}")
-            await state.ws_manager.broadcast({
-                "type": "capture_loop_status",
-                "running": False,
-                "halted": unexpected_halt_fin,
-                "result": last_result,
-                "dag": state.dag_state,
-                "telemetry": state.latest_telemetry,
-            })
+            if not auto_remediated_spawned:
+                await state.ws_manager.broadcast({
+                    "type": "capture_loop_status",
+                    "running": False,
+                    "halted": unexpected_halt_fin,
+                    "result": last_result,
+                    "dag": state.dag_state,
+                    "telemetry": state.latest_telemetry,
+                })
     return last_result
 
 
@@ -7394,27 +7609,224 @@ async def execute_dag_group_position_navigation(serial: Optional[str] = None, pa
     }
 
 
+async def execute_dag_group_halt_remediation(
+    serial: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Executes the full 3-stage Autonomous Halt Remediation DAG Flow (Group R):
+      R.1 `halt_diagnostics`      — Exact root-cause classification + safety gates + per-frontier circuit breaker
+      R.2 `troubleshoot_recovery` — Playbook execution (ADB/display reconnect, guarded 1x PIN 2992, target .md reopen, surface heal)
+      R.3 `auto_resume_handoff`   — Gap/frontier realignment, HALTED clear, resolution push & G3.1 resume handoff
+    """
+    payload = dict(payload or {})
+    active_serial = await get_active_adb_serial(serial or payload.get("serial"))
+    is_mock = bool(not active_serial or "mock" in str(active_serial).lower())
+    disp_id = payload.get("display_id") or (0 if is_mock else await detect_external_display_id(active_serial))
+
+    r_grp = state.dag_state.setdefault("groups", {}).setdefault("troubleshooting", {
+        "id": "troubleshooting",
+        "title": "R · Autonomous Halt & Surface Recovery",
+        "nodes": ["halt_diagnostics", "troubleshoot_recovery", "auto_resume_handoff"],
+        "status": "active",
+        "progress": {},
+    })
+    r_grp["status"] = "active"
+    r_grp["progress"] = {"percent": 15, "stage": "R.1 Classifying halt root cause & checking circuit breaker...", "status": "running"}
+    state.dag_state["current_active_group"] = "troubleshooting"
+    state.dag_state["current_active_node"] = "halt_diagnostics"
+    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "group_id": "troubleshooting", "node_id": "halt_diagnostics"})
+
+    # ── STAGE R.1: Halt Diagnostics & Circuit Breaker ──
+    r1_opts = {
+        **payload,
+        "serial": active_serial,
+        "display_id": disp_id,
+        "skip_env_heal": True,
+    }
+    r1_res = await _call_run_single_dag_node("halt_diagnostics", r1_opts)
+    r1_data = r1_res.get("data") if isinstance(r1_res.get("data"), dict) else r1_res
+    can_remediate = bool(r1_data.get("can_remediate", r1_res.get("status") == "success"))
+    cooldown_active = bool(r1_data.get("cooldown_active", False))
+    lockout_r1 = bool(r1_data.get("lockout_protected", False))
+    classification = str(r1_data.get("classification") or "unknown")
+    playbook = str(r1_data.get("remediation_playbook") or "unknown")
+    exact_cause = str(r1_data.get("exact_root_cause") or payload.get("halt_reason") or "Unexpected halt")
+    resume_target_line = int(r1_data.get("resume_target_line") or 0)
+
+    if not can_remediate:
+        r_grp["status"] = "idle" if cooldown_active else "error"
+        r_grp["progress"] = {
+            "percent": 33,
+            "stage": str(r1_res.get("message") or r1_res.get("error") or "Auto-remediation blocked by R.1 gate"),
+            "status": "idle" if cooldown_active else "error",
+            "error": None if cooldown_active else str(r1_res.get("error") or exact_cause),
+        }
+        state.dag_state["current_active_node"] = None
+        await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "group_id": "troubleshooting", "node_id": "halt_diagnostics"})
+        return {
+            "status": "skipped" if cooldown_active else "error",
+            "group": "troubleshooting",
+            "node_id": "halt_diagnostics",
+            "halted_node_id": str(r1_data.get("halted_node_id") or payload.get("halted_node_id") or "frame_acquire"),
+            "recovered": False,
+            "can_remediate": False,
+            "cooldown_active": cooldown_active,
+            "lockout_protected": lockout_r1,
+            "classification": classification,
+            "remediation_playbook": playbook,
+            "exact_root_cause": exact_cause,
+            "circuit_breaker": r1_data.get("circuit_breaker"),
+            "r1": r1_res,
+            "error": str(r1_res.get("error") or exact_cause),
+            "message": str(r1_res.get("message") or exact_cause),
+        }
+
+    # ── STAGE R.2: Auth, Display, Target-File & Surface Recovery ──
+    r_grp["progress"] = {"percent": 50, "stage": f"R.2 Running playbook '{playbook}' ({classification})...", "status": "running"}
+    state.dag_state["current_active_node"] = "troubleshoot_recovery"
+    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "group_id": "troubleshooting", "node_id": "troubleshoot_recovery"})
+
+    r2_opts = {
+        **payload,
+        "serial": active_serial,
+        "display_id": disp_id,
+        "remediation_playbook": playbook,
+        "classification": classification,
+        "trigger_source": payload.get("trigger_source") or "halt_diagnostics",
+        "trigger_reason": exact_cause,
+        "skip_env_heal": True,
+    }
+    r2_res = await _call_run_single_dag_node("troubleshoot_recovery", r2_opts)
+    r2_data = r2_res.get("data") if isinstance(r2_res.get("data"), dict) else r2_res
+    lockout_r2 = bool(r2_data.get("lockout_protected") or r2_res.get("lockout_protected"))
+    r2_ok = bool(r2_res.get("status") == "success" and not lockout_r2)
+
+    # For non-auth transient/spurious halts, also run lightweight env heal if R.2 reported surface issues without lockout
+    if not r2_ok and not lockout_r2 and not is_mock and playbook in ("spurious_loop_drop", "transient_worker_exception", "gap_or_target_gate_blocked"):
+        try:
+            await auto_fix_viewport(active_serial, disp_id)
+            heal_fn_r2 = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
+            heal_out_r2 = await heal_fn_r2(active_serial, disp_id, "troubleshoot_recovery")
+            if isinstance(heal_out_r2, dict) and heal_out_r2.get("lockout_protected"):
+                lockout_r2 = True
+        except Exception:
+            pass
+
+    if not r2_ok or lockout_r2:
+        r2_err = str(r2_res.get("error") or r2_res.get("message") or exact_cause)
+        r_grp["status"] = "error"
+        r_grp["progress"] = {"percent": 66, "stage": f"R.2 Recovery halted: {r2_err[:120]}", "status": "error", "error": r2_err}
+        state.dag_state["current_active_node"] = None
+        await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "group_id": "troubleshooting", "node_id": "troubleshoot_recovery"})
+        return {
+            "status": "error",
+            "group": "troubleshooting",
+            "node_id": "troubleshoot_recovery",
+            "halted_node_id": "troubleshoot_recovery",
+            "recovered": False,
+            "lockout_protected": lockout_r2,
+            "classification": classification,
+            "remediation_playbook": playbook,
+            "exact_root_cause": exact_cause,
+            "r1": r1_res,
+            "r2": r2_res,
+            "result": r2_res,
+            "error": r2_err,
+            "message": r2_err,
+        }
+
+    # ── STAGE R.3: Frontier Realign & Autonomous Resume Handoff ──
+    r_grp["progress"] = {"percent": 82, "stage": f"R.3 Realigning viewport -> Ln {resume_target_line:,} & resuming G3.1...", "status": "running"}
+    state.dag_state["current_active_node"] = "auto_resume_handoff"
+    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "group_id": "troubleshooting", "node_id": "auto_resume_handoff"})
+
+    r3_opts = {
+        **payload,
+        "serial": active_serial,
+        "display_id": disp_id,
+        "remediation_playbook": playbook,
+        "classification": classification,
+        "exact_root_cause": exact_cause,
+        "resume_target_line": resume_target_line,
+        "lockout_protected": False,
+        "skip_env_heal": True,
+    }
+    r3_res = await _call_run_single_dag_node("auto_resume_handoff", r3_opts)
+    r3_data = r3_res.get("data") if isinstance(r3_res.get("data"), dict) else r3_res
+    r3_ok = bool(r3_res.get("status") == "success" and r3_data.get("ready_to_resume", True))
+
+    r_grp["status"] = "completed" if r3_ok else "error"
+    r_grp["progress"] = {
+        "percent": 100 if r3_ok else 85,
+        "stage": str(r3_res.get("message") or "Autonomous recovery complete"),
+        "status": "completed" if r3_ok else "error",
+        "error": None if r3_ok else str(r3_res.get("error") or ""),
+    }
+    state.dag_state["current_active_node"] = None
+    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "group_id": "troubleshooting", "node_id": "auto_resume_handoff"})
+
+    return {
+        "status": "success" if r3_ok else str(r3_res.get("status") or "error"),
+        "group": "troubleshooting",
+        "node_id": "auto_resume_handoff",
+        "recovered": r3_ok,
+        "ready_to_resume": bool(r3_data.get("ready_to_resume", r3_ok)),
+        "worker_spawned": bool(r3_data.get("worker_spawned", False)),
+        "resume_target_line": int(r3_data.get("resume_target_line") or resume_target_line),
+        "lockout_protected": False,
+        "classification": classification,
+        "remediation_playbook": playbook,
+        "exact_root_cause": exact_cause,
+        "circuit_breaker": r1_data.get("circuit_breaker"),
+        "r1": r1_res,
+        "r2": r2_res,
+        "r3": r3_res,
+        "result": r2_res,
+        "message": str(r3_res.get("message") or "R.1->R.2->R.3 recovery completed"),
+        "error": None if r3_ok else str(r3_res.get("error") or ""),
+    }
+
+
 async def execute_dag_group_troubleshooting(
     serial: Optional[str] = None,
     payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Runs the Advanced Troubleshooting & Auth Recovery node (Node T) with live step telemetry."""
-    payload = payload or {}
+    """
+    Runs Group R (`R · Autonomous Halt & Surface Recovery`):
+    - When `run_full_recovery_flow=True` or invoked via manual Group R run / halt trigger,
+      runs the full 3-stage closed-loop DAG (`R.1 halt_diagnostics -> R.2 troubleshoot_recovery -> R.3 auto_resume_handoff`).
+    - When invoked inline solely for a mid-frame auth check (`inline_auth_only=True`), runs R.2 directly.
+    """
+    payload = dict(payload or {})
+    trig_src = str(payload.get("trigger_source") or "manual_group_run")
+    use_full_flow = bool(
+        payload.get("run_full_recovery_flow")
+        or (
+            not payload.get("inline_auth_only", False)
+            and trig_src in ("manual_group_run", "watchdog_auto_remediate", "worker_unexpected_halt", "part_capture_alignment_halt", "pre_g3_target_part_guard")
+        )
+    )
+    if use_full_flow:
+        return await execute_dag_group_halt_remediation(serial=serial, payload=payload)
+
     active_serial = await get_active_adb_serial(serial or payload.get("serial"))
     disp_id = payload.get("display_id") or await detect_external_display_id(active_serial)
     opts = {
         **payload,
         "serial": active_serial,
         "display_id": disp_id,
-        "trigger_source": payload.get("trigger_source") or "manual_group_run",
+        "trigger_source": trig_src,
         "trigger_reason": payload.get("trigger_reason") or "Manual Troubleshooting & Auth Recovery execution",
         "skip_env_heal": True,
     }
     res = await _call_run_single_dag_node("troubleshoot_recovery", opts)
+    res_data = res.get("data") if isinstance(res.get("data"), dict) else {}
     return {
         "status": res.get("status", "success"),
         "group": "troubleshooting",
         "node_id": "troubleshoot_recovery",
+        "lockout_protected": bool(res.get("lockout_protected") or res_data.get("lockout_protected")),
         "result": res,
     }
 

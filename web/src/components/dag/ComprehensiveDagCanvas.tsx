@@ -150,7 +150,7 @@ export const GROUP_STAGES: GroupStageBox[] = [
     accent: '#22d3ee',
     x: 20,
     y: 506,
-    w: 716,
+    w: 660,
     h: 312,
   },
   {
@@ -159,20 +159,20 @@ export const GROUP_STAGES: GroupStageBox[] = [
     title: 'G5 · Analyzer, AST & Sandbox IDE',
     strategy: 'memfs_ts_ast_heal',
     accent: '#38bdf8',
-    x: 770,
+    x: 702,
     y: 506,
-    w: 514,
+    w: 472,
     h: 312,
   },
   {
     code: 'R',
     groupId: 'troubleshooting',
-    title: 'R · Recovery Detour',
-    strategy: 'pin_2992_guard',
+    title: 'R · Autonomous Halt & Surface Recovery',
+    strategy: 'autonomous_halt_recovery',
     accent: '#f59e0b',
-    x: 1318,
+    x: 1196,
     y: 506,
-    w: 342,
+    w: 464,
     h: 312,
   },
 ];
@@ -213,14 +213,14 @@ export const TRIGGER_NODES: TriggerNodeBox[] = [
   },
   {
     id: 'trig_recovery',
-    title: 'Tracking-Loss & PIN 2992 Breaker',
-    subtitle: 'Phone Display #0 · Corporate Portal Auth',
+    title: 'Auto Halt Recovery & PIN 2992 Breaker',
+    subtitle: 'R.1 Classify · R.2 Auth/File · R.3 Resume',
     accent: '#f59e0b',
     x: 1020,
     y: 16,
     w: 306,
     h: 88,
-    targets: ['troubleshoot_recovery'],
+    targets: ['halt_diagnostics', 'troubleshoot_recovery', 'auto_resume_handoff'],
   },
   {
     id: 'trig_eof_chain',
@@ -443,13 +443,13 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
     ],
   },
 
-  // G4 · OCR & Reproduce (5 cards in 3 top + 2 bottom inside x:20..736, y:506..818)
+  // G4 · OCR & Reproduce (5 cards in 3 top + 2 bottom inside x:20..680, y:506..818)
   {
     id: 'batch_frames_ocr',
     groupCode: 'G4',
-    x: 34,
+    x: 32,
     y: 552,
-    w: 218,
+    w: 204,
     h: 120,
     triggerTag: 'ON_ZERO_GAPS_EOF',
     reads: ['store_frames'],
@@ -462,9 +462,9 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   {
     id: 'local_ai_ocr',
     groupCode: 'G4',
-    x: 268,
+    x: 248,
     y: 552,
-    w: 218,
+    w: 204,
     h: 120,
     triggerTag: 'ON_BATCH_OCR',
     reads: ['store_frames'],
@@ -477,9 +477,9 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   {
     id: 'frame_ocr',
     groupCode: 'G4',
-    x: 502,
+    x: 464,
     y: 552,
-    w: 220,
+    w: 204,
     h: 120,
     triggerTag: 'ON_OCR_READY',
     reads: ['store_frames', 'store_document_lines'],
@@ -492,9 +492,9 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   {
     id: 'file_marker_detect',
     groupCode: 'G4',
-    x: 84,
+    x: 56,
     y: 688,
-    w: 288,
+    w: 286,
     h: 116,
     triggerTag: 'ON_POS_LOCKED',
     reads: ['store_document_lines', 'store_bundle_maps'],
@@ -507,9 +507,9 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   {
     id: 'document_assemble',
     groupCode: 'G4',
-    x: 404,
+    x: 368,
     y: 688,
-    w: 304,
+    w: 286,
     h: 116,
     triggerTag: 'ON_ATTRS_CHECKED',
     reads: ['store_document_lines', 'store_frames', 'store_bundle_maps'],
@@ -520,13 +520,13 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
     ],
   },
 
-  // G5 · Analyzer & Sandbox IDE (3 tall cards side by side inside x:770..1284, y:506..818)
+  // G5 · Analyzer & Sandbox IDE (3 tall cards side by side inside x:702..1174, y:506..818)
   {
     id: 'markdown_tag_parser',
     groupCode: 'G5',
-    x: 784,
+    x: 714,
     y: 556,
-    w: 152,
+    w: 142,
     h: 244,
     triggerTag: 'ON_100%_EOF',
     reads: ['store_document_lines', 'store_bundle_maps'],
@@ -540,9 +540,9 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   {
     id: 'ast_compiler_validator',
     groupCode: 'G5',
-    x: 952,
+    x: 868,
     y: 556,
-    w: 152,
+    w: 142,
     h: 244,
     triggerTag: 'ON_VFS_READY',
     reads: ['store_vfs_sandbox', 'store_frames'],
@@ -556,9 +556,9 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
   {
     id: 'sandbox_ide',
     groupCode: 'G5',
-    x: 1120,
+    x: 1022,
     y: 556,
-    w: 150,
+    w: 140,
     h: 244,
     triggerTag: 'ON_AST_PASS',
     reads: ['store_vfs_sandbox'],
@@ -570,21 +570,53 @@ export const NODE_PLACEMENTS: NodeCanvasPlacement[] = [
     ],
   },
 
-  // R · Auth & Surface Recovery Detour (1 rich wide card inside x:1318..1660, y:506..818)
+  // R · Autonomous Halt & Surface Recovery (3 closed-loop cards inside x:1196..1660, y:506..818)
+  {
+    id: 'halt_diagnostics',
+    groupCode: 'R',
+    x: 1208,
+    y: 556,
+    w: 136,
+    h: 244,
+    triggerTag: 'ON_UNEXPECTED_HALT',
+    reads: ['store_dag_config', 'store_frames'],
+    writes: ['store_dag_config'],
+    actions: [
+      { key: 'capture_context', label: 'Exact cause & node audit', handler: 'classify_pipeline_halt' },
+      { key: 'safety_breaker', label: 'Per-frontier breaker (3x)', handler: 'evaluate_recovery_circuit_breaker' },
+      { key: 'select_playbook', label: 'Pick ADB/File/Auth playbook', handler: 'select_remediation_playbook' },
+    ],
+  },
   {
     id: 'troubleshoot_recovery',
     groupCode: 'R',
-    x: 1332,
+    x: 1356,
     y: 556,
-    w: 314,
+    w: 156,
     h: 244,
-    triggerTag: 'ON_TRACKING_LOST',
+    triggerTag: 'ON_RECOVERABLE_HALT',
     reads: ['store_dag_config'],
     writes: ['store_dag_config'],
     actions: [
-      { key: 'tracking_audit', label: '1. Audit tracking & Phone Display #0', handler: 'evaluate_tracking' },
-      { key: 'pin_guard', label: '2. Teams PIN 2992 (Max 1x Breaker)', handler: 'auto_pin_2992' },
-      { key: 'surface_realign', label: '3. Maximize · Dark/Edit · Realign', handler: 'realign_frontier' },
+      { key: 'tracking_audit', label: '1. ADB & Phone Display #0', handler: 'evaluate_tracking' },
+      { key: 'pin_guard', label: '2. Teams PIN 2992 (Max 1x)', handler: 'auto_pin_2992' },
+      { key: 'surface_realign', label: '3. Target .md · □ · Dark/Edit', handler: 'ensure_target_part_open' },
+    ],
+  },
+  {
+    id: 'auto_resume_handoff',
+    groupCode: 'R',
+    x: 1524,
+    y: 556,
+    w: 124,
+    h: 244,
+    triggerTag: 'ON_SURFACE_RECOVERED',
+    reads: ['store_frames', 'store_dag_config'],
+    writes: ['store_dag_config'],
+    actions: [
+      { key: 'verify_tracking', label: 'Prune & sync frontier', handler: 'sync_resume_frontier' },
+      { key: 'align_frontier', label: 'Align gap / Ln frontier', handler: 'align_viewport_resume' },
+      { key: 'resume_g3', label: 'Clear HALT -> Re-enter G3.1', handler: 'resume_g3_worker' },
     ],
   },
 ];
@@ -682,8 +714,8 @@ export const DATA_STORES: DataStoreBox[] = [
     y: 866,
     w: 218,
     h: 154,
-    writers: ['reset_home', 'arrow_down', 'verification_trigger', 'troubleshoot_recovery'],
-    readers: ['init_end', 'frame_acquire', 'arrow_down', 'troubleshoot_recovery'],
+    writers: ['reset_home', 'arrow_down', 'verification_trigger', 'halt_diagnostics', 'troubleshoot_recovery', 'auto_resume_handoff'],
+    readers: ['init_end', 'frame_acquire', 'arrow_down', 'halt_diagnostics', 'troubleshoot_recovery', 'auto_resume_handoff'],
   },
 ];
 
@@ -733,9 +765,11 @@ export const PIPELINE_EDGES: FlowEdgeSpec[] = [
   // G5 internal
   { from: 'markdown_tag_parser', to: 'ast_compiler_validator', accent: '#38bdf8' },
   { from: 'ast_compiler_validator', to: 'sandbox_ide', accent: '#10b981' },
-  // G3 <-> R conditional recovery detour
-  { from: 'frame_acquire', to: 'troubleshoot_recovery', accent: '#f59e0b', isDetour: true, isBridge: true, bridgeLabel: 'G3 → R' },
-  { from: 'troubleshoot_recovery', to: 'frame_acquire', accent: '#34d399', isLoopback: true, isDetour: true, label: 'RECOVERED' },
+  // G3 <-> R closed-loop autonomous halt recovery detour (G3 -> R.1 -> R.2 -> R.3 -> G3.1)
+  { from: 'frame_acquire', to: 'halt_diagnostics', accent: '#f59e0b', isDetour: true, isBridge: true, bridgeLabel: 'G3 → R.1', hasSemaphore: true },
+  { from: 'halt_diagnostics', to: 'troubleshoot_recovery', accent: '#f59e0b', isDetour: true },
+  { from: 'troubleshoot_recovery', to: 'auto_resume_handoff', accent: '#34d399', isDetour: true },
+  { from: 'auto_resume_handoff', to: 'frame_acquire', accent: '#34d399', isLoopback: true, isDetour: true, label: 'RECOVERED' },
 ];
 
 export interface ComprehensiveDagCanvasProps {
@@ -1038,11 +1072,11 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
       };
     }
 
-    // Conditional recovery detour G3 -> R
-    if (edge.from === 'frame_acquire' && edge.to === 'troubleshoot_recovery') {
-      const x1 = 1524;
+    // Conditional autonomous halt recovery detour G3 -> R.1
+    if (edge.from === 'frame_acquire' && edge.to === 'halt_diagnostics') {
+      const x1 = 1276;
       const y1 = 460;
-      const x2 = b.x + b.w * 0.65;
+      const x2 = b.x + b.w * 0.5;
       const y2 = b.y;
       const midY = (y1 + y2) / 2;
       return {
@@ -1052,11 +1086,11 @@ export const ComprehensiveDagCanvas: React.FC<ComprehensiveDagCanvasProps> = ({
       };
     }
 
-    // Recovery loopback R -> G3
-    if (edge.from === 'troubleshoot_recovery' && edge.to === 'frame_acquire') {
-      const x1 = a.x + a.w * 0.32;
+    // Recovery loopback R.3 -> G3.1
+    if (edge.from === 'auto_resume_handoff' && edge.to === 'frame_acquire') {
+      const x1 = a.x + a.w * 0.5;
       const y1 = a.y;
-      const x2 = 1368;
+      const x2 = 1586;
       const y2 = 460;
       const midY = (y1 + y2) / 2;
       return {

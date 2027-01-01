@@ -2936,9 +2936,9 @@ dag_state: Dict[str, Any] = {
         },
         "troubleshooting": {
             "id": "troubleshooting",
-            "title": "Advanced Troubleshooting & Auth Recovery",
-            "description": "Detects loss of line-number or content tracking, inspects Phone Display #0 & Desktop Corporate Portal auth with single-attempt PIN 2992 lockout guard, restores editor surface, and realigns frontier.",
-            "nodes": ["troubleshoot_recovery"],
+            "title": "R · Autonomous Halt & Surface Recovery",
+            "description": "Closed-loop autonomous remediation detour: R.1 Halt Diagnostics & Circuit Breaker -> R.2 Auth/Display/Target-File & Surface Recovery (1-attempt PIN 2992 guard) -> R.3 Frontier Realign & Autonomous Resume.",
+            "nodes": ["halt_diagnostics", "troubleshoot_recovery", "auto_resume_handoff"],
             "status": "idle",
             "progress": None
         }
@@ -3518,6 +3518,31 @@ dag_state: Dict[str, Any] = {
                 "start_preview_server": True
             }
         },
+        "halt_diagnostics": {
+            "id": "halt_diagnostics",
+            "group": "troubleshooting",
+            "title": "R.1 Halt Diagnostics & Circuit Breaker",
+            "description": "Captures exact root cause (exception, stop_reason, ADB/display, Teams file state), enforces non-recoverable gates & per-frontier circuit breaker, and selects remediation playbook.",
+            "status": "idle",
+            "classification": None,
+            "remediation_playbook": None,
+            "exact_root_cause": None,
+            "recoverable": True,
+            "can_remediate": True,
+            "lockout_protected": False,
+            "circuit_breaker": {"allowed": True, "tripped": False, "zero_progress_attempts": 0, "max_per_frontier": 3},
+            "evaluator": None,
+            "telemetry_insight": None,
+            "started_at": None,
+            "finished_at": None,
+            "duration_ms": None,
+            "is_active": False,
+            "config": {
+                "max_auto_remediations_per_frontier": 3,
+                "max_total_remediations_per_part": 12,
+                "remediation_cooldown_seconds": 45,
+            }
+        },
         "troubleshoot_recovery": {
             "id": "troubleshoot_recovery",
             "group": "troubleshooting",
@@ -3564,6 +3589,31 @@ dag_state: Dict[str, Any] = {
                 "maximize_and_reposition_window": True,
                 "restore_editor_surface": True,
                 "align_to_frontier_line": True,
+                "auto_reopen_target_part_file": True,
+                "auto_reconnect_adb_display": True,
+            }
+        },
+        "auto_resume_handoff": {
+            "id": "auto_resume_handoff",
+            "group": "troubleshooting",
+            "title": "R.3 Frontier Realign & Autonomous Resume",
+            "description": "Verifies restored tracking & target part file, aligns directly to missing gap or active frontier, clears HALTED flags, emits auto-resolved banner, and re-enters G3.1 Image Capture.",
+            "status": "idle",
+            "ready_to_resume": False,
+            "worker_spawned": False,
+            "resume_target_line": 0,
+            "playbook": None,
+            "classification": None,
+            "evaluator": None,
+            "telemetry_insight": None,
+            "started_at": None,
+            "finished_at": None,
+            "duration_ms": None,
+            "is_active": False,
+            "config": {
+                "prefer_first_gap_line_on_eof": True,
+                "prune_regressed_frames_before_resume": True,
+                "auto_spawn_g3_worker_when_idle": True,
             }
         }
     },
@@ -3591,6 +3641,10 @@ dag_state: Dict[str, Any] = {
         {"id": "document_assemble->markdown_tag_parser", "from": "document_assemble", "to": "markdown_tag_parser", "enabled": True, "condition": "ON_EOF"},
         {"id": "markdown_tag_parser->ast_compiler_validator", "from": "markdown_tag_parser", "to": "ast_compiler_validator", "enabled": True, "condition": "ON_SUCCESS"},
         {"id": "ast_compiler_validator->sandbox_ide", "from": "ast_compiler_validator", "to": "sandbox_ide", "enabled": True, "condition": "ON_SUCCESS"},
+        {"id": "frame_acquire->halt_diagnostics", "from": "frame_acquire", "to": "halt_diagnostics", "enabled": True, "condition": "ON_UNEXPECTED_HALT"},
+        {"id": "halt_diagnostics->troubleshoot_recovery", "from": "halt_diagnostics", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_RECOVERABLE_HALT"},
+        {"id": "troubleshoot_recovery->auto_resume_handoff", "from": "troubleshoot_recovery", "to": "auto_resume_handoff", "enabled": True, "condition": "ON_SURFACE_RECOVERED"},
+        {"id": "auto_resume_handoff->frame_acquire", "from": "auto_resume_handoff", "to": "frame_acquire", "enabled": True, "condition": "ON_RECOVERED", "is_loopback": True},
         {"id": "frame_acquire->troubleshoot_recovery", "from": "frame_acquire", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST"},
         {"id": "local_ai_ocr->troubleshoot_recovery", "from": "local_ai_ocr", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST"},
         {"id": "frame_ocr->troubleshoot_recovery", "from": "frame_ocr", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST"},

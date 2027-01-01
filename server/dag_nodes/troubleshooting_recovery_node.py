@@ -264,6 +264,8 @@ class TroubleshootingRecoveryNode(BaseDagNode):
         "maximize_and_reposition_window": True,
         "restore_editor_surface": True,
         "align_to_frontier_line": True,
+        "auto_reopen_target_part_file": True,
+        "auto_reconnect_adb_display": True,
     }
     config = default_config.copy()
 
@@ -275,6 +277,8 @@ class TroubleshootingRecoveryNode(BaseDagNode):
         payload = blackboard.payload or {}
         trigger_source = str(payload.get("trigger_source") or payload.get("failed_node") or "manual")
         trigger_reason = str(payload.get("trigger_reason") or payload.get("error_reason") or "Manual troubleshooting check")
+        remediation_playbook = str(payload.get("remediation_playbook") or "").strip().lower()
+        target_pid_r2 = str(payload.get("project_id") or state.get_current_project_id() or "").strip()
 
         steps: List[Dict[str, Any]] = [dict(s) for s in DEFAULT_TROUBLESHOOT_STEPS_TEMPLATE]
 
@@ -352,6 +356,21 @@ class TroubleshootingRecoveryNode(BaseDagNode):
 
         if payload.get("reset_lockout_guard"):
             reset_teams_pin_lockout_guard("Reset requested via Troubleshooting node")
+
+        # Playbook pre-check: if ADB/external display dropped, attempt bounded reconnect & display re-probe first
+        if remediation_playbook == "adb_display_lost" and cfg.get("auto_reconnect_adb_display", True):
+            try:
+                import config as _cfg_r2
+                from services.adb_service import run_adb_command
+                env_devs_r2 = _cfg_r2.get_device_env_config()
+                pri_addr = str(((env_devs_r2.get("primary") or {}).get("address")) or "").strip()
+                if pri_addr and ":" in pri_addr:
+                    await run_adb_command(["connect", pri_addr], timeout=5.0)
+                serial = await get_active_adb_serial(serial)
+                if serial and "mock" not in str(serial).lower():
+                    disp_id = await detect_external_display_id(serial)
+            except Exception:
+                pass
 
         dpi_factor, _ = await fetch_current_display_dpi_factor(serial, disp_id)
         expected_top = int(payload.get("expected_top") or state.get_next_expected_top_line() or 1)
@@ -601,6 +620,40 @@ class TroubleshootingRecoveryNode(BaseDagNode):
                 rec_ed = await run_editor_recovery_node(serial=serial, display_id=disp_id)
                 if rec_ed.get("actions_taken"):
                     step4_notes.extend(rec_ed["actions_taken"][:2])
+
+            # Target-Part File Guard: if Teams is on a folder list, `_map.md`, or wrong part file,
+            # automatically switch/re-open the exact target part `.md` file in Fullscreen + Edit + Dark Mode!
+            if cfg.get("auto_reopen_target_part_file", True) and target_pid_r2:
+                try:
+                    import db as _db_r2
+                    from services.ui_automator_service import ensure_target_part_file_open_for_capture
+                    proj_r2 = _db_r2.get_project(target_pid_r2) or _db_r2.get_active_project()
+                    if isinstance(proj_r2, dict) and (proj_r2.get("part_file_name") or proj_r2.get("name")):
+                        if remediation_playbook == "wrong_file_or_folder_view" or not md_open:
+                            part_open_r2 = await ensure_target_part_file_open_for_capture(
+                                serial=serial,
+                                display_id=disp_id,
+                                project=proj_r2,
+                                project_id=target_pid_r2,
+                                ensure_editor_ready=True,
+                            )
+                            if part_open_r2.get("switched"):
+                                step4_notes.append(
+                                    f"Re-opened target part '{part_open_r2.get('opened_file_name')}' (left '{part_open_r2.get('previous_file_name') or 'folder/map view'}')"
+                                )
+                            elif not part_open_r2.get("ok") and part_open_r2.get("error"):
+                                step4_notes.append(f"Target file guard note: {str(part_open_r2['error'])[:120]}")
+                except Exception as tf_e:
+                    step4_notes.append(f"Target file check note: {str(tf_e)[:100]}")
+
+            # Clear any stale preempted/active flags on G3 capture nodes before handoff
+            for _g3n_r2 in ("frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down", "verification_trigger"):
+                _nd_r2 = state.dag_state.get("nodes", {}).get(_g3n_r2)
+                if isinstance(_nd_r2, dict) and (
+                    _nd_r2.get("status") in ("active", "aborted")
+                    or "preempted" in str(_nd_r2.get("error") or "").lower()
+                ):
+                    _nd_r2.update({"status": "idle", "is_active": False, "error": None})
 
             # Refresh screenshot and verify it's NOT a blank-white auth screen before attempting Dark/Edit mode UI clicks!
             fresh_desk = await capture_display_screenshot(

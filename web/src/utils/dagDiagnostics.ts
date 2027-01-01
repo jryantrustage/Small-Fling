@@ -413,6 +413,41 @@ export function calculateNodeLiveStatus(
       color = isThisActive ? '#00ff9d' : (isDone ? '#388bfd' : '#8b949e');
       break;
     }
+    case 'halt_diagnostics': {
+      const cb = nodeData.circuit_breaker || {};
+      const isTripped = Boolean(cb.tripped);
+      const isLockout = Boolean(nodeData.lockout_protected);
+      const cls = nodeData.classification || '';
+      const pb = nodeData.remediation_playbook || '';
+      const attempts = typeof cb.zero_progress_attempts === 'number' ? cb.zero_progress_attempts : 0;
+      const maxAtt = typeof cb.max_per_frontier === 'number' ? cb.max_per_frontier : 3;
+      isDone = !isError && !isTripped && !isLockout && nodeData.status === 'completed';
+      isError = Boolean(isError || isTripped || isLockout);
+      defaultEvaluator = 'Halt Root-Cause Classifier & Circuit Breaker';
+      metricLabel = isLockout
+        ? 'PIN Lockout'
+        : isTripped
+        ? `Breaker ${attempts}/${maxAtt}`
+        : isThisActive
+        ? 'Classifying...'
+        : cls
+        ? `${cls} (${attempts}/${maxAtt})`
+        : `Armed (${attempts}/${maxAtt})`;
+      statusLabel = isLockout
+        ? 'LOCKED'
+        : isTripped
+        ? 'TRIPPED'
+        : isThisActive
+        ? 'CLASSIFYING'
+        : isDone
+        ? 'ROUTED'
+        : 'ARMED';
+      defaultInsight = nodeData.exact_root_cause
+        ? `[${cls || 'halt'}] ${nodeData.exact_root_cause} → ${pb || 'playbook'}`
+        : 'Captures exact halt root cause, enforces per-frontier circuit breaker, and picks playbook';
+      color = isLockout || isTripped || isError ? '#ff7b72' : isThisActive ? '#f59e0b' : isDone ? '#34d399' : '#f59e0b';
+      break;
+    }
     case 'troubleshoot_recovery': {
       const guard = nodeData.teams_pin_guard || dagStatus.teams_pin_guard || null;
       const isLockout = Boolean(nodeData.lockout_protected || guard?.locked);
@@ -422,14 +457,14 @@ export function calculateNodeLiveStatus(
       const passedCount = stepsArr.filter((s: any) => s.status === 'passed' || s.status === 'healed').length;
       isDone = isRecovered;
       isError = Boolean(isLockout || hasError || nodeData.status === 'prevented');
-      defaultEvaluator = 'Tracking & Corporate Portal Auth Guard';
+      defaultEvaluator = 'Tracking, Target-File & Corporate Portal Auth Guard';
       metricLabel = isLockout
         ? 'PIN Lockout Guard'
         : isThisActive
-        ? (activeStep ? `Step ${activeStep.step}/5` : 'Diagnosing...')
+        ? (activeStep ? `Step ${activeStep.step}/5` : 'Healing...')
         : isRecovered
         ? `${passedCount}/${stepsArr.length || 5} Verified`
-        : 'Tracking Guard';
+        : 'Auth · File · □';
       statusLabel = isLockout
         ? 'LOCKED GUARD'
         : isThisActive
@@ -437,16 +472,33 @@ export function calculateNodeLiveStatus(
         : isError
         ? 'ATTENTION'
         : isRecovered
-        ? 'RECOVERED'
+        ? 'HEALED'
         : 'ARMED';
       defaultInsight = isLockout
         ? (guard?.failure_reason || nodeData.error || 'Teams PIN 2992 lockout protection active — manual verification required')
         : isThisActive
-        ? (activeStep?.detail || 'Checking tracking signal & Phone/Desktop Corporate Portal auth...')
+        ? (activeStep?.detail || 'Checking ADB/display, Phone Corporate Portal auth, target .md file & surface...')
         : isRecovered
-        ? (telemetryInsight || 'Tracking restored and frontier realigned')
-        : 'Auto-triggers when line-number or wrapped content tracking is not in effect';
+        ? (telemetryInsight || 'Tracking & target file restored')
+        : 'Reconnects ADB, runs single-attempt PIN 2992 guard, re-opens target part .md & restores surface';
       color = isLockout || isError ? '#ff7b72' : isThisActive ? '#f59e0b' : isRecovered ? '#00ff9d' : '#f59e0b';
+      break;
+    }
+    case 'auto_resume_handoff': {
+      const targetLn = Number(nodeData.resume_target_line || 0);
+      const spawned = Boolean(nodeData.worker_spawned);
+      isDone = !isError && nodeData.status === 'completed' && Boolean(nodeData.ready_to_resume);
+      defaultEvaluator = 'Frontier Realign & Autonomous Resume Handoff';
+      metricLabel = isThisActive
+        ? 'Realigning...'
+        : isDone
+        ? (targetLn > 0 ? `→ Ln ${targetLn.toLocaleString()}` : (spawned ? 'Worker Resumed' : 'Resumed G3'))
+        : 'Gap / Frontier';
+      statusLabel = isThisActive ? 'RESUMING' : (isError ? 'BLOCKED' : (isDone ? 'RESUMED' : 'READY'));
+      defaultInsight = isDone
+        ? (telemetryInsight || `Realigned viewport and resumed G3.1${targetLn > 0 ? ` at Ln ${targetLn.toLocaleString()}` : ''}`)
+        : 'Realigns viewport to first missing gap or frontier, clears HALTED flags & re-enters G3.1';
+      color = isError ? '#ff7b72' : isThisActive ? '#34d399' : isDone ? '#00ff9d' : '#34d399';
       break;
     }
     case 'markdown_tag_parser': {

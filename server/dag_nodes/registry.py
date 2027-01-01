@@ -85,6 +85,20 @@ CANONICAL_ALIASES = {
     "troubleshooting": "troubleshoot_recovery",
     "troubleshoot_recovery": "troubleshoot_recovery",
     "auth_recovery": "troubleshoot_recovery",
+    "r1": "halt_diagnostics",
+    "node_r1": "halt_diagnostics",
+    "halt_diagnostics": "halt_diagnostics",
+    "halt_classifier": "halt_diagnostics",
+    "halt_diagnose": "halt_diagnostics",
+    "unexpected_halt_guard": "halt_diagnostics",
+    "r2": "troubleshoot_recovery",
+    "node_r2": "troubleshoot_recovery",
+    "r3": "auto_resume_handoff",
+    "node_r3": "auto_resume_handoff",
+    "auto_resume_handoff": "auto_resume_handoff",
+    "resume_handoff": "auto_resume_handoff",
+    "auto_resume": "auto_resume_handoff",
+    "recovery_handoff": "auto_resume_handoff",
 }
 
 
