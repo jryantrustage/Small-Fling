@@ -1,0 +1,18 @@
+# Pyrefly static type-checker & language server configuration
+# Excludes generated/runtime artifact trees (63k+ PNG frames, SQLite DBs,
+# sandbox workspaces, web node_modules, Android builds) so the IDE language
+# server stays fast and bounded.
+
+project-includes = ["server"]
+project-excludes = [
+    "**/server/storage/**",
+    "**/storage/**",
+    "**/node_modules/**",
+    "**/web/**",
+    "**/android/**",
+    "**/phone/**",
+    "**/__pycache__/**",
+    "**/.pytest_cache/**",
+    "**/.venv/**",
+]
+search-path = ["server"]
