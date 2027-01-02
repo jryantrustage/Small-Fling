@@ -553,3 +553,73 @@ def test_fixes_34_35_38_scrollbar_yaml_bleed_and_ts_patterns():
     assert rep_ts[11].strip() == "expect(j).toBe('');"
     ok_ts, err_ts, _ = validate_file_syntax_for_tuning("\n".join(rep_ts), cfg_ts, ext=".ts")
     assert ok_ts is True, f"TS failed after Fixes #34/#35/#38: {err_ts}"
+
+
+def test_fixes_39_to_43_json_ts_repairs_and_capture_only_mode():
+    from services.file_type_ocr_tuner import (
+        apply_filetype_tuning_rules,
+        get_ocr_tuning_for_file,
+        validate_file_syntax_for_tuning,
+    )
+
+    # 1. JSON Fixes #39/#40/#42/#43b: line-0 `{ }` (no UnboundLocalError!), `""key":`, `,,`,
+    #    missing comma after `true`, invalid `\[` escape, and `"header":` missing `[` before `{ ... ],`
+    json_lines = [
+        "{ }",
+        '  ""info": {',
+        '    "hidden": true',
+        '    "default": "",,',
+        '    "desc": "gender - I\\[\\"Male\\", \\"Female\\"\\\\]",',
+        '    "header":',
+        "      {",
+        '        "key": "Authorization"',
+        "      }",
+        "    ],",
+        '    "ok": true',
+        "  }",
+        "}",
+    ]
+    cfg_json = get_ocr_tuning_for_file("InsuranceApp/test/Postman/col.json", ".json")
+    rep_j, _ = apply_filetype_tuning_rules(json_lines, list(range(1, len(json_lines) + 1)), cfg_json, full_path="col.json", ext=".json")
+    assert rep_j[0] == "{"
+    assert rep_j[1].strip() == '"info": {'
+    assert rep_j[2].strip() == '"hidden": true,'
+    assert rep_j[3].strip() == '"default": "",'
+    assert rep_j[5].strip().endswith("[")
+    ok_j, err_j, _ = validate_file_syntax_for_tuning("\n".join(rep_j), cfg_json, ext=".json")
+    assert ok_j is True, f"JSON failed after Fixes #39-#43b: {err_j}"
+
+    # 2. TS Fixes #40/#42/#43: JSDoc premature `*/` before `*/`, doubled closing backtick ``;`,
+    #    `];` closing `=> {`, multiline CSS `customCss: '...\n ... ",`, `${basePathy${swaggerPath}`,
+    #    `"...$(encodeURIComponent(x?.trim()}' +`, `, f correlationId: cid, ...logData );`
+    ts_lines = [
+        "const envConfig = { basePath: '/api', swaggerPath: '/docs' };",
+        "/**",
+        " *  - 404 Not Found if not found */",
+        " */",
+        "export const build = (cid: string, x?: string, logData: Record<string, any> = {}) => {",
+        "    const basePath = envConfig.basePath;",
+        "    const url = `https://example.com/${cid}.png``;",
+        "    const ep =",
+        "        \"/v1/raw?code=$(encodeURIComponent(x?.trim()}' +",
+        "        `&a=1`;",
+        "    console.warn('WARN', f correlationId: cid, ep, ...logData );",
+        "    console.info(`OK at ${envConfig.basePathy${envConfig.swaggerPath}`, { basePath });",
+        "    return {",
+        "        url,",
+        "        customCss: '.topbar { display: block }",
+        '                    .btn { color: white; }",',
+        "    };",
+        "];",
+    ]
+    cfg_ts = get_ocr_tuning_for_file("InsuranceApp/src/Svc.ts", ".ts")
+    rep_ts, _ = apply_filetype_tuning_rules(ts_lines, list(range(1, len(ts_lines) + 1)), cfg_ts, full_path="Svc.ts", ext=".ts")
+    assert not rep_ts[2].rstrip().endswith("*/")
+    assert rep_ts[6].endswith(".png`;")
+    assert rep_ts[8].lstrip().startswith("`/v1/raw?code=${encodeURIComponent(x?.trim())}`")
+    assert "{ correlationId: cid, ep, ...logData });" in rep_ts[10]
+    assert "${envConfig.basePath}${envConfig.swaggerPath}" in rep_ts[11]
+    assert rep_ts[14].strip().startswith("customCss: `") and rep_ts[15].rstrip().endswith("`,")
+    assert rep_ts[17].strip() == "};"
+    ok_ts, err_ts, _ = validate_file_syntax_for_tuning("\n".join(rep_ts), cfg_ts, ext=".ts")
+    assert ok_ts is True, f"TS failed after Fixes #40/#42/#43: {err_ts}"

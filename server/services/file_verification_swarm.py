@@ -693,6 +693,43 @@ def _run_filetype_specialist_agent_sync(
 
     lines_work = [txt for _, txt in body_pairs]
     line_nums = [ln for ln, _ in body_pairs]
+    raw_lines_snapshot = list(lines_work)
+    raw_body_snap = "\n".join(raw_lines_snapshot)
+    exp_lines_mf = int(map_file.get("expected_lines") or 0)
+    exp_bytes_mf = int(map_file.get("expected_bytes") or 0)
+    # Fix #46 Zero-Regression Pre-Check: if persisted `document_lines` ALREADY passes
+    # 100% syntax validation AND exact line/byte match against `_map.json`, NEVER mutate it!
+    raw_syn_ok, _, _ = validate_file_syntax_for_tuning(raw_body_snap, tuning_cfg, ext=ext)
+    if (
+        raw_syn_ok is True
+        and (exp_lines_mf <= 0 or len(raw_lines_snapshot) == exp_lines_mf)
+        and (exp_bytes_mf <= 0 or exact_lf_crlf_match(raw_body_snap, exp_bytes_mf))
+    ):
+        ocr_result["syntax_valid"] = True
+        ocr_result["syntax_error"] = ""
+        ocr_result["tuning_diagnostic"] = diagnose_file_mismatch_from_sandbox(
+            map_file,
+            raw_body_snap,
+            list(zip(line_nums, raw_lines_snapshot)),
+            line_diagnostics=ocr_result.get("line_diagnostics") or {},
+            syntax_valid=True,
+            syntax_error="",
+            syntax_error_line=None,
+        )
+        return {
+            "agent": "filetype_specialist_agent",
+            "swarm_profile": profile_id,
+            "swarm_profile_label": profile["label"],
+            "tuning_config": tuning_cfg.to_dict(),
+            "fixes_applied": 0,
+            "fix_details": [],
+            "closed_loop_reocr_fixes": 0,
+            "syntax_valid": True,
+            "syntax_error": "",
+            "diagnostic": ocr_result["tuning_diagnostic"],
+            "updated_body": raw_body_snap,
+            "already_exact_preserved": True,
+        }
     fixes: List[Dict[str, Any]] = []
 
     # 1. File-type baseline stitcher normalization (skipped for verbatim dotfiles/markdown,
@@ -747,6 +784,15 @@ def _run_filetype_specialist_agent_sync(
             )
             if tuner_fixes_p2:
                 fixes.extend(tuner_fixes_p2)
+
+    # Fix #46 Monotonic Syntax Rollback: if raw persisted lines were syntax-valid (`raw_syn_ok is True`)
+    # and deterministic tuning rules introduced a syntax error (`_post_tune_ok is False`), roll back
+    # to `raw_lines_snapshot` so NO tuner rule can ever regress a syntax-valid file!
+    if fixes and raw_syn_ok is True:
+        _post_tune_ok, _, _ = validate_file_syntax_for_tuning("\n".join(lines_work), tuning_cfg, ext=ext)
+        if _post_tune_ok is False:
+            lines_work = list(raw_lines_snapshot)
+            fixes = []
 
     # 3. Closed-loop `_map.md`-guided targeted re-OCR if byte count or syntax still mismatches!
     reocr_fixes: List[Dict[str, Any]] = []
@@ -1708,6 +1754,7 @@ class FileVerificationSwarmCoordinator:
         broadcast: bool = True,
         raise_on_mismatch: bool = False,
         fast_deterministic_only: bool = False,
+        skip_already_matched: bool = False,
     ) -> Dict[str, Any]:
         """Runs the bounded background swarm across all (or selected) `_map.md` files of a part."""
         sid = sanitize_session_id(session_id or get_current_session_id())
@@ -1717,6 +1764,14 @@ class FileVerificationSwarmCoordinator:
             targets = [mf for mf in map_files if int(mf.get("file_number") or 0) in allowed]
         else:
             targets = list(map_files)
+        if skip_already_matched:
+            p_row_skip = db.get_project(project_id) or {}
+            matched_nums = {
+                int(e.get("file_number") or 0)
+                for e in (p_row_skip.get("codescan_index") or [])
+                if isinstance(e, dict) and str(e.get("verification_status") or "").lower() == "matched"
+            }
+            targets = [mf for mf in targets if int(mf.get("file_number") or 0) not in matched_nums]
 
         tasks = [
             self.enqueue_file(

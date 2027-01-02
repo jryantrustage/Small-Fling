@@ -680,6 +680,7 @@ async def run_autonomous_all_bundles_pipeline(
                                 pid,
                                 run_rapidocr_on_missing=True,
                                 broadcast=True,
+                                skip_already_matched=(pass_num > 1),
                             )
                             await execute_dag_group_post_capture_analyzer(project_id=pid)
                             _autonomous_state["completed_actions"].append(f"OCR+Swarm+G5 completed: {pfn}")
@@ -740,14 +741,18 @@ async def run_autonomous_all_bundles_pipeline(
                                 break
                             await asyncio.to_thread(db.activate_project, pid)
                             await asyncio.to_thread(state.load_persisted_state)
+                            cap_payload_orch = {
+                                "capture_all_parts_before_ocr": False,
+                                "per_part_ocr": bool(run_ocr_and_verify),
+                                "capture_only": not bool(run_ocr_and_verify),
+                                "auto_handoff_to_ocr_group": bool(run_ocr_and_verify),
+                                "single_part_only": True,
+                                "skip_completed_parts": True,
+                            }
                             cap_res = await run_decoupled_continuous_part_worker(
                                 serial=serial,
                                 project_id=pid,
-                                payload={
-                                    "capture_all_parts_before_ocr": False,
-                                    "per_part_ocr": True,
-                                    "skip_completed_parts": True,
-                                },
+                                payload=cap_payload_orch,
                             )
                             if cap_res.get("lockout_protected"):
                                 _autonomous_state["errors"].append(f"{pfn}: Teams PIN lockout tripped — waiting passively")
@@ -756,11 +761,7 @@ async def run_autonomous_all_bundles_pipeline(
                                     cap_res = await run_decoupled_continuous_part_worker(
                                         serial=serial,
                                         project_id=pid,
-                                        payload={
-                                            "capture_all_parts_before_ocr": False,
-                                            "per_part_ocr": True,
-                                            "skip_completed_parts": True,
-                                        },
+                                        payload=cap_payload_orch,
                                     )
                             # Immediately run file-swarm + G5 verification on the newly captured part
                             if run_ocr_and_verify:

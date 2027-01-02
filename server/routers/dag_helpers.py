@@ -5373,9 +5373,13 @@ async def run_decoupled_continuous_part_worker(
 
     payload = dict(payload or {})
     g3_cfg = get_scope_config("group", "part_capture_alignment")
-    capture_all_before_ocr = bool(
-        payload.get("capture_all_parts_before_ocr", g3_cfg.get("capture_all_parts_before_ocr", True))
-    ) and not bool(payload.get("per_part_ocr", False))
+    capture_only = bool(payload.get("capture_only", False))
+    single_part_only = bool(payload.get("single_part_only", False))
+    capture_all_before_ocr = (
+        bool(payload.get("capture_all_parts_before_ocr", g3_cfg.get("capture_all_parts_before_ocr", True)))
+        and not bool(payload.get("per_part_ocr", False))
+        and not single_part_only
+    )
     skip_completed = bool(payload.get("skip_completed_parts", g3_cfg.get("skip_completed_parts", True)))
     max_auto_heal_cycles = max(
         0,
@@ -6018,7 +6022,17 @@ async def run_decoupled_continuous_part_worker(
                         state.capture_loop_running = True
 
                 # Stage B: After ALL parts complete G3 capture -> Run G4 OCR Scan & File-Type-Specific Stitching across Parts 1..N!
-                if (
+                if capture_only and not capture_stage_failed:
+                    last_result = {
+                        "status": "success",
+                        "capture_only": True,
+                        "execution_strategy": "capture_all_parts_only",
+                        "bundle_id": eff_bundle_id,
+                        "total_parts": len(ordered_part_nums),
+                        "capture_results": capture_stage_results,
+                        "message": f"All {len(ordered_part_nums)} bundle parts captured (capture_only=True; G4 OCR deferred).",
+                    }
+                elif (
                     not capture_stage_failed
                     and state.capture_loop_running
                     and state.is_edge_connected("verification_trigger", "batch_frames_ocr")
@@ -6173,11 +6187,16 @@ async def run_decoupled_continuous_part_worker(
                             )
                             resume_from_line = None
 
+                    mode_b_cap_payload = (
+                        {**payload, "capture_only": True, "auto_handoff_to_ocr_group": False}
+                        if capture_only
+                        else payload
+                    )
                     last_result = await _run_part_g3_with_auto_resume(
                         target_pid=project_id or state.get_current_project_id() or "",
                         target_disp_id=disp_id,
                         initial_resume_line=resume_from_line,
-                        cap_payload=payload,
+                        cap_payload=mode_b_cap_payload,
                     )
                     resume_from_line = None
 
@@ -6192,6 +6211,10 @@ async def run_decoupled_continuous_part_worker(
                             )
                             if last_result.get("halted_node_id"):
                                 state.orchestration_state["halted_node_id"] = str(last_result["halted_node_id"])
+                        break
+                    if capture_only and isinstance(last_result, dict):
+                        last_result = {**last_result, "capture_only": True}
+                    if single_part_only:
                         break
                     if not state.capture_loop_running:
                         if state.orchestration_state.get("user_stopped_pipeline") or state.orchestration_state.get("scan_aborted"):
