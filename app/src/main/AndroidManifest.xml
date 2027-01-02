@@ -70,6 +70,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Persistent Tailscale VPN Background Notification Monitor (Pixel 10 remote alerts) -->
+        <service
+            android:name=".monitor.TailscaleNotificationService"
+            android:exported="true"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Dedicated External Kiosk Mode Presentation Activity -->
         <activity
             android:name=".kiosk.KioskPresentationActivity"

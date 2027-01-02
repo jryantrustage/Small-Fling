@@ -827,6 +827,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 "part_number": None if is_map_row else mp.get("part_number"),
                 "part_size_kb": matched_kb,
                 "part_size_bytes": int(round(matched_kb * 1024.0)) if matched_kb > 0 else 0,
+                "modified_label": str((matched_sub_meta or {}).get("text") or ""),
                 "bbox": [bx1, by1, bw, bh],
                 "tap_coords": [cx, cy],
                 "score": round(float(avg_score), 3)
@@ -847,7 +848,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 and not has_non_folder_chars
                 and matched_kb <= 0
                 and (sub_is_folder_like or (has_modified_by and not re.search(r"\s{2,}", plain_name)) or is_likely_tech_stack_folder_name(plain_name))
-                and plain_name.lower() not in ("onedrive", "files", "teams", "search", "name", "modified", "sort")
+                and plain_name.lower() not in ("onedrive", "files", "teams", "search", "name", "modified", "sort", "chat", "activity", "calendar", "calls", "meet", "communities", "more")
             ):
                 avg_score = sum(t["score"] for t in r_group) / len(r_group)
                 subfolders.append({
@@ -855,6 +856,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                     "match_key": normalize_folder_match_key(plain_name),
                     "is_tech_stack": is_likely_tech_stack_folder_name(plain_name),
                     "items_count": int((matched_sub_meta or {}).get("items_count") or 0),
+                    "modified_label": str((matched_sub_meta or {}).get("text") or ""),
                     "bbox": [bx1, by1, bw, bh],
                     "tap_coords": [cx, cy],
                     "score": round(float(avg_score), 3),
@@ -1042,6 +1044,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             "tech_stack_folder": detected_tech_stack or pf.get("tech_stack_folder") or "",
             "part_size_kb": float(pf.get("part_size_kb") or 0.0),
             "part_size_bytes": int(pf.get("part_size_bytes") or 0),
+            "modified_label": str(pf.get("modified_label") or ""),
             "tap_coords": pf["tap_coords"],
             "bbox": pf["bbox"],
             "visual_row_index": pf.get("visual_row_index", idx + 1),
@@ -6794,14 +6797,41 @@ async def _find_and_tap_text_on_desktop(
     actions: List[str],
     exclude_header_band: bool = False,
     max_scrolls: int = 3,
+    enforce_onedrive_only: bool = True,
+    in_more_sheet: bool = False,
 ) -> Dict[str, Any]:
     """
     Locates `target_label` on the desktop display via RapidOCR — scrolling DOWN up to
     `max_scrolls` times and then UP up to `max_scrolls + 1` times if necessary (Fix #63b:
     handles OneDrive lists that were left scrolled past top items like `Markdowns`!) —
     and taps its coordinates on `disp_id`.
+
+    When `enforce_onedrive_only=True` (default), enforces strict OneDrive-only isolation:
+      - Refuses any tap on forbidden Microsoft Teams communication labels (Chat, Activity,
+        Teams, Channels, Calendar, Calls, Meet, People, Search, message rows, etc.).
+      - When Teams is NOT yet inside OneDrive, NEVER scrolls the Teams Chat/Activity content
+        pane and restricts `"OneDrive"` / `"More"` / `"Files"` taps strictly to the Teams
+        navigation rail/bar (or `"More"` overflow sheet when `in_more_sheet=True`).
     """
     from services.adb_service import capture_display_screenshot, direct_hid_to_display
+    from services.onedrive_sync_scanner import (
+        OneDriveIsolationViolationError,
+        _find_nav_rail_row,
+        assert_tap_is_onedrive_safe,
+        detect_teams_screen_context,
+        is_forbidden_teams_comm_label,
+    )
+
+    if enforce_onedrive_only and is_forbidden_teams_comm_label(target_label):
+        msg = f"[ONEDRIVE-ONLY GUARD] Refused forbidden Teams communication tap target '{target_label}'"
+        actions.append(msg)
+        return {
+            "found": False,
+            "tapped": None,
+            "matched_text": None,
+            "blocked_forbidden_comm": True,
+            "message": msg,
+        }
 
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
 
@@ -6815,9 +6845,16 @@ async def _find_and_tap_text_on_desktop(
     prev_dir: Optional[str] = None
     prev_sig: Optional[Tuple[str, ...]] = None
     stall_dir: Optional[str] = None
+    last_in_onedrive = True
     for step_i, scroll_dir in enumerate(scroll_phases):
         if scroll_dir is not None and scroll_dir == stall_dir:
             continue
+        # STRICT ONEDRIVE-ONLY GUARD: Never scroll the central pane if Teams is on Chat/Activity/Teams!
+        if scroll_dir is not None and enforce_onedrive_only and not last_in_onedrive:
+            actions.append(
+                f"[ONEDRIVE-ONLY GUARD] Blocked {scroll_dir.upper()} scroll while outside OneDrive searching for '{target_label}'"
+            )
+            break
         if scroll_dir != prev_dir:
             prev_sig = None
             prev_dir = scroll_dir
@@ -6844,9 +6881,43 @@ async def _find_and_tap_text_on_desktop(
         hi, wi = img.shape[:2]
         last_hi, last_wi = hi, wi
         rows = await asyncio.to_thread(_ocr_desktop_rows, img)
-        match = _match_row_for_target(rows, target_label, exclude_header_band=exclude_header_band, img_h=hi)
+        ctx = detect_teams_screen_context(rows, (hi, wi))
+        in_onedrive_now = bool(ctx.get("in_onedrive"))
+        in_more_now = bool(in_more_sheet or ctx.get("in_more_sheet"))
+        last_in_onedrive = in_onedrive_now
+
+        if enforce_onedrive_only and not in_onedrive_now:
+            match = _find_nav_rail_row(
+                rows,
+                target_label,
+                wi,
+                hi,
+                allow_more_sheet=in_more_now,
+            )
+        else:
+            match = _match_row_for_target(rows, target_label, exclude_header_band=exclude_header_band, img_h=hi)
+
         if match:
             tx, ty = match["tap_coords"]
+            if enforce_onedrive_only:
+                try:
+                    assert_tap_is_onedrive_safe(
+                        target_label=target_label,
+                        matched_text=str(match.get("norm_text") or match.get("text") or ""),
+                        tap_xy=[tx, ty],
+                        img_shape=(hi, wi),
+                        in_onedrive_context=in_onedrive_now,
+                        in_more_sheet=in_more_now,
+                    )
+                except OneDriveIsolationViolationError as iso_err:
+                    actions.append(f"[ONEDRIVE-ONLY GUARD] {iso_err}")
+                    return {
+                        "found": False,
+                        "tapped": None,
+                        "matched_text": match.get("norm_text"),
+                        "blocked_forbidden_comm": True,
+                        "message": str(iso_err),
+                    }
             await direct_hid_to_display(serial, target_mode="desktop", ext_display_id=disp_id, focus_coords=[tx, ty])
             await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", serial, timeout=2.5)
             actions.append(f"Selected '{target_label}' ('{match.get('norm_text')}') at ({tx}, {ty}) on desktop display #{disp_id}")
@@ -7253,7 +7324,7 @@ async def navigate_teams_onedrive_path_to_markdown(
                 max_scrolls=1 if step_idx == 0 else 3,
             )
             if not tap_res.get("found") and step_label.lower() == "onedrive":
-                # In Teams, OneDrive may be under 'More' (...) or 'Files' in the navigation bar
+                # In Teams, OneDrive may be under 'More' (...) in the navigation rail/bar — NEVER tap Chat/Activity!
                 more_res = await _find_and_tap_text_on_desktop(
                     serial=ser,
                     disp_id=disp_id,
@@ -7261,6 +7332,7 @@ async def navigate_teams_onedrive_path_to_markdown(
                     actions=actions,
                     exclude_header_band=False,
                     max_scrolls=0,
+                    enforce_onedrive_only=True,
                 )
                 if more_res.get("found"):
                     tap_res = await _find_and_tap_text_on_desktop(
@@ -7269,7 +7341,9 @@ async def navigate_teams_onedrive_path_to_markdown(
                         target_label="OneDrive",
                         actions=actions,
                         exclude_header_band=False,
-                        max_scrolls=1,
+                        max_scrolls=0,
+                        enforce_onedrive_only=True,
+                        in_more_sheet=True,
                     )
                 if not tap_res.get("found"):
                     await _find_and_tap_text_on_desktop(
@@ -7279,6 +7353,8 @@ async def navigate_teams_onedrive_path_to_markdown(
                         actions=actions,
                         exclude_header_band=False,
                         max_scrolls=0,
+                        enforce_onedrive_only=True,
+                        in_more_sheet=bool(more_res.get("found")),
                     )
             elif not tap_res.get("found") and step_idx == bundle_step_idx and not explicit_category and len(base_folders) >= 3:
                 # Bundle wasn't inside the default category folder (e.g. FICUS_Platform):

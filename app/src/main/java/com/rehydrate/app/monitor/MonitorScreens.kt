@@ -4560,6 +4560,12 @@ private fun SettingsBottomSheet(
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
+                Text(
+                    "Tailscale remote: http://${MonitorEventStore.DEFAULT_TAILSCALE_HOST}",
+                    color = MonitorPalette.TextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
             }
 
             OutlinedTextField(

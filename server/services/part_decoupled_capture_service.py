@@ -44,7 +44,7 @@ import asyncio
 import hashlib
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -186,6 +186,73 @@ def assess_part_completion_state(
         "stage": stage,
         "target_assurance": ta,
     }
+
+
+def prune_disconnected_wrap_tail_frames(
+    existing_frames: List[Dict[str, Any]],
+    *,
+    project_id: str = "",
+    delete_fn: Optional[Callable[[str], Any]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Fix #97: Detects and prunes a corrupted trailing 0-gutter wrap chain whose first
+    wrap frame (`pd_from_parent == 1` / `wrap_subpage == 1`) recorded `stitch_overlap_rows == 0`
+    (`OVLP:0r`) relative to its preceding guttered anchor frame (e.g., after an interrupted
+    recovery jump landed inside a later wrapped Base64 font line like `L13522` while stamping
+    it as `L13470+PD1..PD9`).
+
+    Pruning ONLY the disconnected trailing wrap frames lets G3 resume cleanly from the last
+    verified guttered anchor frame without deadlocking on an impossible wrap anchor!
+    """
+    if not existing_frames or len(existing_frames) < 2:
+        return list(existing_frames or []), []
+
+    def _is_wrap_frame(f: Dict[str, Any]) -> bool:
+        wt = f.get("wrap_telemetry") if isinstance(f.get("wrap_telemetry"), dict) else {}
+        if wt.get("is_zero_gutter"):
+            return True
+        fid = str(f.get("frame_id") or "")
+        return bool(
+            "_wrap" in fid
+            and int(f.get("top_line") or 0) > 0
+            and int(f.get("top_line") or 0) == int(f.get("bottom_line") or 0)
+        )
+
+    tail_start = len(existing_frames)
+    while tail_start > 0 and _is_wrap_frame(existing_frames[tail_start - 1]):
+        tail_start -= 1
+
+    # Require both a preceding guttered anchor frame AND at least one trailing wrap frame
+    if tail_start <= 0 or tail_start >= len(existing_frames):
+        return list(existing_frames), []
+
+    tail_wraps = existing_frames[tail_start:]
+    first_wrap = tail_wraps[0]
+    first_wt = first_wrap.get("wrap_telemetry") if isinstance(first_wrap.get("wrap_telemetry"), dict) else {}
+    if "stitch_overlap_rows" not in first_wt or first_wt.get("stitch_overlap_rows") is None:
+        return list(existing_frames), []
+
+    ov_rows = int(first_wt.get("stitch_overlap_rows") or 0)
+    if ov_rows > 0:
+        return list(existing_frames), []
+
+    deleter = delete_fn or (db.delete_frame if project_id else None)
+    pruned: List[Dict[str, Any]] = []
+    for wf in tail_wraps:
+        fid = str(wf.get("frame_id") or "")
+        if fid:
+            if deleter is not None:
+                try:
+                    deleter(fid)
+                except Exception:
+                    pass
+            try:
+                state.captured_frames.pop(fid, None)
+            except Exception:
+                pass
+        pruned.append(wf)
+
+    return list(existing_frames[:tail_start]), pruned
 
 
 async def run_decoupled_part_capture_group(
@@ -521,17 +588,22 @@ async def run_decoupled_part_capture_group(
     # Strictly clamp to `target_total_lines` so a previous part's frontier (e.g. Part 8 Ln 1078)
     # can NEVER poison this part's zero-gutter wrap tracking.
     existing_frames: List[Dict[str, Any]] = db.get_frames(pid) if pid else list(state.captured_frames.values())
-    max_existing_page_idx = max(
-        (int(ef.get("page_index") or 0) for ef in existing_frames),
-        default=0,
-    )
-    base_page_index = max(len(existing_frames), max_existing_page_idx)
     declared_part_chars = int(proj.get("declared_part_chars") or part_hdr_cap.get("declared_chars") or 0)
     enrich_frames_with_wrap_telemetry(
         existing_frames,
         target_total_lines=target_total_lines,
         declared_part_chars=declared_part_chars,
     )
+    # Fix #97: Auto-heal any disconnected OVLP:0r trailing wrap chain before seeding frontier/wrap anchors!
+    existing_frames, _pruned_wrap_tail = prune_disconnected_wrap_tail_frames(
+        existing_frames,
+        project_id=pid,
+    )
+    max_existing_page_idx = max(
+        (int(ef.get("page_index") or 0) for ef in existing_frames),
+        default=0,
+    )
+    base_page_index = max(len(existing_frames), max_existing_page_idx)
     covered_lines: set[int] = set()
     seen_vp_hashes: set[str] = set()
     seen_line_ranges: set[Tuple[int, int]] = set()
@@ -559,6 +631,11 @@ async def run_decoupled_part_capture_group(
         frontier_line = max(frontier_line, cand_resume)
 
     actions_log: List[str] = []
+    if _pruned_wrap_tail:
+        actions_log.append(
+            f"[G3 Fix #97] Auto-pruned {len(_pruned_wrap_tail)} disconnected OVLP:0r trailing wrap frame(s) "
+            f"(resuming cleanly from verified gutter frontier Ln {frontier_line})"
+        )
     captured_records: List[Dict[str, Any]] = []
     skipped_files_jumped: List[str] = []
     active_skipped_ranges: List[Tuple[int, int]] = extract_skipped_line_ranges(
@@ -836,6 +913,22 @@ async def run_decoupled_part_capture_group(
                         char_track_line = 0
                         consecutive_dup_pages = 0
                         stalls = 0
+                        # Fix #97b: When inline recovery lands on a guttered bottom-wrap anchor frame,
+                        # refresh text anchors immediately so STEP 4B enforces row overlap on PD1!
+                        if int(rec_probe.get("bottom_wrapped_extra_rows") or 0) >= 1:
+                            try:
+                                from ocr_engine import detect_line_wrap_state
+                                ws_rec = await asyncio.to_thread(detect_line_wrap_state, nav_im, dpi_factor=dpi_factor)
+                                if ws_rec.get("top_text_anchor"):
+                                    last_top_anchor = str(ws_rec.get("top_text_anchor") or "")[:120]
+                                if ws_rec.get("bottom_text_anchor"):
+                                    last_bottom_anchor = str(ws_rec.get("bottom_text_anchor") or "")[:120]
+                                if ws_rec.get("target_top_text_anchor"):
+                                    last_target_top_anchor = str(ws_rec.get("target_top_text_anchor") or "")[:120]
+                                if ws_rec.get("bottom_anchor_window"):
+                                    last_bottom_anchor_window = list(ws_rec.get("bottom_anchor_window") or [])
+                            except Exception:
+                                pass
                         actions_log.append(
                             f"[G3 Inline Recovery {inline_recovery_attempts}/{max_inline_recoveries}] "
                             f"Realigned to L{rec_probe.get('top_line')}..L{rec_probe.get('bottom_line')} — continuing capture"

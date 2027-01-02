@@ -118,8 +118,10 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
     if (!url) return '';
     if (url.startsWith('/api/device/')) {
       const host = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
-      const streamHost = host === 'localhost' ? '127.0.0.1' : 'localhost';
-      return `http://${streamHost}:8000${url}`;
+      const proto = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'https:' : 'http:';
+      const streamHost =
+        host === 'localhost' ? '127.0.0.1' : host === '127.0.0.1' ? 'localhost' : host;
+      return `${proto}//${streamHost}:8000${url}`;
     }
     return url;
   };

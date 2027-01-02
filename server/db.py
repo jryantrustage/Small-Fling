@@ -393,6 +393,9 @@ def init_db():
         c.execute("CREATE INDEX IF NOT EXISTS idx_frames_project_id ON frames(project_id);")
         c.execute("CREATE INDEX IF NOT EXISTS idx_document_lines_project_verified ON document_lines(project_id, is_verified);")
 
+        # Persistent OneDrive Markdowns multi-root sync snapshot cache (`ficus-platform`, `Internal open source`, etc.)
+        _ensure_onedrive_sync_snapshots_table(conn)
+
         # Clean up any legacy default project and orphaned frames
         c.execute("DELETE FROM projects WHERE id = 'proj_default';")
         conn.commit()
@@ -4974,6 +4977,235 @@ def update_scan_audit_auto_skip(
             )
         conn.commit()
         return int(cur.rowcount or 0)
+
+
+# =============================================================================
+# OneDrive Markdowns Multi-Root Sync Snapshot Store (`_map.md`-First Change Detection)
+# =============================================================================
+
+def _ensure_onedrive_sync_snapshots_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS onedrive_sync_snapshots (
+            snapshot_key TEXT PRIMARY KEY,
+            category_folder TEXT NOT NULL,
+            bundle_folder TEXT NOT NULL,
+            subfolder TEXT DEFAULT '',
+            map_file_name TEXT DEFAULT '',
+            map_size_kb REAL DEFAULT 0.0,
+            map_size_bytes INTEGER DEFAULT 0,
+            map_modified_label TEXT DEFAULT '',
+            map_fingerprint TEXT DEFAULT '',
+            part_count INTEGER DEFAULT 0,
+            files_json TEXT DEFAULT '[]',
+            sync_status TEXT DEFAULT 'discovered',
+            last_scanned_at TEXT NOT NULL,
+            last_synced_at TEXT DEFAULT ''
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_onedrive_sync_category ON onedrive_sync_snapshots(category_folder, bundle_folder);"
+    )
+
+
+def make_onedrive_sync_snapshot_key(
+    category_folder: str,
+    bundle_folder: str,
+    subfolder: str = "",
+) -> str:
+    def _norm(val: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", str(val or "").strip().lower())
+
+    return f"{_norm(category_folder)}::{_norm(bundle_folder)}::{_norm(subfolder)}"
+
+
+def compute_onedrive_map_fingerprint(
+    map_file_name: str = "",
+    map_size_kb: float = 0.0,
+    map_modified_label: str = "",
+) -> str:
+    norm_fn = str(map_file_name or "").strip().lower()
+    norm_sz = f"{round(float(map_size_kb or 0.0), 2):.2f}"
+    norm_mod = re.sub(r"\s+", " ", str(map_modified_label or "").strip().lower())
+    raw = f"{norm_fn}|{norm_sz}|{norm_mod}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def upsert_onedrive_sync_snapshot(
+    *,
+    category_folder: str,
+    bundle_folder: str,
+    subfolder: str = "",
+    map_file_name: str = "",
+    map_size_kb: float = 0.0,
+    map_size_bytes: int = 0,
+    map_modified_label: str = "",
+    map_fingerprint: Optional[str] = None,
+    part_count: int = 0,
+    files: Optional[List[Dict[str, Any]]] = None,
+    sync_status: str = "discovered",
+    mark_synced: bool = False,
+) -> Dict[str, Any]:
+    """Persists a discovered OneDrive folder + `_map.md` metadata snapshot for change detection."""
+    cat = str(category_folder or "").strip()
+    bnd = str(bundle_folder or "").strip()
+    sub = str(subfolder or "").strip()
+    skey = make_onedrive_sync_snapshot_key(cat, bnd, sub)
+    mfn = str(map_file_name or "").strip()
+    msz_kb = round(float(map_size_kb or 0.0), 2)
+    msz_b = int(map_size_bytes or (round(msz_kb * 1024.0) if msz_kb > 0 else 0))
+    mmod = re.sub(r"\s+", " ", str(map_modified_label or "").strip())
+    fp = str(map_fingerprint or "").strip() or compute_onedrive_map_fingerprint(mfn, msz_kb, mmod)
+    files_list = list(files or [])
+    files_json = json.dumps(files_list, ensure_ascii=False)
+    now_iso = datetime.now().isoformat()
+    synced_iso = now_iso if mark_synced else ""
+
+    with get_connection() as conn:
+        _ensure_onedrive_sync_snapshots_table(conn)
+        conn.execute(
+            """
+            INSERT INTO onedrive_sync_snapshots (
+                snapshot_key, category_folder, bundle_folder, subfolder,
+                map_file_name, map_size_kb, map_size_bytes, map_modified_label,
+                map_fingerprint, part_count, files_json, sync_status,
+                last_scanned_at, last_synced_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(snapshot_key) DO UPDATE SET
+                category_folder = excluded.category_folder,
+                bundle_folder = excluded.bundle_folder,
+                subfolder = excluded.subfolder,
+                map_file_name = CASE WHEN excluded.map_file_name != '' THEN excluded.map_file_name ELSE onedrive_sync_snapshots.map_file_name END,
+                map_size_kb = CASE WHEN excluded.map_size_kb > 0 THEN excluded.map_size_kb ELSE onedrive_sync_snapshots.map_size_kb END,
+                map_size_bytes = CASE WHEN excluded.map_size_bytes > 0 THEN excluded.map_size_bytes ELSE onedrive_sync_snapshots.map_size_bytes END,
+                map_modified_label = CASE WHEN excluded.map_modified_label != '' THEN excluded.map_modified_label ELSE onedrive_sync_snapshots.map_modified_label END,
+                map_fingerprint = excluded.map_fingerprint,
+                part_count = excluded.part_count,
+                files_json = excluded.files_json,
+                sync_status = excluded.sync_status,
+                last_scanned_at = excluded.last_scanned_at,
+                last_synced_at = CASE WHEN excluded.last_synced_at != '' THEN excluded.last_synced_at ELSE onedrive_sync_snapshots.last_synced_at END;
+            """,
+            (
+                skey,
+                cat,
+                bnd,
+                sub,
+                mfn,
+                msz_kb,
+                msz_b,
+                mmod,
+                fp,
+                int(part_count or 0),
+                files_json,
+                str(sync_status or "discovered"),
+                now_iso,
+                synced_iso,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM onedrive_sync_snapshots WHERE snapshot_key = ? LIMIT 1;",
+            (skey,),
+        ).fetchone()
+
+    d = dict(row) if row is not None else {
+        "snapshot_key": skey,
+        "category_folder": cat,
+        "bundle_folder": bnd,
+        "subfolder": sub,
+        "map_file_name": mfn,
+        "map_size_kb": msz_kb,
+        "map_size_bytes": msz_b,
+        "map_modified_label": mmod,
+        "map_fingerprint": fp,
+        "part_count": int(part_count or 0),
+        "files_json": files_json,
+        "sync_status": str(sync_status or "discovered"),
+        "last_scanned_at": now_iso,
+        "last_synced_at": synced_iso,
+    }
+    d["files"] = _safe_json_loads(d.get("files_json"), files_list)
+    return d
+
+
+def get_onedrive_sync_snapshots(category_folder: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_connection() as conn:
+        _ensure_onedrive_sync_snapshots_table(conn)
+        if category_folder:
+            norm_cat = re.sub(r"[^a-z0-9]+", "", str(category_folder).strip().lower())
+            rows = conn.execute(
+                "SELECT * FROM onedrive_sync_snapshots ORDER BY category_folder ASC, bundle_folder ASC, subfolder ASC;"
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                if re.sub(r"[^a-z0-9]+", "", str(d.get("category_folder") or "").lower()) == norm_cat:
+                    d["files"] = _safe_json_loads(d.get("files_json"), [])
+                    out.append(d)
+            return out
+        rows = conn.execute(
+            "SELECT * FROM onedrive_sync_snapshots ORDER BY category_folder ASC, bundle_folder ASC, subfolder ASC;"
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["files"] = _safe_json_loads(d.get("files_json"), [])
+            out.append(d)
+        return out
+
+
+def get_onedrive_sync_snapshot(snapshot_key: str) -> Optional[Dict[str, Any]]:
+    skey = str(snapshot_key or "").strip()
+    if not skey:
+        return None
+    with get_connection() as conn:
+        _ensure_onedrive_sync_snapshots_table(conn)
+        row = conn.execute(
+            "SELECT * FROM onedrive_sync_snapshots WHERE snapshot_key = ? LIMIT 1;",
+            (skey,),
+        ).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["files"] = _safe_json_loads(d.get("files_json"), [])
+    return d
+
+
+def mark_onedrive_sync_snapshot_synced(
+    snapshot_key: str,
+    *,
+    map_fingerprint: Optional[str] = None,
+    sync_status: str = "UP_TO_DATE_SKIP",
+) -> bool:
+    skey = str(snapshot_key or "").strip()
+    if not skey:
+        return False
+    now_iso = datetime.now().isoformat()
+    with get_connection() as conn:
+        _ensure_onedrive_sync_snapshots_table(conn)
+        if map_fingerprint:
+            cur = conn.execute(
+                """
+                UPDATE onedrive_sync_snapshots
+                SET sync_status = ?, map_fingerprint = ?, last_synced_at = ?
+                WHERE snapshot_key = ?;
+                """,
+                (sync_status, str(map_fingerprint), now_iso, skey),
+            )
+        else:
+            cur = conn.execute(
+                """
+                UPDATE onedrive_sync_snapshots
+                SET sync_status = ?, last_synced_at = ?
+                WHERE snapshot_key = ?;
+                """,
+                (sync_status, now_iso, skey),
+            )
+        conn.commit()
+        return int(cur.rowcount or 0) > 0
+
 
 
 

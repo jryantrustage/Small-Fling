@@ -107,7 +107,8 @@ function Save-Pixel10CachedAddress([string]$addr) {
         } else {
             $obj | Add-Member -NotePropertyName "pixel_10_address" -NotePropertyValue $addr -Force
         }
-        ($obj | ConvertTo-Json -Depth 4) | Set-Content -Path $cacheFile -Encoding UTF8
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($cacheFile, (($obj | ConvertTo-Json -Depth 4) + "`n"), $utf8NoBom)
     } catch {}
 }
 
@@ -136,10 +137,11 @@ function Get-ConnectedPixel10Devices {
             continue
         }
 
-        if ($blob -match "pixel_10|pixel 10|mustang|frankel|63100") {
+        if ($blob -match "pixel_10|pixel 10|mustang|frankel|63100|100\.64\.234\.121") {
+            $isTailscaleIp = ($serial -match '^100\.\d+\.\d+\.\d+:\d+$')
             $isIpPort = ($serial -match '^\d+\.\d+\.\d+\.\d+:\d+$')
             $isMdns = ($serial -match '_adb-tls-connect\._tcp')
-            $priority = if ($isIpPort) { 0 } elseif (-not $isMdns) { 1 } else { 2 }
+            $priority = if ($isTailscaleIp) { 0 } elseif ($isIpPort) { 1 } elseif (-not $isMdns) { 2 } else { 3 }
             $foundDevices += [PSCustomObject]@{
                 Serial   = $serial
                 Model    = if ($model) { $model } else { "Pixel_10_Pro_XL" }
@@ -292,10 +294,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "  Install OK." -ForegroundColor Green
 
-# Step 4: Configure Permissions & Local Backend Reverse Tunnel
-Write-Host "`n[4/5] Configuring permissions & ADB reverse tunnel (tcp:8000)..." -ForegroundColor Yellow
+# Step 4: Configure Permissions, Doze Whitelist, Tailscale Monitor Service & ADB Reverse Tunnel
+Write-Host "`n[4/5] Configuring permissions, Tailscale background monitor & ADB reverse tunnel..." -ForegroundColor Yellow
 $null = & adb -s $serial shell appops set $packageName SYSTEM_ALERT_WINDOW allow 2>&1
 $null = & adb -s $serial shell pm grant $packageName android.permission.POST_NOTIFICATIONS 2>&1
+$null = & adb -s $serial shell dumpsys deviceidle whitelist "+$packageName" 2>&1
+$null = & adb -s $serial shell dumpsys deviceidle whitelist "+com.tailscale.ipn" 2>&1
+$null = & adb -s $serial shell am start-foreground-service -n "$packageName/.monitor.TailscaleNotificationService" 2>&1
 $revOut = & adb -s $serial reverse tcp:8000 tcp:8000 2>&1
 if ($LASTEXITCODE -eq 0) {
     Write-Host "  adb reverse tcp:8000 -> tcp:8000 active." -ForegroundColor Cyan

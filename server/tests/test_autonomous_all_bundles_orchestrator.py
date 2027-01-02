@@ -2782,6 +2782,222 @@ def test_fix_93_gap_backtrack_climbs_past_intervening_wrapped_lines():
     assert all(a < 0 for a in arrows_sent), f"Should NEVER reverse downward into L13523 when far past frontier: {arrows_sent}"
 
 
+def test_fix_94_analyzer_pt2_universal_rules():
+    from services.file_type_ocr_tuner import apply_filetype_tuning_rules, get_ocr_tuning_for_file
+
+    cfg_tsx = get_ocr_tuning_for_file("analyzer/src/App.tsx", ".tsx")
+    tsx94 = [
+        "import type {",
+        "  FolderDeleteArtifactFile, FolderDeleteScheduleArtifact.",
+        "  FolderDeleteDbArtifact,",
+        "} from './types';",
+        "import { IframeInspectorDrawer.} from './IframeInspectorDrawer';",
+        "import {",
+        "  Trash2, Wand2, \u00d7",
+        "} from 'lucide-react';",
+        "export type DistributedTraceTier = 'dom' | 'frontend' | 'backend'  'orm' | 'microservice';",
+        "export type TourElementId = GeneratedTourElementId I (string & {});",
+        'export type CharCategory = \'Compact (<500)\' | "Massive (>10000)\';',
+        "export type Act =",
+        "  | { type: 'START' }",
+        "  I{ type: 'STOP'}",
+        "export function subscribeCursor(listener. (state: S) => void): () => void {",
+        "  const hostPort = typeof window !== 'undefined' && window.location.port ? window.location.port:3000';",
+        "  if (absSec < 60) return diff >= 0 ? 'in ${absSec}s` : '${absSec}s ago';",
+        "  const saved = JSON.parse(window.localStorage.getItem('k') || '{}';",
+        "  const cfgs = [",
+        "    'vite.config.cts'",
+        "  1 as const;",
+        "  return () => {};",
+        "}",
+    ]
+    rep94, _ = apply_filetype_tuning_rules(tsx94, list(range(1, len(tsx94) + 1)), cfg_tsx, full_path="App.tsx", ext=".tsx")
+    assert rep94[1].endswith("FolderDeleteScheduleArtifact,")
+    assert rep94[4] == "import { IframeInspectorDrawer } from './IframeInspectorDrawer';"
+    assert rep94[6] == "  Trash2, Wand2, X"
+    assert "'backend' | 'orm'" in rep94[8]
+    assert rep94[9] == "export type TourElementId = GeneratedTourElementId | (string & {});"
+    assert rep94[10] == "export type CharCategory = 'Compact (<500)' | 'Massive (>10000)';"
+    assert rep94[13].startswith("  | { type: 'STOP'")
+    assert rep94[14] == "export function subscribeCursor(listener: (state: S) => void): () => void {"
+    assert ": '3000';" in rep94[15]
+    assert "`in ${absSec}s` : `${absSec}s ago`" in rep94[16]
+    assert rep94[17].endswith("|| '{}');")
+    assert rep94[20] == "  ] as const;"
+
+
+def test_fix_95_analyzer_discriminated_union_and_inline_rules():
+    from services.file_type_ocr_tuner import apply_filetype_tuning_rules, get_ocr_tuning_for_file
+
+    cfg_tsx = get_ocr_tuning_for_file("analyzer/src/Types.tsx", ".tsx")
+    tsx95 = [
+        "export type Evt =",
+        "  I{ type: 'launch'; slotId: string }",
+        "  | { type: 'clear'; slotId: string }",
+        "  I( type: 'SET_PLAYING'; isPlaying: boolean )",
+        "  I( type: 'COMPLETE'; stepId?: string }",
+        "export type Kind =",
+        "  | 'selector'",
+        "  I'custom-predicate';",
+        "export interface BaseRes { success: boolean; error?: string: }",
+        "export const run = (detail: any, absHr: number, diff: number) => {",
+        "  if (detail?.session) setActive(detail.session):",
+        "  iframeRef.current?.contentWindow?.postMessage(payload, **');",
+        "  const s = diff >= 0 ? `in ${absHr}h` : ${absHr}h ago`;",
+        "  emit({",
+        "    targetRect: cur.r ? { ...cur.r } : null);",
+        "  });",
+        "  return s;",
+        "};",
+    ]
+    rep95, _ = apply_filetype_tuning_rules(tsx95, list(range(1, len(tsx95) + 1)), cfg_tsx, full_path="Types.tsx", ext=".tsx")
+    assert rep95[1] == "  | { type: 'launch'; slotId: string }"
+    assert rep95[3] == "  | { type: 'SET_PLAYING'; isPlaying: boolean }"
+    assert rep95[4] == "  | { type: 'COMPLETE'; stepId?: string }"
+    assert rep95[7] == "  | 'custom-predicate';"
+    assert rep95[8] == "export interface BaseRes { success: boolean; error?: string; }"
+    assert rep95[10] == "  if (detail?.session) setActive(detail.session);"
+    assert rep95[11] == "  iframeRef.current?.contentWindow?.postMessage(payload, '*');"
+    assert rep95[12] == "  const s = diff >= 0 ? `in ${absHr}h` : `${absHr}h ago`;"
+    assert rep95[14] == "    targetRect: cur.r ? { ...cur.r } : null"
+
+
+def test_fix_96_commonui6_zero_to_two_byte_universal_rules():
+    from services.file_type_ocr_tuner import apply_filetype_tuning_rules, get_ocr_tuning_for_file
+
+    cfg_tsx = get_ocr_tuning_for_file("CommonUI/src/Comp.tsx", ".tsx")
+    tsx96 = [
+        "import { authActions } trom 'store/authentication';",
+        "export interface IProps {",
+        "  onChange: (accountId. string, errs: any) => void;",
+        "  stepDefinitions?: ISteps; I definition of each step in the modal flow",
+        "}",
+        "export const allFacts: IFact['type']l] = ['number'];",
+        "export const fn = (): null [(",
+        "  notification: INotification;",
+        "} => null;",
+        "export const Demo = ({",
+        "  parentIndex = 0",
+        "} => {",
+        "  const ok = parent.items.length > O;",
+        "  const cfg = {",
+        "    mode:''view\",",
+        "  };",
+        "  const s = styled.div`",
+        "    ${({ on }) => on && css`",
+        "      color: red;",
+        "    `",
+        "    ${Theme.getFontStyles('label1')}",
+        "  `;",
+        "  return (",
+        "    <UserContext.Provider value={\u2191 token }>",
+        "      <InvalidUnlockContent duratio.1={3000} />",
+        "      <Rule {..\u00b7getRuleProps()} />",
+        "      <SignInWizard f...f ...mockProps, onClose: jest.fn() 1} />",
+        "      <Box",
+        "        hasBorderBottom={ok} ref={ref}>",
+        "        ref={ref}>",
+        "        <Btn",
+        "          onClick={(): void => onClickExpand()",
+        "          aria-expanded={ok}",
+        "          onChange={(event): void => {}",
+        "            handleChange(event);",
+        "          }}",
+        "        />",
+        "        {t('BODY',\u2191",
+        "          a,",
+        "        })}",
+        "        {listItems?.map({ text, subText }, index) => {",
+        "          <span key={index}>{text}</span>",
+        "        ))}",
+        "      </Box>",
+        "    </UserContext.Provider>",
+        "  );",
+        "};",
+    ]
+    rep96, _ = apply_filetype_tuning_rules(tsx96, list(range(1, len(tsx96) + 1)), cfg_tsx, full_path="Comp.tsx", ext=".tsx")
+    assert rep96[0] == "import { authActions } from 'store/authentication';"
+    assert rep96[2] == "  onChange: (accountId: string, errs: any) => void;"
+    assert rep96[3] == "  stepDefinitions?: ISteps; // definition of each step in the modal flow"
+    assert rep96[5] == "export const allFacts: IFact['type'][] = ['number'];"
+    assert rep96[6] == "export const fn = (): null | {"
+    assert rep96[11] == "}) => {"
+    assert rep96[12] == "  const ok = parent.items.length > 0;"
+    assert rep96[14] == "    mode: 'view',"
+    assert rep96[19] in ("    `}", "    `};")
+    assert rep96[23] == "    <UserContext.Provider value={{ token }}>"
+    assert rep96[24] == "      <InvalidUnlockContent duration={3000} />"
+    assert rep96[25] == "      <Rule {...getRuleProps()} />"
+    assert rep96[26] == "      <SignInWizard {...{...mockProps, onClose: jest.fn()}} />"
+    assert rep96[28] == "        hasBorderBottom={ok}"
+    assert rep96[31] == "          onClick={(): void => onClickExpand()}"
+    assert rep96[33] == "          onChange={(event): void => {"
+    assert rep96[37] == "        {t('BODY', {"
+    assert rep96[40] == "        {listItems?.map(({ text, subText }, index) => ("
+
+
+def test_fix_97_prune_disconnected_wrap_tail_frames():
+    """
+    Fix #97 regression test:
+    When a trailing 0-gutter wrap chain's first frame (PD1) has `stitch_overlap_rows == 0`
+    (`OVLP:0r`, proving an interrupted recovery jump landed in a different wrapped font line),
+    `prune_disconnected_wrap_tail_frames` deletes ONLY that corrupted trailing wrap chain and
+    leaves the preceding guttered anchor frame intact. Healthy wrap chains (`stitch_overlap_rows >= 1`)
+    are NEVER pruned.
+    """
+    from services.part_decoupled_capture_service import prune_disconnected_wrap_tail_frames
+
+    deleted_ids = []
+    frames_bad = [
+        {"frame_id": "frame_13444_13465", "top_line": 13444, "bottom_line": 13465, "wrap_telemetry": {}},
+        {"frame_id": "frame_13466_13470", "top_line": 13466, "bottom_line": 13470, "wrap_telemetry": {}},
+        {
+            "frame_id": "frame_13470_13470_wrap0629",
+            "top_line": 13470,
+            "bottom_line": 13470,
+            "wrap_telemetry": {"is_zero_gutter": True, "parent_line": 13470, "pd_from_parent": 1, "stitch_overlap_rows": 0},
+        },
+        {
+            "frame_id": "frame_13470_13470_wrap0630",
+            "top_line": 13470,
+            "bottom_line": 13470,
+            "wrap_telemetry": {"is_zero_gutter": True, "parent_line": 13470, "pd_from_parent": 2, "stitch_overlap_rows": 4},
+        },
+    ]
+    kept, pruned = prune_disconnected_wrap_tail_frames(
+        frames_bad,
+        project_id="proj_test",
+        delete_fn=lambda fid: deleted_ids.append(fid),
+    )
+    assert [f["frame_id"] for f in kept] == ["frame_13444_13465", "frame_13466_13470"]
+    assert [f["frame_id"] for f in pruned] == ["frame_13470_13470_wrap0629", "frame_13470_13470_wrap0630"]
+    assert deleted_ids == ["frame_13470_13470_wrap0629", "frame_13470_13470_wrap0630"]
+
+    # Healthy wrap chain (stitch_overlap_rows > 0 on PD1) MUST NOT be pruned!
+    deleted_ok = []
+    frames_ok = [
+        {"frame_id": "frame_13466_13470", "top_line": 13466, "bottom_line": 13470, "wrap_telemetry": {}},
+        {
+            "frame_id": "frame_13470_13470_wrap0629",
+            "top_line": 13470,
+            "bottom_line": 13470,
+            "wrap_telemetry": {"is_zero_gutter": True, "parent_line": 13470, "pd_from_parent": 1, "stitch_overlap_rows": 3},
+        },
+    ]
+    kept_ok, pruned_ok = prune_disconnected_wrap_tail_frames(
+        frames_ok,
+        project_id="proj_test",
+        delete_fn=lambda fid: deleted_ok.append(fid),
+    )
+    assert len(kept_ok) == 2
+    assert pruned_ok == []
+    assert deleted_ok == []
+
+
+
+
+
+
 
 
 

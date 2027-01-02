@@ -21,6 +21,7 @@ import com.rehydrate.app.monitor.MonitorTab
 import com.rehydrate.app.monitor.MonitorViewModel
 import com.rehydrate.app.monitor.RehydrateRoot
 import com.rehydrate.app.monitor.RehydrateTheme
+import com.rehydrate.app.monitor.TailscaleNotificationService
 import com.rehydrate.app.service.FloatingOverlayService
 
 /**
@@ -45,6 +46,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         MonitorEventStore.initialize(this)
         requestNotificationsPermissionIfNeeded()
+        if (MonitorEventStore.isSecondaryMonitorDevice()) {
+            TailscaleNotificationService.ensureRunning(this)
+        }
         handleIncomingIntent(intent)
 
         setContent {
@@ -122,6 +126,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.setAppInForeground(true)
+        if (MonitorEventStore.isSecondaryMonitorDevice()) {
+            TailscaleNotificationService.ensureRunning(this)
+        }
         viewModel.refreshNow(silent = true)
     }
 

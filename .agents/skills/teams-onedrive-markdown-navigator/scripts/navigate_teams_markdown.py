@@ -239,6 +239,36 @@ async def run_prepare_editor(serial: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
+async def run_cold_start_sync(
+    *,
+    categories: Optional[List[str]] = None,
+    target_bundles: Optional[List[str]] = None,
+    phone_pin: str = PHONE_UNLOCK_PIN,
+    teams_pin: str = TEAMS_PASSCODE_PIN,
+    force_cold_start: bool = False,
+    serial: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Starts from a completely closed (or active) Microsoft Teams app with strict
+    OneDrive-only isolation (NEVER clicking into Teams Chat/Activity/Channels/Calendar/Calls)
+    and delicate single-try dual-PIN authentication (1213 Display #0 vs 2992 Desktop),
+    scans BOTH `OneDrive -> Markdowns -> ficus-platform` and
+    `OneDrive -> Markdowns -> Internal open source`, and computes the `_map.md`-first
+    zero-re-scan change-detection plan.
+    """
+    from services import onedrive_sync_scanner as oss
+
+    return await oss.scan_onedrive_markdowns_roots(
+        serial=serial,
+        categories=categories or list(oss.DEFAULT_ONEDRIVE_SYNC_CATEGORIES),
+        target_bundles=target_bundles,
+        phone_pin=phone_pin,
+        teams_pin=teams_pin,
+        force_cold_start=force_cold_start,
+        persist_snapshots=True,
+    )
+
+
 def write_output(payload: Dict[str, Any], output_path: str) -> None:
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -306,6 +336,27 @@ def main() -> None:
     p_full.add_argument("--pin", default="2992", help="Teams PIN code (default: 2992)")
     p_full.add_argument("--serial", default=None, help="Optional ADB serial")
     p_full.add_argument("--output", required=True, help="Output JSON file path")
+
+    # 5. cold-start-sync
+    p_sync = subparsers.add_parser(
+        "cold-start-sync",
+        help="Cold-start from closed Teams -> OneDrive ONLY -> Markdowns -> {ficus-platform, Internal open source} and compute _map.md-first sync plan",
+    )
+    p_sync.add_argument(
+        "--categories",
+        default="ficus-platform,Internal open source",
+        help="Comma-separated OneDrive Markdowns category roots to scan (default: 'ficus-platform,Internal open source')",
+    )
+    p_sync.add_argument(
+        "--bundles",
+        default="",
+        help="Optional comma-separated bundle folder names to filter (default: scan ALL folders)",
+    )
+    p_sync.add_argument("--force-cold-start", action="store_true", help="Force-stop Teams first to exercise full cold start")
+    p_sync.add_argument("--phone-pin", default="1213", help="Phone OS unlock PIN for Display #0 ONLY (default: 1213)")
+    p_sync.add_argument("--pin", default="2992", help="Teams Passcode for Desktop Display ONLY (default: 2992)")
+    p_sync.add_argument("--serial", default=None, help="Optional ADB serial")
+    p_sync.add_argument("--output", required=True, help="Output JSON file path")
 
     args = parser.parse_args()
 
@@ -382,6 +433,20 @@ def main() -> None:
                 "editor": prep_r,
             }
         res = asyncio.run(_full())
+        write_output(res, args.output)
+    elif args.command == "cold-start-sync":
+        cats = [c.strip() for c in str(args.categories or "").split(",") if c.strip()]
+        bnds = [b.strip() for b in str(args.bundles or "").split(",") if b.strip()] or None
+        res = asyncio.run(
+            run_cold_start_sync(
+                categories=cats,
+                target_bundles=bnds,
+                phone_pin=args.phone_pin,
+                teams_pin=args.pin,
+                force_cold_start=bool(args.force_cold_start),
+                serial=args.serial,
+            )
+        )
         write_output(res, args.output)
 
 

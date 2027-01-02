@@ -26,9 +26,14 @@ object MonitorEventStore {
     private const val KEY_DISMISSED_ALERT_KEYS = "dismissed_alert_keys_json"
     private const val KEY_ESCALATED_ALERTS = "escalated_alert_priorities_json"
     private const val KEY_HIDE_ARCH_ON_LAUNCH = "hide_arch_dashboard_on_launch"
+    private const val KEY_VPN_SEEN_ALERT_KEYS = "vpn_seen_alert_keys_json"
+    private const val KEY_VPN_BASELINE_READY = "vpn_baseline_ready"
     private const val MAX_LOCAL_NOTIFICATIONS = 50
     private const val MAX_PERSISTED_DISMISSED = 250
+    private const val MAX_PERSISTED_VPN_SEEN = 300
     const val DEFAULT_LAN_HOST = "192.168.86.97:8000"
+    const val DEFAULT_TAILSCALE_HOST = "100.122.63.74:8000"
+    const val DEFAULT_TAILSCALE_DNS_HOST = "reframer.tail4688ee.ts.net:8000"
     const val ADB_REVERSE_HOST = "127.0.0.1:8000"
 
     private val lock = Any()
@@ -183,14 +188,95 @@ object MonitorEventStore {
         }
     }
 
+    fun isSecondaryMonitorDevice(): Boolean {
+        val sig = "${android.os.Build.MODEL.orEmpty()} ${android.os.Build.DEVICE.orEmpty()} ${android.os.Build.PRODUCT.orEmpty()}".lowercase(Locale.US)
+        return sig.contains("pixel 10") || sig.contains("pixel_10") || sig.contains("mustang") || sig.contains("frankel")
+    }
+
+    fun isVpnBaselineReady(context: Context): Boolean {
+        initialize(context)
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_VPN_BASELINE_READY, false)
+    }
+
+    fun markVpnBaselineReady(context: Context) {
+        initialize(context)
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_VPN_BASELINE_READY, true)
+            .apply()
+    }
+
+    fun getVpnSeenAlertKeys(context: Context): Set<String> {
+        initialize(context)
+        synchronized(lock) {
+            val raw = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_VPN_SEEN_ALERT_KEYS, null)
+            return if (raw.isNullOrBlank()) emptySet() else parseStringSetJson(raw)
+        }
+    }
+
+    fun markVpnAlertKeysSeen(context: Context, keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        initialize(context)
+        synchronized(lock) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val current = LinkedHashSet(
+                prefs.getString(KEY_VPN_SEEN_ALERT_KEYS, null)?.takeIf { it.isNotBlank() }?.let { parseStringSetJson(it) }
+                    ?: emptySet()
+            )
+            var changed = false
+            for (k in keys) {
+                val clean = k.trim()
+                if (clean.isNotBlank() && current.add(clean)) {
+                    changed = true
+                }
+            }
+            if (!changed) return
+            val trimmed = if (current.size > MAX_PERSISTED_VPN_SEEN) {
+                current.toList().takeLast(MAX_PERSISTED_VPN_SEEN).toSet()
+            } else {
+                current.toSet()
+            }
+            prefs.edit()
+                .putString(KEY_VPN_SEEN_ALERT_KEYS, serializeStringSetJson(trimmed))
+                .apply()
+        }
+    }
+
+    fun wasRecentlyNotifiedByBroadcast(record: NotificationRecord, windowMs: Long = 45_000L): Boolean {
+        val local = _localNotifications.value
+        return local.any { loc ->
+            loc.source == "broadcast" &&
+                loc.eventKind.equals(record.eventKind, ignoreCase = true) &&
+                (
+                    loc.title.equals(record.title, ignoreCase = true) ||
+                        (loc.sessionId == record.sessionId && kotlin.math.abs(loc.timestampMs - record.timestampMs) < windowMs)
+                    ) &&
+                kotlin.math.abs(loc.timestampMs - record.timestampMs) < windowMs
+        }
+    }
+
     fun getCandidateBaseUrls(): List<String> {
         val out = LinkedHashSet<String>()
         val custom = _customServerHost.value.trim()
         if (custom.isNotBlank()) out.add(normalizeUrl(custom))
+        val preferTailscale = isSecondaryMonitorDevice()
+        if (preferTailscale) {
+            out.add("http://$DEFAULT_TAILSCALE_HOST")
+            out.add("http://$DEFAULT_TAILSCALE_DNS_HOST")
+        }
         val discovered = _discoveredBackendUrl.value.trim()
         if (discovered.isNotBlank()) out.add(normalizeUrl(discovered))
         out.add("http://$ADB_REVERSE_HOST")
         out.add("http://$DEFAULT_LAN_HOST")
+        if (!preferTailscale) {
+            out.add("http://$DEFAULT_TAILSCALE_HOST")
+            out.add("http://$DEFAULT_TAILSCALE_DNS_HOST")
+        }
         return out.toList()
     }
 

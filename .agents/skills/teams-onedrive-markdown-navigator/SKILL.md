@@ -24,6 +24,13 @@ description: >-
 > | **Phone Unlock PIN** | **`1213`** | **Phone Screen (`Display #0`)** | `dumpsys window policy` has `showing=true` / `inputRestricted=true` (`com.android.systemui:id/pin_pad_grid` / `com.android.systemui:id/pinEntry`) | `input touchscreen -d 0 tap <x> <y>` on the `1080×2404` keypad (`1`: `235,1016`, `2`: `541,1016`, `1`: `235,1016`, `3`: `847,1016`, `Enter`: `847,1823`) |
 > | **Teams Passcode** | **`2992`** | **Desktop Display (`Display #<ext_id>`)** | Microsoft Teams / Intune `"Enter your PIN"` (`mam_pin_prompt`) or Blank White Teams Fingerprint Screen $\rightarrow$ `Escape` (`keyevent 111`) $\rightarrow$ `"Enter your PIN"` | `input -d <ext_id> text 2992` + `Enter` (`keyevent 66`) |
 
+> [!CAUTION]
+> **STRICT ONEDRIVE-ONLY ISOLATION — NEVER ENTER MICROSOFT TEAMS COMMUNICATIONS:**
+> - Automation MUST stay **100% inside the OneDrive area** (`OneDrive -> My files -> Markdowns -> {ficus-platform | Internal open source}`).
+> - **NEVER tap, open, or scroll into Microsoft Teams communications** (`Chat`, `Activity`, `Teams`, `Channels`, `Calendar`, `Calls`, `Meet`, `Communities`, `People`, `Search`, message lists, or message compose fields).
+> - When Teams cold-starts onto `Chat` or `Activity`, automated taps are strictly restricted to `"OneDrive"` or `"More"` inside the Teams navigation rail/bottom bar (or `"OneDrive"` inside the `"More"` sheet), enforced at runtime by `FORBIDDEN_TEAMS_COMM_LABELS` and `assert_tap_is_onedrive_safe` in [`server/services/onedrive_sync_scanner.py`](file:///c:/Projects/Small-Fling/server/services/onedrive_sync_scanner.py).
+> - Handle authentication delicately with a **strict single-try Teams PIN lockout breaker** (`get_teams_pin_lockout_guard()`): never retry after a failed or unconfirmed PIN prompt!
+
 ---
 
 ## Overview
@@ -126,17 +133,40 @@ Runs the complete end-to-end sequence: Phone Wake/Unlock (`1213` on `Display #0`
 
 ```powershell
 python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py full-run `
-  --bundle "DIXUI_impact_26-11-05-9-43pm" `
-  --file "DIXUI_impact_26-11-05-9-43pm_part5.md" `
+  --bundle "DIXUI_Impact" `
+  --file "DIXUI_impact_part5.md" `
   --part 5 `
   --phone-pin 1213 `
   --pin 2992 `
   --output storage/nav_full_run.json
 ```
 
+### 6. `cold-start-sync` (Recommended for Multi-Root Change Detection!)
+Starts from a **completely closed** (or already open) Microsoft Teams app, enters **OneDrive ONLY** strictly via the Teams nav rail/bar (`OneDrive` or `More -> OneDrive`, never touching Teams communications), scans **ALL** folders and files under BOTH `OneDrive -> Markdowns -> ficus-platform` (e.g., `AstroUI`, `CommonUI_develop`, `DIXUI_impact`, `InsuranceApp`, `MockInsuranceProviderAdapter_develop`) AND `OneDrive -> Markdowns -> Internal open source` (e.g., `Analyzer`, `Matrix`, `Enigma`), persists snapshots to SQLite (`onedrive_sync_snapshots`), and builds a **`_map.md`-first sync plan** (`UP_TO_DATE_SKIP`, `NEW_BUNDLE`, `MAP_CHANGED_SYNC`, `RESUME_INCOMPLETE`) that **never re-scans files already 100% reproduced**:
+
+```powershell
+python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py cold-start-sync `
+  --categories "ficus-platform,Internal open source" `
+  --phone-pin 1213 `
+  --pin 2992 `
+  --output storage/onedrive_cold_start_sync.json
+```
+
+Or via FastAPI:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/device/onedrive/cold-start-sync" `
+  -ContentType "application/json" `
+  -Body '{"categories":["ficus-platform","Internal open source"],"force_cold_start":false}'
+
+Invoke-RestMethod -Method Get -Uri "http://localhost:8000/api/device/onedrive/sync-status"
+```
+
 ---
 
 ## Key Codebase References
+
+- [`server/services/onedrive_sync_scanner.py`](file:///c:/Projects/Small-Fling/server/services/onedrive_sync_scanner.py): Cold-start Teams -> OneDrive-only isolation (`FORBIDDEN_TEAMS_COMM_LABELS`, `assert_tap_is_onedrive_safe`), multi-root (`ficus-platform` + `Internal open source`) discovery, `_map.md`-first sync planner (`compute_onedrive_sync_plan`), and zero-re-scan file diff (`diff_map_json_against_reproduced_files`).
 
 - [`navigate_teams_onedrive_path_to_markdown`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py#L2328-L2632): Core OCR + UI Automator multi-hop navigator in [`server/services/ui_automator_service.py`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py).
 - [`prepare_markdown_editor_window`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py#L464-L610): Enforces Fullscreen, Dark Mode, and Single-Pane Edit Mode without altering native `131` DPI.

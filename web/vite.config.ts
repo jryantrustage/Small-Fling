@@ -650,6 +650,7 @@ export default defineConfig({
   plugins: [react(), rehydrateDevResiliencePlugin()],
   envDir: '..',
   server: {
+    allowedHosts: ['.ts.net', 'reframer'],
     watch: {
       // Prevent chokidar from watching build outputs, Playwright artifacts, or backend storage on Windows
       ignored: [

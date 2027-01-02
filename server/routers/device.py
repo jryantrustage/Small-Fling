@@ -1109,6 +1109,75 @@ async def navigate_onedrive_markdown_endpoint(req: Request):
     return res
 
 
+@router.post("/api/device/onedrive/cold-start-sync")
+async def onedrive_cold_start_sync_endpoint(req: Request):
+    """
+    Starts from a completely closed (or active) Microsoft Teams app on the external Desktop
+    Display with strict OneDrive-only isolation (NEVER clicking into Teams Chat/Activity/
+    Channels/Calendar/Calls) and delicate single-try dual-PIN authentication (1213 Display #0
+    vs 2992 Desktop), scans BOTH `OneDrive -> Markdowns -> ficus-platform` and
+    `OneDrive -> Markdowns -> Internal open source`, persists snapshots in SQLite, and
+    returns a `_map.md`-first change-detection sync plan that NEVER re-scans files already
+    100% reproduced.
+    """
+    from services import onedrive_sync_scanner as oss
+
+    data: Dict[str, Any] = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+
+    categories = data.get("categories")
+    if isinstance(categories, str):
+        categories = [c.strip() for c in categories.split(",") if c.strip()]
+    target_bundles = data.get("target_bundles")
+    if isinstance(target_bundles, str):
+        target_bundles = [b.strip() for b in target_bundles.split(",") if b.strip()]
+
+    scan_res = await oss.scan_onedrive_markdowns_roots(
+        serial=data.get("serial"),
+        display_id=data.get("display_id"),
+        categories=categories,
+        target_bundles=target_bundles,
+        phone_pin=str(data.get("phone_pin") or oss.PHONE_UNLOCK_PIN_DEFAULT),
+        teams_pin=str(data.get("teams_pin") or oss.TEAMS_PASSCODE_PIN_DEFAULT),
+        force_cold_start=bool(data.get("force_cold_start", False)),
+        persist_snapshots=bool(data.get("persist_snapshots", True)),
+    )
+    await ws_manager.broadcast({
+        "type": "onedrive_sync_scan_complete",
+        "success": bool(scan_res.get("success")),
+        "sync_plan": scan_res.get("sync_plan"),
+        "scanned_categories": scan_res.get("scanned_categories"),
+    })
+    return scan_res
+
+
+@router.get("/api/device/onedrive/sync-status")
+async def onedrive_sync_status_endpoint(
+    category: Optional[str] = Query(None, description="Optional category filter (e.g. 'ficus-platform' or 'Internal open source')"),
+):
+    """
+    Read-only `_map.md`-first sync status across all persisted OneDrive snapshots in
+    `ficus-platform` and `Internal open source` — never touches ADB!
+    """
+    from services import onedrive_sync_scanner as oss
+
+    def _compute():
+        snaps = db.get_onedrive_sync_snapshots(category_folder=category)
+        plan = oss.compute_onedrive_sync_plan(category_filter=category)
+        return {
+            "status": "ok",
+            "default_categories": list(oss.DEFAULT_ONEDRIVE_SYNC_CATEGORIES),
+            "snapshots_count": len(snaps),
+            "snapshots": snaps,
+            "sync_plan": plan,
+        }
+
+    return await asyncio.to_thread(_compute)
+
+
 @router.post("/api/device/jump-to-wrap")
 async def jump_editor_to_wrap_position(req: Request):
     """

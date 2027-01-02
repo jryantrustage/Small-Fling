@@ -8497,12 +8497,12 @@ def apply_filetype_tuning_rules(
                 cur2 = re.sub(r"(:\s*(?:string|number|boolean|any|unknown|null|undefined)):(\s+[a-z_$][A-Za-z0-9_$]*\??:)", r"\1;\2", cur2)
             if "Array<{" in cur2 and cur2.count("{") == cur2.count("}") + 1 and cur2.rstrip().endswith(">;"):
                 cur2 = re.sub(r"\s*>;(\s*)$", r" }>;\1", cur2)
-            # 231) Multiline `import {` specifier list line ending in `.` instead of `,` directly above another identifier line ending in `,`
+            # 231) Multiline `import {` / `import type {` specifier list line ending in `.` instead of `,` directly above another identifier line ending in `,`
             if re.match(r"^\s+(?:(?:type\s+)?[A-Za-z_$][A-Za-z0-9_$]*,\s*)+(?:type\s+)?[A-Za-z_$][A-Za-z0-9_$]*\.\s*$", cur2) and nxt.endswith(","):
-                if any(lines_work[_ki87].strip() == "import {" for _ki87 in range(max(0, idx - 12), idx)):
+                if any(re.match(r"^import\s+(?:type\s+)?\{$", lines_work[_ki87].strip()) for _ki87 in range(max(0, idx - 50), idx)):
                     cur2 = re.sub(r"\.(\s*)$", r",\1", cur2)
-            # 232) String-literal union dropped `|` (`'error'  'hmr'>`) inside `<...>` generic or type alias, and `useState<...>(...):` -> `);`
-            if "<" in cur2 and "'" in cur2 and re.search(r"'[A-Za-z0-9_.-]+'\s{2,}'[A-Za-z0-9_.-]+'", cur2):
+            # 232) String-literal union dropped `|` (`'error'  'hmr'>`, `'backend'  'orm'`) in generics or type aliases, and `useState<...>(...):` -> `);`
+            if ("<" in cur2 or "|" in cur2 or "type " in cur2) and "'" in cur2 and re.search(r"'[A-Za-z0-9_.-]+'\s{2,}'[A-Za-z0-9_.-]+'", cur2):
                 cur2 = re.sub(r"('[A-Za-z0-9_.-]+')\s{2,}('[A-Za-z0-9_.-]+')", r"\1 | \2", cur2)
             if "useState<" in cur2 and cur2.rstrip().endswith("):"):
                 cur2 = re.sub(r"\):(\s*)$", r");\1", cur2)
@@ -8759,6 +8759,134 @@ def apply_filetype_tuning_rules(
                             _diff_c92 = sum(a != b for a, b in zip(_m_bad92.group(1), _top_dir92))
                             if 1 <= _diff_c92 <= 2:
                                 cur2 = cur2.replace(_m_bad92.group(1), _top_dir92, 1)
+            # Fix #94: 11 universal analyzer-port-changes TS/TSX rules!
+            # 274) `import { Ident.} from '...'` stray `.` before `}` -> ` }`
+            if cur2.lstrip().startswith("import ") and ".}" in cur2:
+                cur2 = re.sub(r"([A-Za-z0-9_$])\.\}", r"\1 }", cur2)
+            # 275) Ternary branch dropped opening quote (`? expr:3000';` -> `? expr : '3000';`)
+            if "?" in cur2 and cur2.count("'") % 2 == 1 and re.search(r":[A-Za-z0-9_.-]+';\s*$", cur2):
+                cur2 = re.sub(r":([A-Za-z0-9_.-]+';\s*)$", r" : '\1", cur2)
+            # 276) Template interpolation wrapped in single quote instead of backtick (`'in ${absSec}s\`` or `'${absSec}s ago'`)
+            # Guard: NEVER touch CSS `content: '${...}';`, SQL `'${a}'` inside multiline backticks, or lines with balanced backticks!
+            if (
+                "${" in cur2
+                and "'" in cur2
+                and not cur2.lstrip().startswith("content:")
+                and ("`" not in cur2 or cur2.count("`") % 2 == 1)
+                and not re.search(r"\(\s*'\$\{", cur2)
+            ):
+                cur2 = re.sub(
+                    r"(?<=[?=:(,\s])'([^'`?:()\n]*\$\{[A-Za-z0-9_$.]+\}[^'`?:()\n]*)[`']",
+                    r"`\1`",
+                    cur2,
+                )
+            # 277) Lucide/icon import list multiplication sign `×` (`\u00d7`) -> `X`
+            if "\u00d7" in cur2 and re.search(r",\s*\u00d7(?:\s*,|\s*$)", cur2):
+                cur2 = re.sub(r"(,\s*)\u00d7(?=\s*,|\s*$)", r"\1X", cur2)
+            # 278) Function parameter type colon `.` before `(arg: T) => R` (`(listener. (state: S) => void)`)
+            if "=> " in cur2 and ". (" in cur2 and re.search(r"\([a-z_$][A-Za-z0-9_$]*\.\s+\([a-z_$][A-Za-z0-9_$]*\??:", cur2):
+                cur2 = re.sub(r"(\([a-z_$][A-Za-z0-9_$]*)\.(\s+\([a-z_$][A-Za-z0-9_$]*\??:)", r"\1:\2", cur2)
+            # 279) `JSON.parse(...` missing closing `)` before `;` when `(` == `)` + 1
+            if "JSON.parse(" in cur2 and cur2.count("(") == cur2.count(")") + 1 and cur2.rstrip().endswith(";"):
+                cur2 = re.sub(r";(\s*)$", r");\1", cur2)
+            # 280) Union pipe `TypeIdent I (` -> `TypeIdent | (` and discriminated union leading `I{` / `I(` / `I'` -> `| {` / `| '`
+            if " I (" in cur2 and re.search(r"\b[A-Z][A-Za-z0-9_$]*\s+I\s+\(", cur2):
+                cur2 = re.sub(r"(\b[A-Z][A-Za-z0-9_$]*)\s+I(\s+\()", r"\1 |\2", cur2)
+            _union_neighbor = bool(
+                (idx > 0 and (lines_work[idx - 1].lstrip().startswith("| ") or lines_work[idx - 1].rstrip().endswith("=")))
+                or nxt.startswith("| ")
+            )
+            if _union_neighbor:
+                if re.match(r"^\s+[Il1]\{\s*[a-z_$]", cur2):
+                    cur2 = re.sub(r"^(\s+)[Il1]\{", r"\1| {", cur2)
+                elif re.match(r"^\s+[Il1]\(\s*type\s*:", cur2):
+                    cur2 = re.sub(r"^(\s+)[Il1]\(", r"\1| {", cur2)
+                    if cur2.rstrip().endswith(")"):
+                        cur2 = re.sub(r"\)(\s*)$", r"}\1", cur2)
+                elif re.match(r"^\s+[Il1]\s*'[^'\n]+'", cur2):
+                    cur2 = re.sub(r"^(\s+)[Il1]\s*(')", r"\1| \2", cur2)
+            # 281) Mixed `"` + `'` quote on single-quoted union literal (`| "Massive (>10000)';` -> `| 'Massive (>10000)';`)
+            if "|" in cur2 and cur2.count("'") % 2 == 1 and cur2.count('"') % 2 == 1:
+                cur2 = re.sub(r'(\|\s*)"([^"\'\n]+)\'', r"\1'\2'", cur2)
+            # 282) Closing `] as const;` whose `]` became `1`/`l`/`I` (`1 as const;` -> `] as const;`)
+            if re.match(r"^\s*[1lI]\s+as\s+const;\s*$", cur2):
+                cur2 = re.sub(r"^(\s*)[1lI](\s+as\s+const;)", r"\1]\2", cur2)
+            # Fix #95: Additional analyzer_pt2 universal rules!
+            # 283) `postMessage(payload, **');` -> `postMessage(payload, '*');`
+            if ", **');" in cur2:
+                cur2 = cur2.replace(", **');", ", '*');")
+            # 284) Inline interface/type trailing `: }` -> `; }` (`error?: string: }`)
+            if ": }" in cur2 and re.search(r":\s*(?:string|number|boolean|any|unknown|null|undefined):\s*\}", cur2):
+                cur2 = re.sub(r"(:\s*(?:string|number|boolean|any|unknown|null|undefined)):(\s*\})", r"\1;\2", cur2)
+            # 285) Single-line `if (...) fn(...):` trailing `:` -> `;`
+            if re.match(r"^\s+if\s*\([^)\n]+\)\s+[a-zA-Z_$][A-Za-z0-9_$.]*\([^)\n]*\):\s*$", cur2):
+                cur2 = re.sub(r":(\s*)$", r";\1", cur2)
+            # 286) Template ternary `: ${expr}...`;` missing opening backtick before `${` when backtick count is odd
+            if "`" in cur2 and cur2.count("`") % 2 == 1 and ": ${" in cur2:
+                cur2 = re.sub(r"(:\s+)(\$\{[^}\n]+\}[^`\n]*`)", r"\1`\2", cur2)
+            # 287) Object literal property ternary ending in `: null);` right above `});` -> `: null` (or `: null,`)
+            if re.match(r"^\s+[a-z_$][A-Za-z0-9_$]*:\s+[^;\n]+\?\s*[^;\n]+:\s*null\);\s*$", cur2) and nxt.startswith("}"):
+                cur2 = re.sub(r"\);(\s*)$", r"\1", cur2)
+            # Fix #96: 19 high-multiplier CommonUI Pt6 0B..2B universal TS/TSX/styled rules!
+            # 288) `import { ... } trom '...'` -> `from`
+            if cur2.lstrip().startswith("import ") and " trom " in cur2:
+                cur2 = cur2.replace(" trom ", " from ", 1)
+            # 289) `{t('KEY',↑` (`↑` \u2191 at EOL after `,`) -> `, {`, and JSX `value={↑ ident }>` -> `value={{ ident }}>`
+            if "\u2191" in cur2:
+                if re.search(r",\s*\u2191\s*$", cur2):
+                    cur2 = re.sub(r",\s*\u2191(\s*)$", r", {\1", cur2)
+                if "={\u2191 " in cur2 and " }>" in cur2:
+                    cur2 = re.sub(r"=\{\u2191(\s+[A-Za-z_$][A-Za-z0-9_$, :]*\s+)\}>", r"={{\1}}>", cur2)
+            # 290) JSX prop `onClick={(): void => fn()` missing `}` directly above another JSX prop (`attr=`)
+            if ext in (".tsx", ".jsx") and cur2.count("{") == cur2.count("}") + 1 and re.match(r"^\s+[a-z][A-Za-z0-9-]+=\{.*=>\s*[A-Za-z_$][A-Za-z0-9_$.]*\([^)\n]*\)\s*$", cur2):
+                if nxt and re.match(r"^[a-z][A-Za-z0-9-]+=", nxt):
+                    cur2 = cur2.rstrip() + "}"
+            # 291) Parameter type `.` instead of `:` before TS primitive (`(accountId. string,` -> `(accountId: string,`)
+            if re.search(r"[(,]\s*[a-z_$][A-Za-z0-9_$]*\.\s+(?:string|number|boolean|any|unknown|void|never)\b", cur2):
+                cur2 = re.sub(r"([(,]\s*[a-z_$][A-Za-z0-9_$]*)\.(\s+(?:string|number|boolean|any|unknown|void|never)\b)", r"\1:\2", cur2)
+            # 292) JSX prop `ident.1={` -> `identn={` (`duratio.1={3000}` -> `duration={3000}`) and JSX `{..·fn()}` -> `{...fn()}`
+            if ext in (".tsx", ".jsx"):
+                if ".1={" in cur2:
+                    cur2 = re.sub(r"\b([a-z][A-Za-z0-9_]+)\.1=\{", r"\1n={", cur2)
+                if "{..\u00b7" in cur2:
+                    cur2 = cur2.replace("{..\u00b7", "{...")
+                if " f...f " in cur2 and " 1}" in cur2:
+                    cur2 = re.sub(r"\bf\.\.\.f\s+(\.\.\.[^}\n]+?)\s+1\}", r"{...{\1}}", cur2)
+            # 293) Type array `]l]` -> `][]` (`IFact['type']l]`)
+            if "]l]" in cur2:
+                cur2 = cur2.replace("]l]", "][]")
+            # 294) Destructured arrow component closer `} => {` / `  } => {` directly after `prop = val` -> `}) => {`
+            if re.match(r"^\s*\}\s*=>\s*\{\s*$", cur2) and idx > 0 and re.match(r"^\s+[a-z_$][A-Za-z0-9_$]*(?:\s*=\s*[^;\n]+|,)?\s*$", lines_work[idx - 1]):
+                if any(lines_work[_ka96].rstrip().endswith("({") for _ka96 in range(max(0, idx - 15), idx)):
+                    cur2 = re.sub(r"\}(\s*=>\s*\{)", r"})\1", cur2)
+            # 295) `.length > O;` (`O` -> `0` after `>` / `<` / `>=` / `<=` / `===`!)
+            if re.search(r"\.length\s*(?:>=?|<=?|===?|!==?)\s*O(?=[;)\s,&|])", cur2):
+                cur2 = re.sub(r"(\.length\s*(?:>=?|<=?|===?|!==?)\s*)O(?=[;)\s,&|])", r"\g<1>0", cur2)
+            # 296) Return type `): null [(` before indented `prop: Type;` -> `): null | {`
+            if re.search(r"\):\s*null\s*\[\(\s*$", cur2) and nxt and re.match(r"^[a-z_$][A-Za-z0-9_$]*\??\s*:", nxt):
+                cur2 = re.sub(r"\[\((\s*)$", r"| {\1", cur2)
+            # 297) Inline trailing comment `; I lowercase prose words` -> `; // `
+            if "; I " in cur2 and re.search(r";\s+I\s+[a-z]{3,}\s+[a-z]{2,}", cur2):
+                cur2 = re.sub(r"(;\s+)I(\s+[a-z]{3,}\s+[a-z]{2,})", r"\1//\2", cur2)
+            # 298) JSX `{arr?.map({ a, b }, index) => {` (or pre-wrapped `(({ a, b }, index)) => {`) -> `{arr?.map(({ a, b }, index) => (` (when closed by `))}`)
+            if ext in (".tsx", ".jsx") and re.search(r"\.map\(\(?\{[^}\n]+\},\s*[a-z_$][A-Za-z0-9_$]*\)?\)\s*=>\s*\{\s*$", cur2):
+                if any(lines_work[_km96].strip() in ("))}", "])}") for _km96 in range(idx + 1, min(len(lines_work), idx + 35))):
+                    cur2 = re.sub(r"\.map\(\(?(\{[^}\n]+\},\s*[a-z_$][A-Za-z0-9_$]*)\)?\)\s*=>\s*\{(\s*)$", r".map((\1) => (\2", cur2)
+            # 299) `key:''word",` -> `key: 'word',` and `'Word"'` inside ternary -> `'Word'`
+            if ":''" in cur2 and re.search(r":''[A-Za-z0-9_-]+\",", cur2):
+                cur2 = re.sub(r":''([A-Za-z0-9_-]+)\",", r": '\1',", cur2)
+            if cur2.count('"') % 2 == 1 and re.search(r"'[A-Za-z0-9_-]+\"'", cur2):
+                cur2 = re.sub(r"'([A-Za-z0-9_-]+)\"'", r"'\1'", cur2)
+            # 300) Multiline arrow handler `onChange={(event): void => {}` directly above deeper-indented stmt -> `=> {`
+            if re.match(r"^\s+[a-z][A-Za-z0-9-]+=\{\([^)\n]*\)(?::\s*[A-Za-z0-9_<>\[\]| ]+)?\s*=>\s*\{\}\s*$", cur2):
+                if idx + 1 < len(lines_work) and lines_work[idx + 1].strip() and (len(lines_work[idx + 1]) - len(lines_work[idx + 1].lstrip(" "))) > (len(cur2) - len(cur2.lstrip(" "))):
+                    cur2 = re.sub(r"\{\}(\s*)$", r"{\1", cur2)
+            # 301) Short next-line JSX prop bleed (`... ref={ref}>\n  ref={ref}>`) -> strip duplicate tail
+            if ext in (".tsx", ".jsx") and nxt and len(nxt) >= 8 and cur2.rstrip().endswith(" " + nxt) and len(cur2.strip()) > len(nxt) + 12:
+                cur2 = cur2.rstrip()[: -(len(nxt) + 1)]
+            # 302) Styled standalone `` ` `` directly before `${Theme.` inside styled template -> `` `} ``
+            if re.match(r"^\s+`\s*$", cur2) and nxt.startswith("${Theme."):
+                cur2 = re.sub(r"`(\s*)$", r"`}\1", cur2)
             return cur2, cur
 
         # Fix #79b/#88: File-level JSX opening/closing tag typo repair (supports BOTH simple `<SCDropdownUtilitx>` AND dotted `<TitleBarModule.TitleBarContext.Prcvider>`!)
