@@ -2175,7 +2175,12 @@ def scan_part_frame_fast(
                     and cur_first_col <= (6 if _masked_by_pill_row else 0)
                     and prev_right_x >= (x_code_end - 26.0 * char_pitch_x)
                 )
-                if (((prev_was_wrap and prev_reached_margin) or prev_indented_full_wrap or cur_word_forced_wrap) and (not rm["is_blank"]) and cur_first_col <= (6 if (cur_word_forced_wrap or _masked_by_pill_row) else 1)):
+                _has_blank_row_gap = bool(
+                    prev_rm is not None
+                    and (not prev_rm.get("is_blank"))
+                    and (float(rm.get("cy") or 0.0) - float(prev_rm.get("cy") or 0.0)) >= 1.65 * pitch_y
+                )
+                if ((not _has_blank_row_gap) and ((prev_was_wrap and prev_reached_margin) or prev_indented_full_wrap or cur_word_forced_wrap) and (not rm["is_blank"]) and cur_first_col <= (6 if (cur_word_forced_wrap or _masked_by_pill_row) else 1)):
                     is_wrapped_rm[rm_idx] = True
                     if cur_word_forced_wrap and not (prev_was_wrap and prev_reached_margin) and not prev_indented_full_wrap:
                         forced_word_wrap_rm.add(rm_idx)
@@ -2911,6 +2916,15 @@ def scan_part_frame_fast(
         )
         if _CODESCAN_START_PREFIX_RE.search(prev_s) or is_sentence_period_wrap:
             return " "
+        # Fix #89a: Unbroken zero-space tokens (long CSV strings, Base64/JWT tokens, long URLs)
+        # ONLY soft-wrap mid-token when the unbroken token exceeds viewport width -> NEVER inject `" "`!
+        _last_sp_idx = prev_s.rfind(" ")
+        _tail_no_sp = prev_s[_last_sp_idx + 1 :] if _last_sp_idx >= 0 else prev_s
+        if len(_tail_no_sp) >= 48 and not prev_s.endswith((",", ";", ":", '"', "'")):
+            return ""
+        # Compact single-quoted JSON array string (`'[{"fieldCode":"A"},` + `{"fieldCode":"B"}]'`) has no spaces after `,`
+        if prev_s.endswith("},") and cur_s.startswith('{"') and " " not in prev_s.strip():
+            return ""
         if no_space_tail or no_space_head:
             return ""
         if prev_s.endswith(('"', ",", ";")) or broke_early_on_space:
@@ -3025,6 +3039,12 @@ def scan_part_frame_fast(
                 if sep_used == " " and prev_row["visual_row_texts"]:
                     prev_row["visual_row_texts"][-1] = prev_row["visual_row_texts"][-1].rstrip() + " "
                 prev_row["text"] = (prev_s.rstrip() + sep_used + cur_s) if sep_used else (prev_s + cur_s)
+                # Fix #89a: When a logical line's first visual row contained ONLY leading indent spaces
+                # (CodeMirror wrapped a long unbroken token onto Row 2, leaving Row 1 blank), clear
+                # `blank_locked` / `is_blank` as soon as continuation text attaches so `ocr_service.py`
+                # never wipes the wrapped string back to `""`!
+                prev_row["blank_locked"] = False
+                prev_row["is_blank"] = False
                 prev_row["is_wrapped"] = True
                 prev_row["wrapped_line_count"] = int(prev_row.get("wrapped_line_count") or 1) + 1
                 prev_row["y_bottom"] = max(int(prev_row["y_bottom"]), int(rm["y_bottom"]))
@@ -3032,7 +3052,10 @@ def scan_part_frame_fast(
                     prev_row["in_offline_pill_zone"] = True
                 if rm.get("code_right_x"):
                     prev_row["last_visual_right_x"] = int(rm["code_right_x"])
-                prev_row["visual_row_texts"].append(cur_s)
+                if prev_row["visual_row_texts"] == [""] and not prev_s.strip():
+                    prev_row["visual_row_texts"] = [cur_s]
+                else:
+                    prev_row["visual_row_texts"].append(cur_s)
             continue
 
         ln_num = base_ln + slot_cursor

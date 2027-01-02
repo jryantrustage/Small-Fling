@@ -68,6 +68,7 @@ async def execute_gutter_gap_backtrack(
     # (never `frontier_line - target_overlap`, which lies 40+ wrapped pages above!).
     rep_target = (frontier_line + 1) if was_in_wrap else max(1, frontier_line + 1 - max(0, int(target_overlap)))
     rep_top, rep_sbot, rep_bot = int(cur_top), int(cur_safe_bot), int(cur_bot)
+    last_seen_gutter_top = int(cur_top) if int(cur_top) > 0 else 0
     rep_snap, rep_img, rep_probe = cur_snap, cur_img, cur_probe
     rep_caret = str((rep_probe or {}).get("caret_zone") or caret_pos or "bottom")
     rep_caret_idx = (rep_probe or {}).get("caret_row_idx")
@@ -110,7 +111,20 @@ async def execute_gutter_gap_backtrack(
             break
         attempts_used = att
 
-        if rep_top <= 0 and was_in_wrap:
+        if rep_top > 0:
+            last_seen_gutter_top = rep_top
+
+        # Fix #93: ONLY reverse gently downward on a 0-gutter screen (`rep_top <= 0 and was_in_wrap`)
+        # when we were ACTUALLY right next to `frontier_line` (`last_seen_gutter_top <= frontier_line + 3`)!
+        # If `last_seen_gutter_top > frontier_line + 3` (e.g. EOF `L13523` vs frontier `L13470` separated
+        # by intervening 70KB wrapped Base64 lines `L13483..L13522`), hitting a 0-gutter screen means we
+        # entered an INTERVENING wrapped line — keep climbing UPWARD (with PageUp!) instead of ping-ponging!
+        _in_own_frontier_wrap = bool(
+            rep_top <= 0
+            and was_in_wrap
+            and (last_seen_gutter_top <= 0 or last_seen_gutter_top <= frontier_line + 3)
+        )
+        if _in_own_frontier_wrap:
             # Backed upward into the 0-gutter tail of the long wrapped line (`frontier_line`)!
             # Reverse GENTLY DOWNWARD so we step right back out onto `frontier_line + 1` instead of
             # climbing 40+ pages further up into the wrapped blob!
@@ -121,7 +135,8 @@ async def execute_gutter_gap_backtrack(
             rep_caret = "bottom"
             rep_caret_idx = None
         elif rep_top > frontier_line + 1 or rep_top <= 0:
-            lines_up = max(1, (rep_top - rep_target) if rep_top > 0 else max(4, gap_hi - gap_lo + 2))
+            _eff_above = rep_top if rep_top > 0 else max(last_seen_gutter_top, frontier_line + 2)
+            lines_up = max(1, (_eff_above - rep_target) if _eff_above > rep_target else max(4, gap_hi - gap_lo + 2))
             gmap_r = (rep_probe or {}).get("gutter_map") or []
             avg_rpl = 1.05
             if len(gmap_r) >= 2 and int(gmap_r[-1][1]) > int(gmap_r[0][1]):
@@ -135,8 +150,15 @@ async def execute_gutter_gap_backtrack(
                     ),
                 )
             vis_up = max(1, int(round(lines_up * avg_rpl)))
-            if use_page_up_for_large_gaps and dispatch_page_up_fn is not None and lines_up > eff_vr * 2 and not was_in_wrap:
-                pg_ups = max(1, min(6, lines_up // max(12, eff_vr)))
+            _far_intervening_wrap = bool(
+                was_in_wrap
+                and (last_seen_gutter_top > frontier_line + 5)
+                and (rep_top <= 0 or lines_up > eff_vr)
+            )
+            if use_page_up_for_large_gaps and dispatch_page_up_fn is not None and (
+                (lines_up > eff_vr * 2 and not was_in_wrap) or _far_intervening_wrap
+            ):
+                pg_ups = max(2 if _far_intervening_wrap else 1, min(8, max(2, lines_up // max(12, eff_vr))))
                 await dispatch_page_up_fn(pg_ups)
                 page_ups_used += pg_ups
                 rep_caret = "top"
@@ -195,8 +217,11 @@ async def execute_gutter_gap_backtrack(
         repositioned_ok = True
 
     # NEVER escalate to Ctrl+Home / `navigate_to_target_fn` when exiting a wrapped line
-    # (`was_in_wrap=True`), because jumping back to Line 1 discards 40+ pages of wrapped progress!
-    if not repositioned_ok and not was_in_wrap:
+    # with a small local skip (`last_seen_gutter_top <= frontier_line + 5`), because jumping
+    # back to Line 1 discards 40+ pages of wrapped progress! However, if we overshot far past
+    # `frontier_line` across intervening wrapped lines (`last_seen_gutter_top > frontier_line + 5`,
+    # e.g. EOF `L13523` vs `L13470`), escalate to `navigate_to_target_fn` so we never deadlock!
+    if not repositioned_ok and (not was_in_wrap or last_seen_gutter_top > frontier_line + 5):
         escalated_target_nav = True
         nav_r = await navigate_to_target_fn(
             target_top=rep_target,

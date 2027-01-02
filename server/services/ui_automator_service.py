@@ -1655,8 +1655,10 @@ async def navigate_up_one_teams_folder(
             new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
 
     changed = bool((new_folder_key and new_folder_key != prev_folder_key) or folder_scan.get("is_subfolder_container"))
+    nav_ok = bool(changed or folder_scan.get("is_folder_view"))
     return {
-        "success": bool(changed or folder_scan.get("is_folder_view")),
+        "success": nav_ok,
+        "navigated": nav_ok,
         "moved_up": changed,
         "previous_folder": prev_folder_key,
         "current_folder": folder_scan.get("folder_name") or "",
@@ -5020,7 +5022,62 @@ async def open_specific_bundle_part_in_teams(
                     "actions": actions + [f"Part {target_pno} ('{cur_file or target_file_name}') is already open in Teams"],
                 }
 
-    # 2. Switch via folder list (with cross-tech-stack folder navigation if needed)
+    # 2. Fix #61: Cross-bundle detection!
+    # If Teams currently has a DIFFERENT bundle open (editor OR folder view — e.g. `CommonUI_develop`
+    # when targeting `DIXUI_impact`), NEVER call same-folder `select_and_open_next_markdown_part`
+    # (which would stay inside `CommonUI_develop` and tap `CommonUI_develop_part2.md`!).
+    # Route directly through `navigate_teams_onedrive_path_to_markdown` so Teams steps UP to
+    # `FICUS_Platform` / `Markdowns` and navigates cleanly into the target bundle folder!
+    tgt_bundle_eff = str(base_prefix or mp_tgt.get("parent_bundle_name") or mp_tgt.get("base_prefix") or "").strip()
+    is_cross_bundle = False
+    if tgt_bundle_eff and img_now is not None:
+        if cur_file and not state._identifiers_match_same_bundle(tgt_bundle_eff, cur_file):
+            is_cross_bundle = True
+            actions.append(
+                f"[Cross-Bundle Switch] Open file '{cur_file}' belongs to a different bundle than '{tgt_bundle_eff}' — routing via OneDrive navigator"
+            )
+        elif f_check.get("is_folder_view"):
+            _cur_f_nm = str(f_check.get("folder_name") or f_check.get("parent_bundle_name") or f_check.get("base_prefix") or "").strip()
+            _has_bundle_md_here = any(
+                state._identifiers_match_same_bundle(tgt_bundle_eff, str((_fit or {}).get("file_name") or ""))
+                for _fit in (list(f_check.get("files") or []) + list(f_check.get("map_files") or []))
+            )
+            _has_bundle_sub_here = any(
+                state._identifiers_match_same_bundle(tgt_bundle_eff, str((_sfit or {}).get("name") or ""))
+                for _sfit in list(f_check.get("subfolders") or [])
+            )
+            if _has_bundle_sub_here and not _has_bundle_md_here:
+                is_cross_bundle = True
+                actions.append(
+                    f"[Cross-Bundle Switch] Folder '{_cur_f_nm}' is a parent container holding subfolder for '{tgt_bundle_eff}' — drilling down via OneDrive navigator"
+                )
+            elif _cur_f_nm and not state._identifiers_match_same_bundle(tgt_bundle_eff, _cur_f_nm):
+                is_cross_bundle = True
+                actions.append(
+                    f"[Cross-Bundle Switch] Open folder '{_cur_f_nm}' belongs to a different bundle than '{tgt_bundle_eff}' — routing via OneDrive navigator"
+                )
+            elif not _has_bundle_md_here and not f_check.get("is_subfolder_container"):
+                is_cross_bundle = True
+                actions.append(
+                    f"[Cross-Bundle Switch] Open folder '{_cur_f_nm}' has no markdown files matching '{tgt_bundle_eff}' — routing via OneDrive navigator"
+                )
+
+    if is_cross_bundle:
+        nav_res = await navigate_teams_onedrive_path_to_markdown(
+            serial=ser,
+            display_id=disp_id,
+            bundle_folder_name=tgt_bundle_eff,
+            target_file_name=target_file_name,
+            target_part_number=eff_stack_part if eff_stack else target_pno,
+            open_editor=ensure_editor_ready,
+            tech_stack_folder=eff_stack or None,
+        )
+        nav_res["already_open"] = False
+        if actions:
+            nav_res["actions"] = actions + list(nav_res.get("actions") or [])
+        return nav_res
+
+    # 3. Same-bundle switch via folder list (with cross-tech-stack folder navigation if needed)
     sw_res = await select_and_open_next_markdown_part(
         serial=ser,
         display_id=disp_id,
@@ -5229,10 +5286,21 @@ async def ensure_target_part_file_open_for_capture(
         act_log.extend(sw_res["actions"])
 
     opened_fn = str(sw_res.get("opened_file_name") or "").strip()
-    if sw_res.get("status") not in ("success", "mock") or (opened_fn and is_markdown_map_filename(opened_fn)):
+    opened_wrong_bundle = bool(
+        opened_fn
+        and eff_fn
+        and _stem_key(opened_fn)
+        and _stem_key(eff_fn)
+        and _stem_key(opened_fn) != _stem_key(eff_fn)
+    )
+    if sw_res.get("status") not in ("success", "mock") or (opened_fn and is_markdown_map_filename(opened_fn)) or opened_wrong_bundle:
         err_msg = (
-            f"Cannot proceed with part capture: {reason_str}, and switching to '{eff_fn}' failed "
-            f"({sw_res.get('message') or sw_res.get('error') or sw_res.get('status')})."
+            f"Cannot proceed with part capture: {reason_str}, and switching to '{eff_fn}' "
+            + (
+                f"opened wrong file '{opened_fn}' instead of '{eff_fn}'."
+                if opened_wrong_bundle
+                else f"failed ({sw_res.get('message') or sw_res.get('error') or sw_res.get('status')})."
+            )
         )
         act_log.append(f"[Part Switch Guard] ❌ {err_msg}")
         return {
@@ -6119,6 +6187,10 @@ async def select_and_open_next_markdown_part(
         fn_str = str(f_entry.get("file_name") or "").strip()
         if f_entry.get("is_map_file") or is_markdown_map_filename(fn_str):
             return False
+        # Fix #61: NEVER match a file from a DIFFERENT bundle by part number alone!
+        _expected_bundle_ref = str(base_prefix or target_file_name or "").strip()
+        if _expected_bundle_ref and fn_str and not state._identifiers_match_same_bundle(_expected_bundle_ref, fn_str):
+            return False
         if target_file_name and fn_str:
             if fn_str.lower() == target_file_name.strip().lower():
                 return True
@@ -6660,15 +6732,57 @@ def _match_row_for_target(
         if target_key and normalize_folder_match_key(rn_no_ext) == normalize_folder_match_key(tgt_no_ext):
             return r
 
-    # 3. Substring match on normalized folder key (e.g. 'FICUS_Platform', 'internal_Open_source', 'DIXUI_Impact', 'typescript-frontend')
+    # 3. Substring & bidirectional core-stem match on normalized folder key
+    # (e.g. 'FICUS_Platform'/'ficus-platform', 'internal_Open_source'/'Internal open source',
+    # 'DIXUI_Impact', 'analyzer-port-changes_26-12-30-10-13am' <-> 'analyzer-port-changes',
+    # 'MockInsuranceProviderAdapter_develop' <-> 'MockInsuranceProviderAdapter')
     if target_part_num is None and target_key:
-        sub_matches = [
-            r for r in candidates
-            if (target_low in (r.get("norm_text") or "").lower() or target_key in normalize_folder_match_key(r.get("norm_text") or ""))
-            and r.get("part_number") is None
-        ]
+        _want_md_file = target_low.endswith((".md", ".markdown"))
+        _core_suffix_re = re.compile(
+            r"(?:[_\-\s]+(?:\d{2}[-_]\d{2}[-_]\d{2}(?:[-_]\d{1,2}[-_]\d{2}(?:am|pm)?)?|develop|impact|main|master))+$",
+            re.IGNORECASE,
+        )
+        target_core_key = normalize_folder_match_key(_core_suffix_re.sub("", target_norm))
+
+        def _is_folder_row_candidate(r_obj: Dict[str, Any]) -> bool:
+            if r_obj.get("part_number") is not None:
+                return False
+            raw_t = (r_obj.get("text") or r_obj.get("norm_text") or "").strip().lower()
+            if not raw_t:
+                return False
+            if not _want_md_file:
+                if raw_t.endswith((".md", ".markdown")) or raw_t.startswith("modified ") or "modified by " in raw_t:
+                    return False
+                if re.search(r"\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|b)\s*,", raw_t):
+                    return False
+            return True
+
+        sub_matches = []
+        for r in candidates:
+            if not _is_folder_row_candidate(r):
+                continue
+            r_norm_l = (r.get("norm_text") or "").lower()
+            r_key = normalize_folder_match_key(r_norm_l)
+            if not r_key:
+                continue
+            r_core_key = normalize_folder_match_key(_core_suffix_re.sub("", r.get("norm_text") or ""))
+            if target_low in r_norm_l or target_key in r_key:
+                sub_matches.append((0, abs(len(r.get("norm_text", "")) - len(target_norm)), r))
+            elif len(r_key) >= 6 and r_key in target_key:
+                sub_matches.append((1, abs(len(r_key) - len(target_key)), r))
+            elif (
+                len(target_core_key) >= 6
+                and len(r_core_key) >= 6
+                and (
+                    target_core_key == r_core_key
+                    or target_core_key in r_core_key
+                    or r_core_key in target_core_key
+                )
+            ):
+                sub_matches.append((2, abs(len(r_core_key) - len(target_core_key)), r))
         if sub_matches:
-            return sorted(sub_matches, key=lambda r: abs(len(r.get("norm_text", "")) - len(target_norm)))[0]
+            sub_matches.sort(key=lambda item: (item[0], item[1]))
+            return sub_matches[0][2]
 
     return None
 
@@ -6682,15 +6796,44 @@ async def _find_and_tap_text_on_desktop(
     max_scrolls: int = 3,
 ) -> Dict[str, Any]:
     """
-    Locates `target_label` on the desktop display via RapidOCR (scrolling down the folder list
-    up to `max_scrolls` times if necessary) and taps its coordinates on `disp_id`.
+    Locates `target_label` on the desktop display via RapidOCR — scrolling DOWN up to
+    `max_scrolls` times and then UP up to `max_scrolls + 1` times if necessary (Fix #63b:
+    handles OneDrive lists that were left scrolled past top items like `Markdowns`!) —
+    and taps its coordinates on `disp_id`.
     """
     from services.adb_service import capture_display_screenshot, direct_hid_to_display
 
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
-    disp_w, disp_h = await get_display_dimensions(serial, disp_id)
 
-    for attempt in range(max_scrolls + 1):
+    # Build scroll plan: check current view, then scroll down `max_scrolls`, then scroll up `max_scrolls + 1`
+    scroll_phases: List[Optional[str]] = [None]
+    if max_scrolls > 0:
+        scroll_phases.extend(["down"] * max_scrolls)
+        scroll_phases.extend(["up"] * (max_scrolls + 1))
+
+    last_hi, last_wi = 1024, 1280
+    prev_dir: Optional[str] = None
+    prev_sig: Optional[Tuple[str, ...]] = None
+    stall_dir: Optional[str] = None
+    for step_i, scroll_dir in enumerate(scroll_phases):
+        if scroll_dir is not None and scroll_dir == stall_dir:
+            continue
+        if scroll_dir != prev_dir:
+            prev_sig = None
+            prev_dir = scroll_dir
+        if scroll_dir == "down":
+            sx = last_wi // 2
+            sy1, sy2 = int(last_hi * 0.74), int(last_hi * 0.28)
+            await run_adb_shell(f"input {disp_pfx}swipe {sx} {sy1} {sx} {sy2} 260 >/dev/null 2>&1", serial, timeout=2.5)
+            actions.append(f"Scrolled DOWN desktop display #{disp_id} searching for '{target_label}' (step #{step_i})")
+            await asyncio.sleep(0.85)
+        elif scroll_dir == "up":
+            sx = last_wi // 2
+            sy1, sy2 = int(last_hi * 0.28), int(last_hi * 0.78)
+            await run_adb_shell(f"input {disp_pfx}swipe {sx} {sy1} {sx} {sy2} 260 >/dev/null 2>&1", serial, timeout=2.5)
+            actions.append(f"Scrolled UP desktop display #{disp_id} searching for '{target_label}' (step #{step_i})")
+            await asyncio.sleep(0.85)
+
         snap = await capture_display_screenshot("desktop", serial=serial, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
         snap = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap, actions)
         if not snap:
@@ -6699,6 +6842,7 @@ async def _find_and_tap_text_on_desktop(
         if img is None:
             break
         hi, wi = img.shape[:2]
+        last_hi, last_wi = hi, wi
         rows = await asyncio.to_thread(_ocr_desktop_rows, img)
         match = _match_row_for_target(rows, target_label, exclude_header_band=exclude_header_band, img_h=hi)
         if match:
@@ -6708,13 +6852,10 @@ async def _find_and_tap_text_on_desktop(
             actions.append(f"Selected '{target_label}' ('{match.get('norm_text')}') at ({tx}, {ty}) on desktop display #{disp_id}")
             await asyncio.sleep(1.4)
             return {"found": True, "tapped": [tx, ty], "matched_text": match.get("norm_text")}
-
-        if attempt < max_scrolls:
-            sx = wi // 2
-            sy1, sy2 = int(hi * 0.72), int(hi * 0.30)
-            await run_adb_shell(f"input {disp_pfx}swipe {sx} {sy1} {sx} {sy2} 260 >/dev/null 2>&1", serial, timeout=2.5)
-            actions.append(f"Scrolled desktop display #{disp_id} searching for '{target_label}' (scroll #{attempt + 1})")
-            await asyncio.sleep(0.9)
+        cur_sig = tuple(sorted({str(r.get("norm_text") or "").strip().lower() for r in rows if r.get("norm_text")}))
+        if scroll_dir is not None and prev_sig is not None and cur_sig == prev_sig:
+            stall_dir = scroll_dir
+        prev_sig = cur_sig
 
     return {"found": False, "tapped": None, "matched_text": None}
 
@@ -6807,6 +6948,12 @@ async def navigate_teams_onedrive_path_to_markdown(
     if not eff_file.lower().endswith(".md"):
         eff_file = f"{eff_file}.md"
 
+    known_cat_keys = {normalize_folder_match_key(c) for c in KNOWN_CATEGORY_ROOT_FOLDERS}
+
+    def _is_valid_category_root(cat_name: str) -> bool:
+        ck = normalize_folder_match_key(cat_name)
+        return bool(ck and ck in known_cat_keys)
+
     explicit_category = bool(category_folder or (folder_path and len(folder_path) >= 3))
     if folder_path:
         base_folders = list(folder_path)
@@ -6821,11 +6968,16 @@ async def navigate_teams_onedrive_path_to_markdown(
             active_proj.get("bundle_name")
             and state._identifiers_match_same_bundle(eff_bundle, active_proj.get("bundle_name"))
         )
-        saved_cat = str(
+        saved_cat_raw = str(
             (state.multipart_bundle_state.get("category_folder") if same_bundle_mp else "")
             or (active_proj.get("category_folder") if same_bundle_proj else "")
             or ""
         ).strip()
+        # Fix #63: ONLY trust `saved_cat_raw` as a OneDrive category root under `Markdowns`
+        # if it actually matches a known category root (`FICUS_Platform`/`ficus-platform`,
+        # `internal_Open_source`, `Projects`) — NEVER when legacy DB metadata stored a bundle name
+        # (like `analyzer-port-changes_26-12-30-10-13am` or `DIXUI_impact`) in `category_folder`!
+        saved_cat = saved_cat_raw if _is_valid_category_root(saved_cat_raw) else ""
         if saved_cat:
             base_folders = list(ONEDRIVE_MARKDOWNS_ROOT_PATH) + [saved_cat]
         else:
@@ -6865,6 +7017,10 @@ async def navigate_teams_onedrive_path_to_markdown(
                 return True
             if eff_bundle and state._identifiers_match_same_bundle(eff_bundle, fn):
                 return True
+        # Fix #61: ONLY treat a generic `_map.md` + `.md` folder as a match when NO specific bundle
+        # or target filename was requested — NEVER confuse `CommonUI_develop` for `DIXUI_impact`!
+        if eff_bundle or tgt_stem:
+            return False
         has_map_here = any(
             bool((it or {}).get("is_map_file")) or str((it or {}).get("file_name") or "").lower().endswith("_map.md")
             for it in all_items
@@ -6922,7 +7078,8 @@ async def navigate_teams_onedrive_path_to_markdown(
     open_stack_key = normalize_folder_match_key(open_mp.get("tech_stack_folder") or "")
     eff_stack_key = normalize_folder_match_key(eff_tech_stack)
     stack_matches_open = (not eff_stack_key) or (open_stack_key == eff_stack_key)
-    if open_fn and (
+    bundle_matches_open = (not eff_bundle) or state._identifiers_match_same_bundle(eff_bundle, open_fn)
+    if open_fn and bundle_matches_open and (
         open_fn.lower() == eff_file.lower()
         or (open_mp.get("is_multipart") and open_mp.get("part_number") == eff_part and stack_matches_open)
     ):
@@ -6976,30 +7133,112 @@ async def navigate_teams_onedrive_path_to_markdown(
             if snap:
                 img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
     else:
-        saved_base_folder_key = normalize_folder_match_key(state.multipart_bundle_state.get("base_folder_name") or "")
+        _has_matching_child_subfolder = any(
+            state._identifiers_match_same_bundle(eff_bundle, str((_sf or {}).get("name") or ""))
+            for _sf in list(folder_scan.get("subfolders") or [])
+        )
         already_in_target_folder = bool(
             _folder_scan_contains_bundle_or_target(folder_scan)
             or (
                 folder_scan.get("is_folder_view")
                 and not folder_scan.get("is_subfolder_container")
+                and not _has_matching_child_subfolder
+                and bool(folder_scan.get("files") or folder_scan.get("map_files"))
                 and (
-                    (eff_bundle_key[:8] and eff_bundle_key[:8] in cur_f_key)
-                    or (eff_bundle_key[:8] and eff_bundle_key[:8] in cur_p_key)
-                    or (saved_base_folder_key and cur_f_key == saved_base_folder_key)
+                    (eff_bundle_key and cur_f_key == eff_bundle_key)
+                    or (eff_bundle_key and cur_p_key == eff_bundle_key)
                 )
             )
         )
 
     if not already_in_target_folder:
+        # Fix #61 & #63: If Teams is currently sitting inside a DIFFERENT bundle folder (e.g. `CommonUI_develop`
+        # or `DIXUI_impact` when targeting `analyzer-port-changes`), step UP via `navigate_up_one_teams_folder`
+        # (up to 3 levels: bundle -> category -> Markdowns) until one of our target `nav_sequence` folders
+        # (such as `DIXUI_impact`, `FICUS_Platform`, `internal_Open_source`, or `Markdowns`) is visible!
+        # Track every folder header we stepped UP out of (`visited_empty_folder_keys`) so when we land
+        # in `Markdowns` after proving `ficus-platform` did NOT contain `eff_bundle`, we jump straight
+        # into the unvisited sibling category (`internal_Open_source`) instead of re-entering `ficus-platform`!
         rows = await asyncio.to_thread(_ocr_desktop_rows, img)
         hi = img.shape[0]
-        start_idx = 0
-        for idx in range(len(nav_sequence) - 1, -1, -1):
-            step_label = nav_sequence[idx]
-            excl_hdr = idx > 0
-            if _match_row_for_target(rows, step_label, exclude_header_band=excl_hdr, img_h=hi) is not None:
-                start_idx = idx
+        start_idx = -1
+        visited_empty_folder_keys: set[str] = set()
+        _cur_hdr_scan = folder_scan
+        for _up_try in range(5):
+            _hdr_nm = str((_cur_hdr_scan or {}).get("folder_name") or "").strip()
+            _hdr_k = normalize_folder_match_key(_hdr_nm)
+            # First check if our target bundle (or tech stack) is directly visible right here!
+            _bundle_vis_idx = -1
+            for idx in range(len(nav_sequence) - 1, max(len(base_folders) - 1, -1), -1):
+                if _match_row_for_target(rows, nav_sequence[idx], exclude_header_band=True, img_h=hi) is not None:
+                    _bundle_vis_idx = idx
+                    break
+            if _bundle_vis_idx >= 0:
+                start_idx = _bundle_vis_idx
                 break
+
+            # If we are at `Markdowns` (or see category folders) and already stepped UP out of
+            # `base_folders[-1]` without finding `eff_bundle`, prefer an unvisited sibling category FIRST!
+            if not explicit_category and len(base_folders) >= 3:
+                _cur_cat_k = normalize_folder_match_key(base_folders[-1])
+                _alt_cats = [
+                    c for c in KNOWN_CATEGORY_ROOT_FOLDERS
+                    if normalize_folder_match_key(c) != _cur_cat_k
+                    and normalize_folder_match_key(c) not in visited_empty_folder_keys
+                ]
+                _hit_alt = next(
+                    (c for c in _alt_cats if _match_row_for_target(rows, c, exclude_header_band=True, img_h=hi) is not None),
+                    None,
+                )
+                if _hit_alt and (_cur_cat_k in visited_empty_folder_keys or _up_try >= 1):
+                    nav_sequence = list(ONEDRIVE_MARKDOWNS_ROOT_PATH) + [_hit_alt, eff_bundle] + ([eff_tech_stack] if eff_tech_stack else [])
+                    base_folders = list(ONEDRIVE_MARKDOWNS_ROOT_PATH) + [_hit_alt]
+                    start_idx = len(ONEDRIVE_MARKDOWNS_ROOT_PATH)
+                    actions.append(
+                        f"[Cross-Bundle Switch] Skipping already-checked '{_cur_cat_k}' and selecting sibling category '{_hit_alt}'"
+                    )
+                    break
+
+            # Fix #63b: If the current folder header ITSELF already matches one of `base_folders`
+            # (e.g. Teams header says 'OneDrive' or 'Markdowns' even if the list is scrolled down!),
+            # start directly at the NEXT step (`idx + 1`) without tapping the header or stepping up!
+            if _hdr_k:
+                for idx in range(len(base_folders) - 1, -1, -1):
+                    if normalize_folder_match_key(base_folders[idx]) == _hdr_k:
+                        start_idx = min(idx + 1, len(nav_sequence) - 1)
+                        actions.append(
+                            f"[Cross-Bundle Switch] Current header '{_hdr_nm}' matches nav step '{base_folders[idx]}' — resuming at '{nav_sequence[start_idx]}'"
+                        )
+                        break
+                if start_idx >= 0:
+                    break
+
+            for idx in range(len(base_folders) - 1, -1, -1):
+                step_label = nav_sequence[idx]
+                if normalize_folder_match_key(step_label) in visited_empty_folder_keys:
+                    continue
+                excl_hdr = idx > 0
+                if _match_row_for_target(rows, step_label, exclude_header_band=excl_hdr, img_h=hi) is not None:
+                    start_idx = idx
+                    break
+            if start_idx >= 0:
+                break
+
+            if _hdr_k:
+                visited_empty_folder_keys.add(_hdr_k)
+            if _up_try < 4:
+                up_res = await navigate_up_one_teams_folder(serial=ser, display_id=disp_id, actions=actions)
+                if not (up_res.get("moved_up") or up_res.get("navigated") or up_res.get("success")):
+                    break
+                _cur_hdr_scan = up_res.get("folder_scan") or {}
+                snap_u = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
+                if snap_u:
+                    img = cv2.imdecode(np.frombuffer(snap_u, np.uint8), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        rows = await asyncio.to_thread(_ocr_desktop_rows, img)
+                        hi = img.shape[0]
+        if start_idx < 0:
+            start_idx = 0
 
         bundle_step_idx = len(base_folders)
         for step_idx in range(start_idx, len(nav_sequence)):
@@ -7043,22 +7282,33 @@ async def navigate_teams_onedrive_path_to_markdown(
                     )
             elif not tap_res.get("found") and step_idx == bundle_step_idx and not explicit_category and len(base_folders) >= 3:
                 # Bundle wasn't inside the default category folder (e.g. FICUS_Platform):
-                # step UP to 'Markdowns' and try the sibling root category ('internal_Open_source' / 'FICUS_Platform')!
+                # step UP to 'Markdowns' (only if alt_cat isn't already visible!) and try the sibling root category
+                # ('internal_Open_source' / 'FICUS_Platform')!
                 tried_cat_key = normalize_folder_match_key(base_folders[-1])
                 alt_cats = [
                     c for c in KNOWN_CATEGORY_ROOT_FOLDERS
                     if normalize_folder_match_key(c) != tried_cat_key
                 ]
                 for alt_cat in alt_cats:
-                    await navigate_up_one_teams_folder(serial=ser, display_id=disp_id, actions=actions)
+                    # Check if we are already sitting in 'Markdowns' where `alt_cat` is visible before stepping up!
                     alt_tap = await _find_and_tap_text_on_desktop(
                         serial=ser,
                         disp_id=disp_id,
                         target_label=alt_cat,
                         actions=actions,
                         exclude_header_band=True,
-                        max_scrolls=2,
+                        max_scrolls=0,
                     )
+                    if not alt_tap.get("found"):
+                        await navigate_up_one_teams_folder(serial=ser, display_id=disp_id, actions=actions)
+                        alt_tap = await _find_and_tap_text_on_desktop(
+                            serial=ser,
+                            disp_id=disp_id,
+                            target_label=alt_cat,
+                            actions=actions,
+                            exclude_header_band=True,
+                            max_scrolls=2,
+                        )
                     if alt_tap.get("found"):
                         retry_bundle = await _find_and_tap_text_on_desktop(
                             serial=ser,
@@ -7081,6 +7331,37 @@ async def navigate_teams_onedrive_path_to_markdown(
 
         if img is not None:
             folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
+
+        # Step 3a (Fix #63c): Nested parent-project subfolder drill-down!
+        # Handles nested hierarchies like `Internal open source -> Analyzer -> analyzer-port-changes_26-12-30-10-13am`
+        # where an intermediate parent folder (`Analyzer`) matches a prefix of `eff_bundle` AND contains unrelated
+        # `.md` files alongside the exact target bundle subfolder! Drill down up to 2 levels whenever the current
+        # folder does NOT contain `eff_file` yet and a visible subfolder matches `eff_bundle`.
+        for _drill_depth in range(2):
+            if img is None or _folder_scan_contains_bundle_or_target(folder_scan):
+                break
+            _drill_rows = await asyncio.to_thread(_ocr_desktop_rows, img)
+            _drill_hit = _match_row_for_target(
+                _drill_rows,
+                eff_bundle,
+                exclude_header_band=True,
+                img_h=img.shape[0],
+            )
+            if not _drill_hit or not _drill_hit.get("tap_coords"):
+                break
+            _dx, _dy = int(_drill_hit["tap_coords"][0]), int(_drill_hit["tap_coords"][1])
+            await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id, focus_coords=[_dx, _dy])
+            await run_adb_shell(f"input {disp_pfx}tap {_dx} {_dy}", ser, timeout=2.5)
+            actions.append(
+                f"[Nested Bundle Drill-Down] Entered subfolder '{_drill_hit.get('norm_text')}' at ({_dx}, {_dy}) for '{eff_bundle}'"
+            )
+            await asyncio.sleep(1.4)
+            snap = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
+            snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, actions)
+            if snap:
+                img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+                if img is not None:
+                    folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
 
         # Step 3b: If we landed inside the parent bundle folder (e.g. 'DIXUI_Impact') and it separates
         # markdowns into tech-stack subfolders ('typescript-frontend', 'shared-config') with no direct .md files,
@@ -7142,13 +7423,49 @@ async def navigate_teams_onedrive_path_to_markdown(
             "actions": actions,
         }
 
-    # Step 4: Select and open the target markdown file (e.g. 'DIXUI_impact_26-11-05-9-43pm_part5.md')
-    file_tap_coords = None
-    for pf in folder_scan.get("part_files", []):
-        if pf.get("part_number") == eff_part:
-            file_tap_coords = pf.get("tap_coords")
-            break
+    # Step 4 (Fix #61b + Fix #91): Select and open the EXACT target markdown file (`eff_file` / `eff_part`).
+    # NEVER use fuzzy `_find_and_tap_text_on_desktop` before scrolling with `scan_folder_markdown_files_cv`,
+    # because fuzzy prefix matching can falsely tap `*_map.md` (e.g. `DIXUI_impact_map.md` when `part2.md`
+    # sits partially clipped below the fold!). Instead, scroll the folder list via `_scroll_folder_until_match`
+    # checking exact non-map stem or exact part_number!
+    from alignment_engine import is_markdown_map_filename
 
+    def _match_step4_entry(sc: Dict[str, Any]) -> List[Dict[str, Any]]:
+        out_m: List[Dict[str, Any]] = []
+        tgt_s_k = normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", eff_file, flags=re.IGNORECASE))
+        want_map = bool(is_markdown_map_filename(eff_file))
+        for pf in list(sc.get("files") or sc.get("part_files") or []):
+            fn_p = str(pf.get("file_name") or "").strip()
+            is_m = bool(pf.get("is_map_file") or is_markdown_map_filename(fn_p))
+            if is_m != want_map:
+                continue
+            fn_s_k = normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", fn_p, flags=re.IGNORECASE))
+            if tgt_s_k and fn_s_k == tgt_s_k:
+                out_m.append(pf)
+            elif not want_map and int(pf.get("part_number") or 0) == eff_part and (
+                not eff_bundle or state._identifiers_match_same_bundle(eff_bundle, fn_p)
+            ):
+                out_m.append(pf)
+        return out_m
+
+    step4_hits = _match_step4_entry(folder_scan)
+    # Reject partially clipped bottom-edge tap targets (y > 88% of viewport height) so we scroll it cleanly into view!
+    _img_h_s4 = img.shape[0] if img is not None else 1024
+    step4_hits = [h for h in step4_hits if h.get("tap_coords") and int(h["tap_coords"][1]) < int(_img_h_s4 * 0.87)]
+    if not step4_hits:
+        step4_hits, _, _s4_dir = await _scroll_folder_until_match(
+            ser,
+            disp_id,
+            lambda sc: [
+                h for h in _match_step4_entry(sc)
+                if h.get("tap_coords") and int(h["tap_coords"][1]) < int(_img_h_s4 * 0.87)
+            ],
+            actions,
+            max_down=4,
+            max_up=4,
+        )
+
+    file_tap_coords = step4_hits[0].get("tap_coords") if step4_hits else None
     if file_tap_coords:
         fx, fy = int(file_tap_coords[0]), int(file_tap_coords[1])
         await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id, focus_coords=[fx, fy])
@@ -7156,35 +7473,37 @@ async def navigate_teams_onedrive_path_to_markdown(
         actions.append(f"Selected '{eff_file}' at ({fx}, {fy}) in folder '{eff_bundle}'")
         await asyncio.sleep(1.8)
     else:
-        file_tap = await _find_and_tap_text_on_desktop(
-            serial=ser,
-            disp_id=disp_id,
-            target_label=eff_file,
-            actions=actions,
-            exclude_header_band=True,
-            max_scrolls=3,
-        )
-        if not file_tap.get("found"):
-            return {
-                "status": "file_not_found",
-                "success": False,
-                "bundle_folder": eff_bundle,
-                "target_file_name": eff_file,
-                "part_number": eff_part,
-                "navigation_path": nav_sequence + [eff_file],
-                "folder_scan": folder_scan,
-                "actions": actions,
-                "message": f"Navigated path {' -> '.join(nav_sequence)}, but could not locate '{eff_file}' on screen",
-            }
+        return {
+            "status": "file_not_found",
+            "success": False,
+            "bundle_folder": eff_bundle,
+            "target_file_name": eff_file,
+            "part_number": eff_part,
+            "navigation_path": nav_sequence + [eff_file],
+            "folder_scan": folder_scan,
+            "actions": actions,
+            "message": f"Navigated path {' -> '.join(nav_sequence)}, but could not locate exact file '{eff_file}' on screen",
+        }
 
-    # Step 5: Handle any post-tap Teams PIN prompt, then maximize Fullscreen + Dark Mode + Edit Mode
+    # Step 5: Handle any post-tap Teams PIN prompt, maximize Fullscreen + Dark Mode + Edit Mode,
+    # and VERIFY the actual opened title bar (NEVER lie by returning `eff_file` if `_map.md` opened!).
     snap_post = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
     await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_post, actions)
     prep_res = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
     actions.extend(prep_res.get("actions", []))
 
-    state.multipart_bundle_state["last_opened_file"] = eff_file
-    state.multipart_bundle_state["active_file_name"] = eff_file
+    verified_opened_fn = eff_file
+    snap_v = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
+    if snap_v:
+        img_v = cv2.imdecode(np.frombuffer(snap_v, np.uint8), cv2.IMREAD_COLOR)
+        if img_v is not None:
+            al_v = await asyncio.to_thread(detect_teams_markdown_alignment, img_v)
+            det_v = str((al_v or {}).get("file_name") or "").strip()
+            if det_v:
+                verified_opened_fn = det_v
+
+    state.multipart_bundle_state["last_opened_file"] = verified_opened_fn
+    state.multipart_bundle_state["active_file_name"] = verified_opened_fn
     state.multipart_bundle_state["current_part"] = eff_part
     state.sync_multipart_state_from_alignment()
 
@@ -7194,9 +7513,9 @@ async def navigate_teams_onedrive_path_to_markdown(
         "bundle_folder": eff_bundle,
         "tech_stack_folder": eff_tech_stack,
         "category_folder": base_folders[-1] if len(base_folders) >= 3 else "",
-        "opened_file_name": eff_file,
+        "opened_file_name": verified_opened_fn,
         "part_number": eff_part,
-        "navigation_path": nav_sequence + [eff_file],
+        "navigation_path": nav_sequence + [verified_opened_fn],
         "folder_scan": folder_scan,
         "prepare_result": prep_res,
         "actions": actions,

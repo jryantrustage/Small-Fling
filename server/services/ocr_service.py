@@ -1773,16 +1773,23 @@ async def _sequential_rescan_all_frames_task_impl(
                         # Never let a stale bottom-clipped peek overwrite a CLEAN frame already scanned in THIS pass,
                         # EXCEPT always keep an `is_root=True` chunk in `local_wrap_chunks` so any `lead_cont`
                         # top-wrap tail from Frame N+1 stitches cleanly onto the root instead of overwriting it!
+                        # Fix #70a: Require `ex_w_meta.get("overwritten")` so an ALREADY-STITCHED multi-frame line
+                        # from a PREVIOUS scan pass (e.g. during `clear_existing=False` surgical Re-OCR) is NEVER
+                        # treated as a single-frame root chunk and concatenated onto this pass's wrap continuations
+                        # (which doubled entire 5KB+ wrapped JSON lines in DIXUI Pt8 #5/#7/#9/#10 & Ins5 #59!).
+                        _ex_w_str = str(existing_w) if existing_w is not None else ""
                         _skip_root_override = bool(
                             not cur_map_locked_w
                             and existing_w is not None
-                            and str(existing_w).strip()
+                            and _ex_w_str.strip()
+                            and bool(ex_w_meta.get("overwritten"))
+                            and len(_ex_w_str) <= 220
                             and (cur_in_pill_w or past_frame_span_w)
                             and not ex_w_meta.get("in_offline_pill_zone", False)
-                            and len(str(existing_w)) > len(final_txt) + 6
+                            and len(_ex_w_str) > len(final_txt) + 6
                         )
-                        _root_txt_to_rec = str(existing_w) if _skip_root_override else final_txt
-                        _root_vrows_to_rec = ([str(existing_w)] if _skip_root_override else item_vrows)
+                        _root_txt_to_rec = _ex_w_str if _skip_root_override else final_txt
+                        _root_vrows_to_rec = ([_ex_w_str] if _skip_root_override else item_vrows)
                         wrap_extra: Dict[str, Any] = {
                             "confidence": l_item.get("confidence", 0.99),
                             "in_offline_pill_zone": False if _skip_root_override else cur_in_pill_w,
@@ -2025,13 +2032,16 @@ async def _sequential_rescan_all_frames_task_impl(
                             ex_l = target_doc_lines.get(int(ln_w))
                             ex_txt = str(ex_l) if ex_l is not None else ""
                             has_root_entry = any(bool(e.get("is_root_chunk")) for e in entries_w)
-                            # CRITICAL (Fix #33): NEVER let an orphan top-wrap tail (`is_root_chunk=False`, e.g. from a
-                            # partial `frame_ids` rescan or Frame N+1 without Frame N) overwrite an existing root line!
+                            # CRITICAL (Fix #33 + Fix #70a): NEVER let an orphan top-wrap tail (`is_root_chunk=False`,
+                            # e.g. from a partial `frame_ids` rescan or Frame N+1 without Frame N) overwrite an existing
+                            # root line — AND pass `visual_rows=None` when `len(ex_txt) > 220` so `stitch_wrapped_page_chunks`
+                            # deduplicates via flat suffix/tail containment instead of comparing a 5,000-char single
+                            # element against 100-char visual rows (which got `overlap=0` and doubled the wrapped line!).
                             if not has_root_entry and ex_txt.strip():
                                 entries_w.insert(0, {
                                     "frame_id": "__existing_root__",
                                     "text": ex_txt,
-                                    "visual_rows": [ex_txt],
+                                    "visual_rows": ([ex_txt] if len(ex_txt) <= 220 else None),
                                     "is_root_chunk": True,
                                     "pd_from_parent": 0,
                                     "wrap_subpage": 0,

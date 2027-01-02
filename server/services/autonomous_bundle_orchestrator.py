@@ -669,7 +669,79 @@ async def run_autonomous_all_bundles_pipeline(
                         })
                         try:
                             need_clean_reocr = act in ("ocr_and_verify", "clean_reocr_and_verify")
-                            if need_clean_reocr:
+                            tot_target_l = int(pt.get("target_total_lines") or 0)
+                            doc_existing_l = int(pt.get("doc_lines_count") or 0)
+                            # Fix #56: Smart Live-OCR Tier-1-First Bypass!
+                            # When live capture already populated >=85% of document_lines (e.g. CommonUI Pt6
+                            # with 26,253/26,617 lines), run fast Tier-1 deterministic verification FIRST (~60s)
+                            # to lock in all already-100%-exact files, then surgically re-OCR ONLY frames covering
+                            # still-unmatched files instead of wasting 75 min wiping and re-OCR'ing every frame!
+                            if (
+                                need_clean_reocr
+                                and tot_target_l > 0
+                                and doc_existing_l >= int(tot_target_l * 0.85)
+                                and act != "clean_reocr_and_verify"
+                            ):
+                                await file_verification_swarm.verify_project_files(
+                                    pid,
+                                    run_rapidocr_on_missing=False,
+                                    broadcast=True,
+                                    fast_deterministic_only=True,
+                                    skip_already_matched=True,
+                                )
+                                p_mid = await asyncio.to_thread(db.get_project, pid) or {}
+                                cs_mid = p_mid.get("codescan_index") if isinstance(p_mid.get("codescan_index"), list) else []
+                                rem_entries = [
+                                    e for e in cs_mid
+                                    if isinstance(e, dict)
+                                    and int(e.get("file_number") or 0) > 0
+                                    and str(e.get("verification_status") or "").lower() not in ("matched", "verified", "ok", "skipped")
+                                ]
+                                if rem_entries:
+                                    from services.ocr_service import sequential_rescan_all_frames_task
+                                    frs_mid = await asyncio.to_thread(db.get_frames, pid, False) or []
+                                    # Fix #82: Missing-Lines-First Surgical Pickup!
+                                    # When live OCR already populated >=85% of lines cleanly (e.g. analyzer_pt3 15,124/15,521 -> only 24/860 frames missing!),
+                                    # OCR ONLY the frames covering missing lines first (up to 36x faster than rescanning all 860 frames!).
+                                    doc_mid = await asyncio.to_thread(db.get_document_lines, pid) or {}
+                                    miss_lns = [ln for ln in range(1, tot_target_l + 1) if ln not in doc_mid]
+                                    miss_fids = [
+                                        str(f.get("frame_id") or "")
+                                        for f in frs_mid
+                                        if str(f.get("frame_id") or "")
+                                        and int(f.get("top_line") or 0) > 0
+                                        and any(
+                                            int(f.get("top_line") or 0) <= ln <= int(f.get("bottom_line") or 0)
+                                            for ln in miss_lns
+                                        )
+                                    ] if miss_lns else []
+                                    if miss_fids and len(miss_fids) < max(10, int(len(frs_mid) * 0.5)):
+                                        surg_fids = miss_fids
+                                    else:
+                                        rem_ranges = [
+                                            (
+                                                int(e.get("startLine") or e.get("start_line") or 0) - 2,
+                                                int(e.get("endLine") or e.get("end_line") or 0) + 2,
+                                            )
+                                            for e in rem_entries
+                                        ]
+                                        surg_fids = [
+                                            str(f.get("frame_id") or "")
+                                            for f in frs_mid
+                                            if str(f.get("frame_id") or "")
+                                            and int(f.get("top_line") or 0) > 0
+                                            and any(
+                                                not (int(f.get("bottom_line") or 0) < s or int(f.get("top_line") or 0) > e)
+                                                for s, e in rem_ranges
+                                            )
+                                        ]
+                                    if surg_fids:
+                                        await sequential_rescan_all_frames_task(
+                                            project_id=pid,
+                                            frame_ids=surg_fids,
+                                            clear_existing=False,
+                                        )
+                            elif need_clean_reocr:
                                 await run_decoupled_part_ocr_reproduction_group(
                                     project_id=pid,
                                     clear_existing=(act == "clean_reocr_and_verify"),
@@ -680,7 +752,7 @@ async def run_autonomous_all_bundles_pipeline(
                                 pid,
                                 run_rapidocr_on_missing=True,
                                 broadcast=True,
-                                skip_already_matched=(pass_num > 1),
+                                skip_already_matched=True,
                             )
                             await execute_dag_group_post_capture_analyzer(project_id=pid)
                             _autonomous_state["completed_actions"].append(f"OCR+Swarm+G5 completed: {pfn}")

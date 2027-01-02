@@ -6242,10 +6242,12 @@ async def run_decoupled_continuous_part_worker(
             last_result = {"status": "cancelled", "message": "Decoupled capture loop cancelled"}
             raise
         except Exception as worker_exc:
+            import traceback as _tb_w
             exc_type_w = type(worker_exc).__name__
             exc_msg_w = str(worker_exc)
             failed_nid_w = str(state.dag_state.get("current_active_node") or "frame_acquire")
             exact_exc_err = f"Unhandled {exc_type_w} on {failed_nid_w}: {exc_msg_w}"
+            print(f"[DecoupledWorker] {exact_exc_err}\n{_tb_w.format_exc()}", flush=True)
             last_result = {
                 "status": "error",
                 "group": "part_capture_alignment",
@@ -6261,9 +6263,15 @@ async def run_decoupled_continuous_part_worker(
             state.orchestration_state["halted_node_id"] = failed_nid_w
             state.orchestration_state["halted_group_id"] = "part_capture_alignment"
             # Attempt autonomous R.1 -> R.2 -> R.3 recovery + worker relaunch before surfacing a SEVERE halt!
+            # Fix #65: When `single_part_only=True` (e.g. Track A sequential orchestrator), NEVER fire-and-forget
+            # spawn a detached background task on the same event loop that would race with the caller's next part!
             try:
                 r_grp_cfg = get_scope_config("group", "troubleshooting")
-                if bool(r_grp_cfg.get("auto_remediate_unexpected_halts", True)) and not state.orchestration_state.get("user_stopped_pipeline"):
+                if (
+                    not single_part_only
+                    and bool(r_grp_cfg.get("auto_remediate_unexpected_halts", True))
+                    and not state.orchestration_state.get("user_stopped_pipeline")
+                ):
                     state.capture_loop_running = False
                     rem_exc_res = await execute_dag_group_halt_remediation(
                         serial=active_serial,

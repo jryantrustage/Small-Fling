@@ -797,6 +797,29 @@ def _dedup_flat_text_overlap(prev_text: str, next_text: str, *, min_overlap: int
             tail_cmp = p_r[-len(n_s):]
             if SequenceMatcher(None, tail_cmp.lower(), n_s.lower(), autojunk=False).ratio() >= 0.72:
                 return p_r, len(n_s)
+        # Fix #70a: Long contained-tail duplicate guard (e.g. Frame N+1's continuation chunk is a proper
+        # suffix of an already-complete wrapped line `p`, such as a 500..4000-char JSON string value where
+        # both `p` and `n` end with the exact same closing `...}]}]}",` / `...institution."`):
+        # NEVER concatenate a duplicate second copy after the closing quote!
+        if len(n_s) >= 60 and len(p_r) >= len(n_s):
+            _end_win = min(80, len(n_s) // 2)
+            _end_sim = SequenceMatcher(
+                None,
+                p_r[-_end_win:].lower(),
+                n_s[-_end_win:].lower(),
+                autojunk=False,
+            ).ratio()
+            if _end_sim >= 0.78:
+                _tail_p = p_r[-len(n_s) :]
+                _full_sim = SequenceMatcher(None, _tail_p.lower(), n_s.lower(), autojunk=False).ratio()
+                if _full_sim >= 0.72:
+                    return p_r, len(n_s)
+                # Also check if `n_s[:60]` matches inside `p_r` when `n_s` had minor char length drift
+                _probe_h = n_s[: min(60, len(n_s))].lower()
+                _sm_h = SequenceMatcher(None, p_r.lower(), _probe_h, autojunk=False)
+                _mh = _sm_h.find_longest_match(0, len(p_r), 0, len(_probe_h))
+                if _mh.size >= 24 and _mh.a < len(p_r) - _end_win:
+                    return p_r, len(n_s)
 
     # 1. Exact suffix == prefix check (fastest, O(max_overlap))
     cap = min(max_overlap, len(p), len(n))
@@ -1216,10 +1239,20 @@ def stitch_wrapped_page_chunks(
     if hex_res is not None:
         return hex_res
 
-    all_have_rows = all(
-        isinstance(e.get("visual_rows"), list) and len([r for r in e["visual_rows"] if str(r).strip()]) > 0
-        for e in ordered
-    )
+    def _is_valid_visual_rows(e: Dict[str, Any]) -> bool:
+        vr = e.get("visual_rows")
+        if not isinstance(vr, list):
+            return False
+        non_empty = [str(r) for r in vr if str(r).strip()]
+        if not non_empty:
+            return False
+        # Fix #70a: A single synthetic >240-char already-stitched blob masquerading as `visual_rows=[full_line]`
+        # must NOT enter the row-by-row matcher (which compares 1x5000-char row vs 20x100-char rows -> overlap=0!).
+        if len(non_empty) == 1 and len(non_empty[0]) > 240:
+            return False
+        return True
+
+    all_have_rows = all(_is_valid_visual_rows(e) for e in ordered)
 
     boundaries: List[Dict[str, Any]] = []
     total_overlap_rows = 0
@@ -1329,9 +1362,26 @@ def stitch_wrapped_page_chunks(
                             pd1_bridged = True
                             break
                 if not pd1_bridged:
-                    stitched_rows.extend(cur_rows)
-                    b_method = ov["method"]
-                    b_score = ov["score"]
+                    # Fix #70a: Contained-tail duplicate guard before blind `.extend(cur_rows)`!
+                    # If `cur_rows` is already covered as a noisy suffix of `stitched_rows` (e.g. a 3..24-row
+                    # continuation whose last row already matches `stitched_rows[-1]` and overall similarity >= 0.72),
+                    # skip appending the duplicate tail rather than doubling the entire wrapped line!
+                    _skip_dup_tail = False
+                    if 1 <= len(cur_rows) <= len(stitched_rows):
+                        _tail_st = stitched_rows[-len(cur_rows) :]
+                        _last_sim = _row_similarity_fast(_tail_st[-1], cur_rows[-1])
+                        if _last_sim >= 0.76:
+                            _row_sims = [_row_similarity_fast(_tail_st[j], cur_rows[j]) for j in range(len(cur_rows))]
+                            if (sum(_row_sims) / float(len(_row_sims))) >= 0.72:
+                                _skip_dup_tail = True
+                                k = len(cur_rows)
+                                total_overlap_rows += k
+                                b_method = "contained_tail_duplicate_skipped"
+                                b_score = round(sum(_row_sims) / float(len(_row_sims)), 4)
+                    if not _skip_dup_tail:
+                        stitched_rows.extend(cur_rows)
+                        b_method = ov["method"]
+                        b_score = ov["score"]
             boundaries.append({
                 "from_frame_id": prev_e.get("frame_id"),
                 "to_frame_id": cur_e.get("frame_id"),
@@ -1358,6 +1408,9 @@ def stitch_wrapped_page_chunks(
     acc_rows: List[str] = []
     for i, cur_e in enumerate(ordered):
         raw_cur_rows = [str(r) for r in (cur_e.get("visual_rows") or []) if str(r).strip()]
+        # Fix #70a: Never treat a single synthetic >240-char blob as a visual row in the mixed fallback either!
+        if len(raw_cur_rows) == 1 and len(raw_cur_rows[0]) > 240:
+            raw_cur_rows = []
         cur_rows = [_norm_vrow(r, keep_lead=(i == 0 and i_r == 0)) for i_r, r in enumerate(raw_cur_rows)]
         raw_e_txt = str(cur_e.get("text") or "")
         # Prefer `cur_e["text"]` when available (preserves exact leading spaces & word-wrap spacing!)
