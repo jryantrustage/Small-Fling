@@ -5185,6 +5185,16 @@ async def ensure_target_part_file_open_for_capture(
     )
 
     if not on_folder and not on_map_file and not wrong_file:
+        if ensure_editor_ready and img_now is not None:
+            try:
+                _h_chk, _w_chk = img_now.shape[:2]
+                _body_chk = img_now[int(_h_chk * 0.20):int(_h_chk * 0.80), int(_w_chk * 0.20):int(_w_chk * 0.80)]
+                _lum_chk = float(np.mean(cv2.cvtColor(_body_chk, cv2.COLOR_BGR2GRAY)))
+                if _lum_chk >= 85.0:
+                    act_log.append(f"[Part Switch Guard] '{open_fn or eff_fn}' open in Light Mode (lum={_lum_chk:.1f}) — enforcing Dark Mode...")
+                    await select_dark_mode(serial=ser, display_id=disp_id)
+            except Exception:
+                pass
         return {
             "ok": True,
             "switched": False,

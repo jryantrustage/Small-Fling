@@ -4280,14 +4280,16 @@ async def _execute_dag_group_initialize_impl(
         "nodes": ["frame_ocr", "arrow_down"], "status": "idle",
     })
 
-    # If the external display is showing a different bundle part (e.g. part2.md after part1 completed),
-    # automatically switch/create that part's project before checking resume frontier or clearing data!
-    try:
-        switched_res = await state.auto_switch_project_if_open_part_changed()
-        if switched_res and switched_res.get("project") and switched_res["project"].get("id"):
-            project_id = switched_res["project"]["id"]
-    except Exception as sw_err:
-        print(f"[execute_dag_group_initialize] auto_switch_project_if_open_part_changed note: {sw_err}")
+    # If no explicit `project_id` was requested and the external display is showing a different
+    # bundle part (e.g. part2.md after part1 completed), automatically switch/create that part's
+    # project before checking resume frontier or clearing data! Never hijack an explicit `project_id`.
+    if not project_id:
+        try:
+            switched_res = await state.auto_switch_project_if_open_part_changed()
+            if switched_res and switched_res.get("project") and switched_res["project"].get("id"):
+                project_id = switched_res["project"]["id"]
+        except Exception as sw_err:
+            print(f"[execute_dag_group_initialize] auto_switch_project_if_open_part_changed note: {sw_err}")
 
     # Safeguard: Never wipe or re-initialize a part that has ALREADY completed capture/reproduction (complete once!)
     if not force_reset:
@@ -4463,14 +4465,18 @@ async def _execute_dag_group_initialize_impl(
                                     screen_fn = str(_al_init["file_name"]).strip()
                         except Exception:
                             pass
-                    if screen_fn and is_markdown_map_filename(screen_fn):
-                        pno_open = int(cur_proj_chk.get("part_number") or 1)
-                        bname_open = str(cur_proj_chk.get("bundle_name") or "").strip() or None
-                        stack_open = str(cur_proj_chk.get("tech_stack_folder") or "").strip() or None
-                        spno_open = int(cur_proj_chk.get("stack_part_number") or 0) or None
+                    # Guard: NEVER calibrate `target_part_fn` against an open `*_map.md` OR a different part file!
+                    # Always switch Teams directly to `target_part_fn` before G2 calibration / fast-bypass.
+                    _screen_mismatch = bool(
+                        not screen_fn
+                        or is_markdown_map_filename(screen_fn)
+                        or screen_fn.lower() != target_part_fn.lower()
+                    )
+                    if _screen_mismatch:
+                        from services.ui_automator_service import ensure_target_part_file_open_for_capture
                         init_group["progress"] = {
                             "percent": 18,
-                            "stage": f"Closing '{screen_fn}' and opening target part '{target_part_fn}' before EOF calibration...",
+                            "stage": f"Switching Teams from '{screen_fn or 'current screen'}' to target part '{target_part_fn}' before calibration...",
                             "status": "running",
                         }
                         await state.ws_manager.broadcast({
@@ -4480,20 +4486,16 @@ async def _execute_dag_group_initialize_impl(
                             "status": "running",
                             "dag": state.dag_state,
                         })
-                        sw_part_res = await open_specific_bundle_part_in_teams(
+                        sw_part_res = await ensure_target_part_file_open_for_capture(
                             serial=active_serial,
                             display_id=disp_id,
-                            target_part_number=pno_open,
-                            target_file_name=target_part_fn,
-                            base_prefix=bname_open,
+                            project_id=project_id or cur_proj_chk.get("id"),
                             ensure_editor_ready=True,
-                            tech_stack_folder=stack_open,
-                            stack_part_number=spno_open,
                         )
-                        if sw_part_res.get("status") not in ("success", "mock"):
+                        if not sw_part_res.get("ok"):
                             err_map = (
-                                f"Cannot calibrate '{target_part_fn}': consolidated map '{screen_fn}' is still open on screen "
-                                f"and switching to '{target_part_fn}' failed ({sw_part_res.get('message') or sw_part_res.get('status')})."
+                                f"Cannot calibrate '{target_part_fn}': screen showed '{screen_fn or 'unknown'}' "
+                                f"and switching to '{target_part_fn}' failed ({sw_part_res.get('error') or sw_part_res.get('message') or 'unknown'})."
                             )
                             init_group["status"] = "error"
                             init_group["progress"] = {"percent": 20, "stage": err_map, "status": "error", "error": err_map}
@@ -4524,40 +4526,120 @@ async def _execute_dag_group_initialize_impl(
             state.dag_state["current_active_node"] = None
             return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
 
-        node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial, "internal_pipeline_step": True})
-        total_lines = node1_res.get("total_lines", 0)
-
-        if _init_target_deleted(project_id):
-            init_group["status"] = "idle"
-            init_group["progress"] = None
-            state.dag_state["current_active_node"] = None
-            return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
-
-        if node1_res.get("status") == "error" or total_lines <= 0:
-            err_msg = node1_res.get("message") or "EOF Navigation Failed: could not determine total lines."
-            init_group["status"] = "error"
-            init_group["progress"] = {"percent": 50, "stage": err_msg, "status": "error", "error": err_msg, "total_lines": total_lines}
-            await state.ws_manager.broadcast({
-                "type": "project_init_progress", "stage": err_msg, "percent": 50, "status": "error", "error": err_msg, "total_lines": total_lines, "dag": state.dag_state
-            })
-            return {"status": "error", "group": "initialize", "error": err_msg, "node1": node1_res}
-
-        init_group["progress"] = {"percent": 65, "stage": f"Calibrated {total_lines:,} total lines at EOF ✔. Returning to Line 1...", "status": "running", "total_lines": total_lines}
-        await state.ws_manager.broadcast({
-            "type": "project_init_progress", "stage": f"Calibrated {total_lines:,} total lines at EOF ✔. Returning to Line 1...", "percent": 65, "status": "running", "total_lines": total_lines, "dag": state.dag_state
-        })
-        await emit_dag_telemetry_event(
-            category="SYSTEM", message=f"DAG 1 • Calibrated {total_lines:,} total lines at EOF ✔. Returning to Line 1...", dag="initialize", serial=active_serial
+        # FAST-PATH G2 BYPASS when `_map.json` ALREADY knows exact `expected_markdown_lines`!
+        # Avoids spending 2-5 minutes sending Ctrl+End to EOF and Ctrl+Home back to Line 1 when
+        # Teams just opened the file at Line 1 and `_map.json` already specifies the exact line span.
+        _fast_pid_chk = project_id or state.get_current_project_id()
+        _fast_proj_chk = (db.get_project(_fast_pid_chk) if _fast_pid_chk else None) or db.get_active_project() or {}
+        _fast_idx_list = _fast_proj_chk.get("codescan_index") if isinstance(_fast_proj_chk.get("codescan_index"), list) else []
+        _fast_max_end = max(
+            (int(e.get("end_line") or e.get("endLine") or 0) for e in _fast_idx_list if isinstance(e, dict)),
+            default=0,
         )
+        _fast_hdr = _fast_proj_chk.get("part_header") if isinstance(_fast_proj_chk.get("part_header"), dict) else {}
+        _fast_exp_md = int(_fast_hdr.get("expected_markdown_lines") or _fast_proj_chk.get("target_total_lines") or 0)
+        _fast_known_total = (
+            _fast_exp_md
+            if (_fast_max_end > 0 and _fast_max_end <= _fast_exp_md <= _fast_max_end + 15)
+            else ((_fast_max_end + 1) if _fast_max_end > 0 else 0)
+        )
+        _fast_bypass_used = False
+        total_lines = 0
+        node1_res: Dict[str, Any] = {}
+        node2_res: Dict[str, Any] = {}
+        is_verified = False
+        first_line = 1
 
-        node2_res = await _call_run_single_dag_node("reset_home", {"serial": active_serial, "skip_env_heal": True, "internal_pipeline_step": True})
-        if _init_target_deleted(project_id):
-            init_group["status"] = "idle"
-            init_group["progress"] = None
-            state.dag_state["current_active_node"] = None
-            return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
-        is_verified = bool(node2_res.get("verified", False) or node2_res.get("status") == "success" or node2_res.get("top_line") == 1)
-        first_line = node2_res.get("first_line", 1)
+        if _fast_known_total > 0 and not force_reset and active_serial and "mock" not in str(active_serial).lower():
+            try:
+                from services.map_ocr_engine import probe_map_gutter_bounds_fast
+                from services.ui_automator_service import select_dark_mode
+                _fb_bytes = await capture_external_screenshot(active_serial, disp_id)
+                if _fb_bytes:
+                    import cv2 as _cv2_fb
+                    import numpy as _np_fb
+                    _im_fb = _cv2_fb.imdecode(_np_fb.frombuffer(_fb_bytes, _np_fb.uint8), _cv2_fb.IMREAD_COLOR)
+                    if _im_fb is not None:
+                        _hf, _wf = _im_fb.shape[:2]
+                        _lum_fb = float(_np_fb.mean(_cv2_fb.cvtColor(_im_fb[int(_hf * 0.20):int(_hf * 0.80), int(_wf * 0.20):int(_wf * 0.80)], _cv2_fb.COLOR_BGR2GRAY)))
+                        if _lum_fb >= 85.0:
+                            await select_dark_mode(serial=active_serial, display_id=disp_id)
+                            _fb_bytes = await capture_external_screenshot(active_serial, disp_id) or _fb_bytes
+                    _fb_tmp = state.FRAMES_DIR / f"g2_fast_probe_{_fast_pid_chk or 'active'}.png"
+                    _fb_tmp.write_bytes(_fb_bytes)
+                    _fb_probe = await asyncio.to_thread(probe_map_gutter_bounds_fast, str(_fb_tmp), 1, "", "g2_fast_probe", 1)
+                    _fb_top = int((_fb_probe or {}).get("top_line") or 0)
+                    _fb_cnt = int(
+                        (_fb_probe or {}).get("visible_gutter_rows_count")
+                        or (_fb_probe or {}).get("gutter_count")
+                        or len((_fb_probe or {}).get("gutter_map") or [])
+                    )
+                    if _fb_top == 1 and _fb_cnt >= 1:
+                        _fast_bypass_used = True
+                        total_lines = _fast_known_total
+                        is_verified = True
+                        first_line = 1
+                        node1_res = {"status": "success", "total_lines": total_lines, "fast_map_bypass": True}
+                        node2_res = {"status": "success", "verified": True, "top_line": 1, "first_line": 1, "fast_map_bypass": True}
+                        state.dag_state.setdefault("nodes", {}).setdefault("init_end", {}).update({
+                            "status": "completed", "is_active": False, "total_lines": total_lines,
+                            "telemetry_insight": f"Fast G2 bypass: _map.json defines {total_lines:,} lines and editor is already at Line 1 ✔",
+                        })
+                        state.dag_state.setdefault("nodes", {}).setdefault("reset_home", {}).update({
+                            "status": "completed", "is_active": False, "first_line": 1, "verified": True,
+                            "telemetry_insight": "Already verified at Line 1 via fast gutter probe ✔",
+                        })
+                    elif _fb_top > 1 and _fb_cnt >= 1:
+                        # Still skip Ctrl+End (`init_end`), just jump straight to Line 1 via `reset_home`!
+                        _fast_bypass_used = True
+                        total_lines = _fast_known_total
+                        node1_res = {"status": "success", "total_lines": total_lines, "fast_map_bypass": True}
+                        state.dag_state.setdefault("nodes", {}).setdefault("init_end", {}).update({
+                            "status": "completed", "is_active": False, "total_lines": total_lines,
+                            "telemetry_insight": f"Fast G2 bypass: _map.json defines {total_lines:,} lines (jumping from L{_fb_top} to L1) ✔",
+                        })
+                        node2_res = await _call_run_single_dag_node("reset_home", {"serial": active_serial, "skip_env_heal": True, "internal_pipeline_step": True})
+                        is_verified = bool(node2_res.get("verified", False) or node2_res.get("status") == "success" or node2_res.get("top_line") == 1)
+                        first_line = node2_res.get("first_line", 1)
+            except Exception as _fb_ex:
+                print(f"[execute_dag_group_initialize] fast map G2 bypass note: {_fb_ex}")
+                _fast_bypass_used = False
+
+        if not _fast_bypass_used:
+            node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial, "internal_pipeline_step": True})
+            total_lines = node1_res.get("total_lines", 0)
+
+            if _init_target_deleted(project_id):
+                init_group["status"] = "idle"
+                init_group["progress"] = None
+                state.dag_state["current_active_node"] = None
+                return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
+
+            if node1_res.get("status") == "error" or total_lines <= 0:
+                err_msg = node1_res.get("message") or "EOF Navigation Failed: could not determine total lines."
+                init_group["status"] = "error"
+                init_group["progress"] = {"percent": 50, "stage": err_msg, "status": "error", "error": err_msg, "total_lines": total_lines}
+                await state.ws_manager.broadcast({
+                    "type": "project_init_progress", "stage": err_msg, "percent": 50, "status": "error", "error": err_msg, "total_lines": total_lines, "dag": state.dag_state
+                })
+                return {"status": "error", "group": "initialize", "error": err_msg, "node1": node1_res}
+
+            init_group["progress"] = {"percent": 65, "stage": f"Calibrated {total_lines:,} total lines at EOF ✔. Returning to Line 1...", "status": "running", "total_lines": total_lines}
+            await state.ws_manager.broadcast({
+                "type": "project_init_progress", "stage": f"Calibrated {total_lines:,} total lines at EOF ✔. Returning to Line 1...", "percent": 65, "status": "running", "total_lines": total_lines, "dag": state.dag_state
+            })
+            await emit_dag_telemetry_event(
+                category="SYSTEM", message=f"DAG 1 • Calibrated {total_lines:,} total lines at EOF ✔. Returning to Line 1...", dag="initialize", serial=active_serial
+            )
+
+            node2_res = await _call_run_single_dag_node("reset_home", {"serial": active_serial, "skip_env_heal": True, "internal_pipeline_step": True})
+            if _init_target_deleted(project_id):
+                init_group["status"] = "idle"
+                init_group["progress"] = None
+                state.dag_state["current_active_node"] = None
+                return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
+            is_verified = bool(node2_res.get("verified", False) or node2_res.get("status") == "success" or node2_res.get("top_line") == 1)
+            first_line = node2_res.get("first_line", 1)
 
         if not is_verified:
             err_msg = f"Failed to return to Line 1 (currently on Line {first_line or 'unknown'}). Please verify Ctrl+Home on external display."

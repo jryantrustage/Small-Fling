@@ -462,6 +462,54 @@ async def run_decoupled_part_capture_group(
         "cycle_started_mono": now_g3_mono,
     }
 
+    # HARD PRE-CAPTURE EDITOR TITLE IDENTITY GUARD:
+    # Guarantees Pixel 8 Desktop actually has THIS project's `part_file_name` open before G3
+    # captures a single frame — prevents cross-bundle misrouting (e.g., capturing `CommonUI_develop_part3.md`
+    # into `analyzer-port-changes_part3` because both share part_number=3)!
+    if not is_mock and proj and str(proj.get("part_file_name") or "").strip():
+        try:
+            from services.ui_automator_service import ensure_target_part_file_open_for_capture
+            open_guard = await ensure_target_part_file_open_for_capture(
+                serial=ser,
+                display_id=disp_id,
+                project=proj,
+                project_id=pid or None,
+                target_file_name=str(proj.get("part_file_name") or "").strip(),
+                target_part_number=int(proj.get("part_number") or 1),
+                base_prefix=str(proj.get("bundle_name") or "").strip() or None,
+                ensure_editor_ready=True,
+            )
+            if not open_guard.get("ok"):
+                guard_err = str(
+                    open_guard.get("error")
+                    or f"Wrong file open on Pixel 8 Desktop (expected '{proj.get('part_file_name')}', saw '{open_guard.get('opened_file_name')}')"
+                )
+                _set_node_state("frame_acquire", {
+                    "status": "error",
+                    "is_active": False,
+                    "error": guard_err,
+                    "telemetry_insight": guard_err,
+                })
+                _set_group_status("part_capture_alignment", "error", {
+                    "percent": 0,
+                    "stage": guard_err,
+                    "status": "error",
+                    "error": guard_err,
+                })
+                await _broadcast_dag_update("frame_acquire")
+                return {
+                    "status": "error",
+                    "group": "part_capture_alignment",
+                    "project_id": pid,
+                    "stop_reason": "wrong_file_open",
+                    "halted_node_id": "frame_acquire",
+                    "lockout_protected": bool(open_guard.get("lockout_protected")),
+                    "error": guard_err,
+                    "message": guard_err,
+                }
+        except Exception as fg_e:
+            print(f"[G3 Capture] Pre-capture file identity guard note: {fg_e}")
+
     # Suppress soft IME ONCE upfront (~300ms saved on every single page flip!)
     if suppress_ime_upfront and not is_mock:
         try:
@@ -1886,6 +1934,7 @@ async def run_decoupled_part_capture_group(
                     ),
                     dispatch_page_up_fn=_bt_page_up,
                     actions_log=actions_log,
+                    was_in_wrap=bool(was_in_wrap_before_gutter_skip),
                 )
                 backtrack_up_arrows_total += int(bt_res.get("up_arrows_total") or 0)
 
@@ -2908,6 +2957,58 @@ async def run_decoupled_part_capture_group(
             except Exception:
                 pass
     eff_eof = max(target_total_lines, frontier_line, max(covered_lines, default=0))
+
+    # Reconcile any PNG captured cleanly to disk during this session whose SQLite `frames` insert
+    # hit a transient SQLITE_BUSY under concurrent Track B writes — avoids needless Pixel 8 re-captures!
+    if pid and all_part_frames:
+        try:
+            _existing_fids = {str(f.get("frame_id") or "") for f in all_part_frames}
+            _existing_fns = {str(f.get("filename") or "") for f in all_part_frames}
+            _ts_vals = sorted(str(f.get("created_at") or "") for f in all_part_frames if f.get("created_at"))
+            if _ts_vals:
+                _t_lo = _ts_vals[0][:10].replace("-", "")
+                _t_hi = _ts_vals[-1][:10].replace("-", "")
+                _conn_rec = db.get_connection()
+                _owned_fids = {r[0] for r in _conn_rec.execute("SELECT frame_id FROM frames").fetchall()}
+                import re as _re_rec
+                _fn_re = _re_rec.compile(r"^frame_(\d+)_(\d+)(?:_wrap\d+)?_(\d{8})_(\d{6})_(\d{3})\.png$")
+                _min_ts_cmp = _ts_vals[0][:19].replace("-", "").replace("T", "_").replace(":", "")
+                _max_ts_cmp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                _reconciled_cnt = 0
+                for _fp in sorted(state.FRAMES_DIR.glob("frame_*.png")):
+                    if _fp.name in _existing_fns or _fp.stem in _existing_fids or _fp.stem in _owned_fids:
+                        continue
+                    _m = _fn_re.match(_fp.name)
+                    if not _m:
+                        continue
+                    _f_top, _f_bot = int(_m.group(1)), int(_m.group(2))
+                    _f_ts = f"{_m.group(3)}_{_m.group(4)}"
+                    if not (_min_ts_cmp <= _f_ts <= _max_ts_cmp):
+                        continue
+                    if eff_eof > 0 and _f_top > eff_eof + 5:
+                        continue
+                    _iso_ts = f"{_m.group(3)[:4]}-{_m.group(3)[4:6]}-{_m.group(3)[6:8]}T{_m.group(4)[:2]}:{_m.group(4)[2:4]}:{_m.group(4)[4:6]}.{_m.group(5)}000"
+                    _rec_row = db.save_frame(
+                        project_id=pid,
+                        frame_id=_fp.stem,
+                        filename=_fp.name,
+                        top_line=_f_top,
+                        bottom_line=_f_bot,
+                        page_index=0,
+                        file_size=int(_fp.stat().st_size),
+                        status="captured",
+                        created_at=_iso_ts,
+                    )
+                    all_part_frames.append(_rec_row)
+                    _reconciled_cnt += 1
+                if _reconciled_cnt > 0:
+                    all_part_frames.sort(key=lambda x: (int(x.get("top_line") or 0), str(x.get("created_at") or "")))
+                    actions_log.append(
+                        f"[G3 Verify Gate] Reconciled {_reconciled_cnt} orphaned on-disk frame(s) back into SQLite before gap audit ✔"
+                    )
+        except Exception as _rec_err:
+            print(f"[G3 Verify Gate] Orphan frame reconciliation note: {_rec_err}")
+
     gap_audit = audit_part_frames_zero_gap(
         all_part_frames,
         eof_line=eff_eof,
@@ -3622,6 +3723,15 @@ async def run_decoupled_part_ocr_reproduction_group(
     if pid and state.get_current_project_id() != pid:
         await asyncio.to_thread(db.activate_project, pid)
         await asyncio.to_thread(state.load_persisted_state)
+    elif pid:
+        # Even when current_project_id already equals pid, guarantee in-memory `state.document_lines`
+        # strictly mirrors SQLite `db.get_document_lines(pid)` so stale lines from a prior project
+        # can NEVER survive across project switches or G4 retries!
+        db_dl_check = await asyncio.to_thread(db.get_document_lines, pid)
+        if db_dl_check and len(db_dl_check) != len(state.document_lines):
+            await asyncio.to_thread(state.load_persisted_state)
+        elif not db_dl_check and state.document_lines:
+            state.document_lines.clear()
 
     proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
 

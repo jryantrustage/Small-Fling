@@ -533,14 +533,26 @@ def _detect_color_emoji_in_span(
     if bx2 >= row_tail_bgr.shape[1] - 4 or int(np.count_nonzero(orange_row[:, bx2:])) < int(round(20 * sc_area)):
         return None
 
+    red_box = red[:, best_x:bx2]
+    row_h_em = max(1, red_box.shape[0])
+    red_upper_cnt = int(np.count_nonzero(red_box[: max(1, int(row_h_em * 0.60)), :]))
+    red_ys = np.where(red_box.any(axis=1))[0]
+    red_v_span = int(red_ys.max() - red_ys.min() + 1) if len(red_ys) > 0 else 0
+    # Android red spellcheck squiggles sit strictly along the bottom baseline (`y >= 0.72 * row_h`,
+    # `red_upper_cnt == 0`, tiny vertical span) — NEVER misclassify a spellcheck underline as `📍` or `❌`!
+    red_is_real_emoji = bool(
+        red_upper_cnt >= int(round(30 * sc_area))
+        and red_v_span >= max(6, int(round(row_h_em * 0.35)))
+    )
+
     emoji_ch = ""
     if g_cnt >= int(round(200 * sc_area)):
         emoji_ch = "\u2705"          # ✅
     elif y_cnt >= int(round(140 * sc_area)) and w_cnt < int(round(40 * sc_area)):
         emoji_ch = "\u26a0\ufe0f"    # ⚠️
-    elif r_cnt >= int(round(150 * sc_area)) and w_cnt < int(round(40 * sc_area)):
+    elif red_is_real_emoji and r_cnt >= int(round(150 * sc_area)) and w_cnt < int(round(40 * sc_area)):
         emoji_ch = "\u274c"          # ❌
-    elif int(round(50 * sc_area)) <= r_cnt < int(round(150 * sc_area)) and b_cnt < 20 and g_cnt < 20 and y_cnt < 20 and w_cnt < int(round(40 * sc_area)):
+    elif red_is_real_emoji and int(round(50 * sc_area)) <= r_cnt < int(round(150 * sc_area)) and b_cnt < 20 and g_cnt < 20 and y_cnt < 20 and w_cnt < int(round(40 * sc_area)):
         emoji_ch = "\U0001f4cd"      # 📍
     elif b_cnt >= int(round(180 * sc_area)) and w_cnt < int(round(20 * sc_area)):
         emoji_ch = "\U0001f310"      # 🌐
@@ -664,7 +676,7 @@ def decode_extended_code_glyphs(
     if "." in decoded and decoded not in (".", "..", "..."):
         return ""
     if re.fullmatch(
-        r"(?:```|---|//|/\*\*|\*/|\*|#{1,4}|=>|>=|<=|\.{1,3}|[=:;,\-\"]|`[),;:\]]{0,3}|[\[\]{}()]{1,5}[,;:]?|\}[,;\)]?\s*[\{\(\[]|[)\]}]\s*=>\s*\{)",
+        r"(?:```|---|--|<>|</>|//|/\*\*|\*/|\*|#{1,4}|=>|>=|<=|\.{1,3}|[=:;,\-\"]|`[),;:\]]{0,3}|[\[\]{}()]{1,5}[,;:]?|\}[,;\)]?\s*[\{\(\[]|[)\]}]\s*=>\s*\{)",
         decoded,
     ):
         return decoded
@@ -2012,9 +2024,37 @@ def scan_part_frame_fast(
                 fb["scan_mode"] = "fallback_zero_gutter_wrap"
                 return fb
 
-    # 4A. Solve exact 1-based logical line numbers FIRST from gutter crops (~0.25-0.4s!)
-    #     so `_map.md` wrapper lines can skip redundant wide-crop ONNX inference & retries!
-    gut_res: List[Tuple[str, float]] = _run_rec_width_bucketed(rec_fn, gut_crops, max_ratio=1.8, max_batch=12) if (gut_crops and not is_full_zero_gutter_wrap) else []
+    # 4A. Solve exact 1-based logical line numbers FIRST from gutter crops!
+    #     Fast monotonic endpoint optimization (Fix #36): when >= 6 gutter rows exist, OCR ONLY the
+    #     4 boundary rows `[0, 1, -2, -1]` first. If all 4 parse cleanly AND `g0+1==g1`, `g_m2+1==g_m1`,
+    #     and `(g_m1 - g0) == (N - 1)`, the sequence is 100% mathematically guaranteed consecutive (`g0 + i`),
+    #     saving ~18-20 redundant ONNX gutter CRNN calls per frame with ZERO accuracy loss!
+    gut_res: List[Tuple[str, float]] = []
+    if gut_crops and not is_full_zero_gutter_wrap:
+        _n_gut = len(gut_crops)
+        _fast_gut_ok = False
+        if _n_gut >= 6:
+            _ep_idxs = [0, 1, _n_gut - 2, _n_gut - 1]
+            _ep_res = _run_rec_width_bucketed(rec_fn, [gut_crops[i] for i in _ep_idxs], max_ratio=1.8, max_batch=4)
+            _ep_nums: List[int] = []
+            for _gt, _gc in _ep_res:
+                _cl = _clean_gutter_digits(_gt)
+                if _RE_GUTTER_DIGITS.match(_cl) and 0 < int(_cl) < 500000:
+                    _ep_nums.append(int(_cl))
+                else:
+                    _ep_nums.append(-1)
+            if (
+                len(_ep_nums) == 4
+                and all(v > 0 for v in _ep_nums)
+                and _ep_nums[1] == _ep_nums[0] + 1
+                and _ep_nums[3] == _ep_nums[2] + 1
+                and (_ep_nums[3] - _ep_nums[0]) == (_n_gut - 1)
+            ):
+                _g_base = _ep_nums[0]
+                gut_res = [(str(_g_base + i), 0.999) for i in range(_n_gut)]
+                _fast_gut_ok = True
+        if not _fast_gut_ok:
+            gut_res = _run_rec_width_bucketed(rec_fn, gut_crops, max_ratio=1.8, max_batch=12)
 
     raw_gutter_pairs: List[Tuple[int, int]] = []
     rm_to_raw_gut: Dict[int, int] = {}
@@ -2295,7 +2335,7 @@ def scan_part_frame_fast(
         active_seg_crops.append(seg_crops[si])
 
     seg_res_active: List[Tuple[str, float]] = (
-        _run_rec_width_bucketed(rec_fn, active_seg_crops, max_ratio=1.60, max_batch=6)
+        _run_rec_width_bucketed(rec_fn, active_seg_crops, max_ratio=1.60, max_batch=12)
         if active_seg_crops
         else []
     )
@@ -2333,8 +2373,19 @@ def scan_part_frame_fast(
         width_mismatch = bool(est_c is not None and (delta_w >= (1.60 if _is_hexdump_frame else 0.90) or (s_conf < 0.90 and delta_w >= (1.20 if _is_hexdump_frame else 0.65))))
         rm_i_retry = int(so.get("rm_idx", -1))
         in_map_file_body = (not map_by_line) or (rm_map_file.get(rm_i_retry) is not None)
+        # Skip speculative full-width Pass-2/Pass-3 retries on wide unbroken Base64/PEM/token rows
+        # (`>=62` chars, `<=2` spaces, width-drifted) that go straight into 4C chunked recovery anyway!
+        _going_to_4c_chunk = bool(
+            est_c is not None
+            and est_c >= 62.0
+            and abs(est_c - len(s_clean)) >= 0.70
+            and s_clean.count(" ") <= 2
+            and '\\"' not in s_clean
+            and '":' not in s_clean
+        )
         needs_retry = bool(
             in_map_file_body
+            and (not _going_to_4c_chunk)
             and (s_conf < (0.80 if _is_hexdump_frame else 0.85) or width_mismatch or not s_clean)
             and so.get("seg_bgr") is not None
         )
@@ -2351,7 +2402,7 @@ def scan_part_frame_fast(
             )
 
     if retry_idxs:
-        sharp_res = _run_rec_width_bucketed(rec_fn, retry_crops_sharp, max_ratio=1.60, max_batch=6)
+        sharp_res = _run_rec_width_bucketed(rec_fn, retry_crops_sharp, max_ratio=1.60, max_batch=12)
         raw_retry_idxs: List[int] = []
         raw_retry_crops: List[np.ndarray] = []
         for k_i, si in enumerate(retry_idxs):
@@ -2562,20 +2613,64 @@ def scan_part_frame_fast(
         cuts.append(min(s_bgr.shape[1], x_hi + 4))
         spans_c = [(cuts[ci], cuts[ci + 1]) for ci in range(n_chunks)]
         start_idx_b = len(chunk_crops_batch)
+        # Fix #37: Run ONLY `"default"` contrast across chunks first (3x fewer CRNN calls on Base64/PEM
+        # wrap frames!), then batch-retry `"sharp"` ONLY on individual deficient chunks (`abs(est-len)>=0.55` or `conf<0.88`).
         for ca, cb in spans_c:
-            for c_mode in ("default", "raw", "sharp"):
-                chunk_crops_batch.append(
-                    _preprocess_dark_row_for_rec(
-                        s_bgr[:, ca:cb],
-                        bg_bgr,
-                        is_italic=bool(so.get("is_italic")),
-                        contrast_mode=c_mode,
-                    )
+            chunk_crops_batch.append(
+                _preprocess_dark_row_for_rec(
+                    s_bgr[:, ca:cb],
+                    bg_bgr,
+                    is_italic=bool(so.get("is_italic")),
+                    contrast_mode="default",
                 )
-        chunk_seg_jobs.append((si, float(est_c), [(start_idx_b + 3 * ci, cb - ca, ca, cb) for ci, (ca, cb) in enumerate(spans_c)]))
+            )
+        chunk_seg_jobs.append((si, float(est_c), [(start_idx_b + ci, cb - ca, ca, cb) for ci, (ca, cb) in enumerate(spans_c)]))
 
     if chunk_crops_batch:
         chunk_res = _run_rec_width_bucketed(rec_fn, chunk_crops_batch, max_ratio=1.60, max_batch=12)
+        # Identify ONLY the individual chunks that need a `"sharp"` contrast retry
+        sharp_retry_jobs: List[Tuple[int, int, int, int, Optional[float]]] = []
+        sharp_retry_crops: List[np.ndarray] = []
+        chunk_best: Dict[int, Tuple[str, float]] = {}
+        chunk_sub_est: Dict[int, Optional[float]] = {}
+        for si, est_c, idx_spans in chunk_seg_jobs:
+            so = seg_meta[si]
+            s_diff = so.get("seg_diff")
+            s_bgr = so.get("seg_bgr")
+            for b_i, _w_c, ca, cb in idx_spans:
+                t0_c = str(chunk_res[b_i][0] or "").strip() if b_i < len(chunk_res) else ""
+                c0_c = float(chunk_res[b_i][1] or 0.0) if b_i < len(chunk_res) else 0.0
+                chunk_best[b_i] = (t0_c, c0_c)
+                sub_est = _estimate_monospace_char_count(s_diff[:, ca:cb], t0_c or "a", char_pitch_x=char_pitch_x) if s_diff is not None else None
+                chunk_sub_est[b_i] = sub_est
+                if s_bgr is not None and (not t0_c or c0_c < 0.88 or (sub_est is not None and abs(sub_est - len(t0_c)) >= 0.55)):
+                    sharp_retry_jobs.append((b_i, si, ca, cb, sub_est))
+                    sharp_retry_crops.append(
+                        _preprocess_dark_row_for_rec(
+                            s_bgr[:, ca:cb],
+                            bg_bgr,
+                            is_italic=bool(so.get("is_italic")),
+                            contrast_mode="sharp",
+                        )
+                    )
+        if sharp_retry_crops:
+            sharp_c_res = _run_rec_width_bucketed(rec_fn, sharp_retry_crops, max_ratio=1.60, max_batch=12)
+            for j_s, (b_i, _si_s, _ca_s, _cb_s, sub_est) in enumerate(sharp_retry_jobs):
+                if j_s >= len(sharp_c_res):
+                    continue
+                t1_c = str(sharp_c_res[j_s][0] or "").strip()
+                c1_c = float(sharp_c_res[j_s][1] or 0.0)
+                t0_c, c0_c = chunk_best[b_i]
+                def _ch_sc(t_v: str, c_v: float, se_v: Optional[float] = sub_est) -> float:
+                    if not t_v:
+                        return -9.0
+                    sc_v = c_v
+                    if se_v is not None:
+                        sc_v -= 0.35 * min(3.0, abs(se_v - len(t_v)))
+                    return sc_v
+                if _ch_sc(t1_c, c1_c) > _ch_sc(t0_c, c0_c) + 0.01:
+                    chunk_best[b_i] = (t1_c, c1_c)
+
         for si, est_c, idx_spans in chunk_seg_jobs:
             so = seg_meta[si]
             cur_t = str(so.get("text") or "")
@@ -2584,20 +2679,8 @@ def scan_part_frame_fast(
             parts_t: List[str] = []
             confs_t: List[float] = []
             for b_i, _w_c, ca, cb in idx_spans:
-                cands_c: List[Tuple[str, float]] = []
-                for off_m in range(3):
-                    if (b_i + off_m) < len(chunk_res):
-                        cands_c.append((str(chunk_res[b_i + off_m][0] or "").strip(), float(chunk_res[b_i + off_m][1] or 0.0)))
-                seed_t = next((t for t, _ in cands_c if t), "")
-                sub_est = _estimate_monospace_char_count(s_diff[:, ca:cb], seed_t, char_pitch_x=char_pitch_x) if s_diff is not None else None
-                def _ch_sc(t_v: str, c_v: float) -> float:
-                    if not t_v:
-                        return -9.0
-                    sc_v = c_v
-                    if sub_est is not None:
-                        sc_v -= 0.35 * min(3.0, abs(sub_est - len(t_v)))
-                    return sc_v
-                best_ct, best_cc = max(cands_c, key=lambda kv: _ch_sc(kv[0], kv[1])) if cands_c else ("", 0.0)
+                best_ct, best_cc = chunk_best.get(b_i, ("", 0.0))
+                sub_est = chunk_sub_est.get(b_i)
                 # If a ~24-char chunk STILL dropped >=1 char (e.g. `ii` CTC collapse inside dense Base64),
                 # bisect JUST that deficient chunk at an integer monospace boundary (~12 chars each)!
                 if (

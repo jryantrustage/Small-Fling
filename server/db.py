@@ -1,4 +1,4 @@
-import atexit, hashlib, sqlite3, json, re, threading, uuid, weakref
+import atexit, hashlib, sqlite3, json, re, threading, time, uuid, weakref
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
@@ -62,7 +62,16 @@ class _PooledSQLiteConnection(sqlite3.Connection):
             if exc_type is not None:
                 self.rollback()
             elif self._tx_depth == 0:
-                self.commit()
+                for _c_att in range(6):
+                    try:
+                        self.commit()
+                        break
+                    except sqlite3.OperationalError as _c_err:
+                        _em = str(_c_err).lower()
+                        if ("locked" in _em or "busy" in _em) and _c_att < 5:
+                            time.sleep(0.1 * (2 ** _c_att))
+                            continue
+                        raise
         except sqlite3.Error:
             pass
         return False
@@ -139,9 +148,9 @@ def get_connection() -> sqlite3.Connection:
         _thread_local.conn = None
         _thread_local.db_key = None
 
-    conn = sqlite3.connect(db_key, timeout=10.0, factory=_PooledSQLiteConnection)
+    conn = sqlite3.connect(db_key, timeout=30.0, factory=_PooledSQLiteConnection)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=10000;")
+    conn.execute("PRAGMA busy_timeout=30000;")
     if db_key not in _WAL_INITIALIZED_PATHS:
         conn.execute("PRAGMA journal_mode=WAL;")
         _WAL_INITIALIZED_PATHS.add(db_key)
@@ -1878,17 +1887,26 @@ def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bot
     vhash = str(viewport_hash or "")
     chash = str(content_hash or "")
     wt_json = json.dumps(wrap_telemetry) if isinstance(wrap_telemetry, dict) and wrap_telemetry else ""
-    with get_connection() as conn:
-        c = conn.cursor()
-        c.execute("""
-            INSERT OR REPLACE INTO frames (
-                frame_id, project_id, filename, top_line, bottom_line, page_index,
-                file_size, status, extracted_line_count, custom_offset_y,
-                token_usage_json, bounding_boxes_json, model_used, created_at, arrow_count,
-                viewport_hash, content_hash, wrap_telemetry_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, (frame_id, project_id, filename, top_line, bottom_line, page_index, file_size, status, extracted_line_count, custom_offset_y, json.dumps(token_usage or {}), json.dumps(bounding_boxes or {}), model_used, now, arrow_count or 0, vhash, chash, wt_json))
-        c.execute("UPDATE projects SET updated_at = ? WHERE id = ?;", (now, project_id)); conn.commit()
+    for _sf_att in range(6):
+        try:
+            with get_connection() as conn:
+                c = conn.cursor()
+                c.execute("""
+                    INSERT OR REPLACE INTO frames (
+                        frame_id, project_id, filename, top_line, bottom_line, page_index,
+                        file_size, status, extracted_line_count, custom_offset_y,
+                        token_usage_json, bounding_boxes_json, model_used, created_at, arrow_count,
+                        viewport_hash, content_hash, wrap_telemetry_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """, (frame_id, project_id, filename, top_line, bottom_line, page_index, file_size, status, extracted_line_count, custom_offset_y, json.dumps(token_usage or {}), json.dumps(bounding_boxes or {}), model_used, now, arrow_count or 0, vhash, chash, wt_json))
+                c.execute("UPDATE projects SET updated_at = ? WHERE id = ?;", (now, project_id)); conn.commit()
+            break
+        except sqlite3.OperationalError as _sf_err:
+            _em = str(_sf_err).lower()
+            if ("locked" in _em or "busy" in _em) and _sf_att < 5:
+                time.sleep(0.15 * (2 ** _sf_att))
+                continue
+            raise
     return {"frame_id": frame_id, "project_id": project_id, "filename": filename, "top_line": top_line, "bottom_line": bottom_line, "page_index": page_index, "file_size": file_size, "status": status, "extracted_line_count": extracted_line_count, "custom_offset_y": custom_offset_y, "token_usage": token_usage or {}, "bounding_boxes": bounding_boxes or {}, "model_used": model_used, "created_at": now, "arrow_count": arrow_count or 0, "viewport_hash": vhash, "content_hash": chash, "wrap_telemetry": wrap_telemetry if isinstance(wrap_telemetry, dict) and wrap_telemetry else None}
 
 def update_frame_position(frame_id: str, custom_offset_y: float) -> bool:

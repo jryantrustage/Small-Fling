@@ -4009,7 +4009,45 @@ class MarkdownTagParserNode(BaseDagNode):
                 int(p.get("part_number") or 0): p for p in siblings if int(p.get("part_number") or 0) > 0
             }
 
-            # 2b. Check disk bundle folder `storage/bundles/<bundle_id>/*.md`
+            # 2b. Authoritative Multi-part SQLite OCR `document_lines` stitch across sibling bundle parts FIRST!
+            # (Prevents stale/cross-bundle-contaminated disk exports under `storage/bundles/<bundle_id>/*.md`
+            # from overriding fresh, project-isolated SQLite `document_lines`!)
+            if len(siblings_by_part) >= 1:
+                stitched_lines = []
+                sources = []
+                part_segments = []
+                sorted_pnos = sorted(siblings_by_part.keys())
+                total_p = max(len(sorted_pnos), max(sorted_pnos))
+                for pn in sorted_pnos:
+                    sib = siblings_by_part[pn]
+                    sib_pid = str(sib.get("id") or "")
+                    sib_fn = str(sib.get("part_file_name") or sib.get("source_file_name") or sib.get("name") or f"part{pn}.md")
+                    if not sib_pid or is_markdown_map_filename(sib_fn):
+                        continue
+                    sib_lines_map = db.get_document_lines(sib_pid)
+                    if not sib_lines_map:
+                        continue
+                    max_k = max(int(k) for k in sib_lines_map.keys())
+                    part_lines = [str((sib_lines_map.get(ln) or {}).get("text", "")) for ln in range(1, max_k + 1)]
+                    b_start = len(stitched_lines) + 1
+                    stitched_lines.extend(part_lines)
+                    b_end = len(stitched_lines)
+                    sources.append(f"db.document_lines[{sib_pid}] ({sib_fn}, 1..{max_k})")
+                    part_segments.append({
+                        "part_number": pn,
+                        "total_parts": total_p,
+                        "part_name": sib_fn,
+                        "project_id": sib_pid,
+                        "bundle_id": bundle_id,
+                        "export_path": "",
+                        "bundle_start_line": b_start,
+                        "bundle_end_line": b_end,
+                        "line_count": len(part_lines),
+                    })
+                if stitched_lines:
+                    return stitched_lines, sources, part_segments
+
+            # 2c. Fallback to disk bundle folder `storage/bundles/<bundle_id>/*.md` ONLY when SQLite has no lines
             project_root = Path(__file__).resolve().parent.parent.parent
             bundle_dir = project_root / "storage" / "bundles" / bundle_id if bundle_id else None
             disk_part_files: List[Tuple[int, Path]] = []
@@ -4025,9 +4063,9 @@ class MarkdownTagParserNode(BaseDagNode):
                 disk_part_files.sort(key=lambda item: (item[0], item[1].name))
 
             if len(disk_part_files) >= 1 and (len(disk_part_files) > 1 or len(siblings) > 1):
-                stitched_lines: List[str] = []
-                sources: List[str] = []
-                part_segments: List[Dict[str, Any]] = []
+                stitched_lines = []
+                sources = []
+                part_segments = []
                 total_p = max(len(disk_part_files), max(pn for pn, _ in disk_part_files))
                 for pn, ep in disk_part_files:
                     part_lines = ep.read_text(encoding="utf-8-sig", errors="replace").splitlines()
@@ -4050,9 +4088,12 @@ class MarkdownTagParserNode(BaseDagNode):
                 if stitched_lines:
                     return stitched_lines, sources, part_segments
 
-            # 2c. Fallback to in-memory multipart_bundle_state.exported_parts
+            # 2d. Fallback to in-memory multipart_bundle_state.exported_parts (ONLY matching bundle_id!)
             exported_parts = state.multipart_bundle_state.get("exported_parts", [])
-            if len(exported_parts) > 1:
+            if len(exported_parts) > 1 and (
+                not bundle_id
+                or str(state.multipart_bundle_state.get("bundle_id") or "") == bundle_id
+            ):
                 stitched_lines = []
                 sources = []
                 part_segments = []
@@ -4084,52 +4125,14 @@ class MarkdownTagParserNode(BaseDagNode):
                 if stitched_lines:
                     return stitched_lines, sources, part_segments
 
-            # 2d. Multi-part SQLite OCR document_lines stitch across all sibling bundle parts
-            # (guarantees Phase III AST IDE compiles the complete multi-part OCR capture straight
-            # from SQLite without needing local disk exports)
-            if len(siblings_by_part) > 1:
-                stitched_lines = []
-                sources = []
-                part_segments = []
-                sorted_pnos = sorted(siblings_by_part.keys())
-                total_p = max(len(sorted_pnos), max(sorted_pnos))
-                for pn in sorted_pnos:
-                    sib = siblings_by_part[pn]
-                    sib_pid = str(sib.get("id") or "")
-                    sib_fn = str(sib.get("source_file_name") or sib.get("name") or f"part{pn}.md")
-                    if not sib_pid or is_markdown_map_filename(sib_fn):
-                        continue
-                    sib_lines_map = db.get_document_lines(sib_pid)
-                    if not sib_lines_map:
-                        continue
-                    max_k = max(int(k) for k in sib_lines_map.keys())
-                    part_lines = [str((sib_lines_map.get(ln) or {}).get("text", "")) for ln in range(1, max_k + 1)]
-                    b_start = len(stitched_lines) + 1
-                    stitched_lines.extend(part_lines)
-                    b_end = len(stitched_lines)
-                    sources.append(f"db.document_lines[{sib_pid}] ({sib_fn}, 1..{max_k})")
-                    part_segments.append({
-                        "part_number": pn,
-                        "total_parts": total_p,
-                        "part_name": sib_fn,
-                        "project_id": sib_pid,
-                        "bundle_id": bundle_id,
-                        "export_path": "",
-                        "bundle_start_line": b_start,
-                        "bundle_end_line": b_end,
-                        "line_count": len(part_lines),
-                    })
-                if stitched_lines:
-                    return stitched_lines, sources, part_segments
-
-        # Active in-memory state.document_lines (ONLY when it belongs to the requested project_id!)
+        # Active in-memory state.document_lines (ONLY when it strictly belongs to the requested project_id!)
         active_db_proj = None
         try:
             active_db_proj = db.get_active_project()
         except Exception:
             active_db_proj = None
-        active_db_pid = str((active_db_proj or {}).get("id") or "")
-        if state.document_lines and (not project_id or not active_db_pid or project_id == active_db_pid):
+        active_db_pid = str((active_db_proj or {}).get("id") or state.get_current_project_id() or "")
+        if state.document_lines and (not project_id or (active_db_pid and project_id == active_db_pid)):
             max_k = max(int(k) for k in state.document_lines.keys())
             lines = []
             for ln in range(1, max_k + 1):

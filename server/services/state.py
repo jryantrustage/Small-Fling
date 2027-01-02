@@ -1159,7 +1159,22 @@ def finalize_wrapped_lines(line_numbers: Optional[List[int]] = None) -> Dict[int
                 "order_idx": ord_i,
             })
         if chunk_entries:
+            has_root_c = any(bool(e.get("is_root_chunk")) for e in chunk_entries)
+            ex_txt_c = str(existing) if existing is not None else ""
+            if not has_root_c and ex_txt_c.strip():
+                chunk_entries.insert(0, {
+                    "frame_id": "__existing_root__",
+                    "text": ex_txt_c,
+                    "visual_rows": [ex_txt_c],
+                    "is_root_chunk": True,
+                    "pd_from_parent": 0,
+                    "wrap_subpage": 0,
+                    "page_index": 0,
+                    "order_idx": -1,
+                })
             full_text, stitch_report = stitch_wrapped_page_chunks(chunk_entries)
+            if not has_root_c and ex_txt_c.strip() and len(full_text) + 4 < len(ex_txt_c):
+                full_text = ex_txt_c
             meta["wrap_stitch_report"] = stitch_report
             meta.pop("text", None)
             document_lines[ln] = MasterLine(full_text, **meta)
@@ -6547,8 +6562,17 @@ def export_project_markdown_to_disk(
                 break
     proj_info = proj_info or {}
 
-    if target_pid and target_pid != active_proj.get("id"):
-        lines_dict = db.get_document_lines(target_pid)
+    # ALWAYS prefer authoritative per-project SQLite document_lines when target_pid is known
+    # so switching active projects can NEVER export another project's in-memory `document_lines`
+    # into this bundle's disk `.md` file!
+    if target_pid:
+        db_lines_for_export = db.get_document_lines(target_pid)
+        if db_lines_for_export:
+            lines_dict = db_lines_for_export
+        elif target_pid == active_proj.get("id") and target_pid == get_current_project_id():
+            lines_dict = document_lines
+        else:
+            lines_dict = {}
     else:
         lines_dict = document_lines
 

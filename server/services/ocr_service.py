@@ -492,6 +492,13 @@ def call_minicpm_ollama_sync(
             connection_stats["last_connection_error"] = f"[Ollama {m}] {str(e)}"
             connection_stats["last_error_timestamp"] = datetime.now().isoformat()
             last_ex = e
+            is_server_err = isinstance(e, urllib.error.HTTPError) and int(getattr(e, "code", 0) or 0) >= 500
+            is_timeout_err = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
+            if is_server_err or is_timeout_err:
+                # Circuit-breaker: prevent stalling every captured frame when Ollama vision model is broken/500/timing out
+                _ollama_unreachable_until = time.perf_counter() + 180.0
+                connection_stats["ollama_available"] = False
+                break
     raise last_ex or RuntimeError("Ollama MiniCPM-V vision models failed")
 
 
@@ -1361,7 +1368,14 @@ async def _sequential_rescan_all_frames_task_impl(
     if not getattr(state, "_state_initialized", False):
         state.load_persisted_state()
 
-    frames_dict: Dict[str, Dict[str, Any]] = dict(state.captured_frames)
+    is_active_proj = bool(
+        not pid
+        or (state.get_current_project_id() and str(pid) == str(state.get_current_project_id()))
+    )
+
+    # STRICT PROJECT ISOLATION: when `pid` is specified, load frames EXCLUSIVELY from SQLite
+    # `db.get_frames(pid)` so frames from another active project can NEVER contaminate `pid`!
+    frames_dict: Dict[str, Dict[str, Any]] = {}
     if pid:
         try:
             for f in db.get_frames(pid):
@@ -1370,6 +1384,10 @@ async def _sequential_rescan_all_frames_task_impl(
                     frames_dict[fid] = f
         except Exception as e:
             print(f"[sequential_rescan] db.get_frames note: {e}")
+        if not frames_dict and is_active_proj and state.captured_frames:
+            frames_dict = dict(state.captured_frames)
+    else:
+        frames_dict = dict(state.captured_frames)
 
     if frame_ids:
         target_fids = set(str(x) for x in frame_ids)
@@ -1377,7 +1395,7 @@ async def _sequential_rescan_all_frames_task_impl(
     else:
         frames_list = list(frames_dict.values())
 
-    if not frames_list:
+    if not frames_list and not pid:
         for p in sorted(state.FRAMES_DIR.glob("frame_*.png"), key=lambda x: x.stat().st_mtime):
             if not p.name.startswith(("test_", "raw_", "temp_", "crop_", "scratch_")):
                 frames_list.append({"frame_id": p.stem, "filename": p.name})
@@ -1402,8 +1420,98 @@ async def _sequential_rescan_all_frames_task_impl(
             "total_frames": 0
         }
 
-    if clear_existing:
-        state.document_lines.clear()
+    # Project-isolated document_lines workspace: mutate `state.document_lines` ONLY when `is_active_proj`;
+    # for background / cross-project G4 OCR, keep an isolated `target_doc_lines` dict + `local_wrap_chunks`
+    # so concurrent capture/UI on the active project is NEVER disturbed or polluted!
+    if is_active_proj:
+        if clear_existing:
+            state.document_lines.clear()
+            if pid:
+                try:
+                    db.clear_document_lines(pid)
+                except Exception:
+                    pass
+        target_doc_lines: Dict[int, Any] = state.document_lines
+    else:
+        if clear_existing and pid:
+            try:
+                db.clear_document_lines(pid)
+            except Exception:
+                pass
+            target_doc_lines = {}
+        elif pid:
+            raw_db_dl = db.get_document_lines(pid) or {}
+            target_doc_lines = {
+                int(k): state.MasterLine(
+                    str(v.get("text") or ""),
+                    **{mk: mv for mk, mv in v.items() if mk != "text"},
+                )
+                if isinstance(v, dict)
+                else state.MasterLine(str(v), line_number=int(k))
+                for k, v in raw_db_dl.items()
+            }
+        else:
+            target_doc_lines = {}
+    local_wrap_chunks: Dict[int, List[Dict[str, Any]]] = {}
+
+    def _record_local_wrap_chunk(
+        ln_w: int,
+        fid_w: str,
+        txt_w: str,
+        *,
+        is_root: bool,
+        page_idx_w: Optional[int],
+        vrows_w: Optional[List[str]],
+        wt_w: Optional[Dict[str, Any]],
+        extra_w: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if is_active_proj:
+            state.append_wrapped_continuation_line(
+                ln_w,
+                fid_w,
+                txt_w,
+                is_root_chunk=is_root,
+                page_index=page_idx_w,
+                visual_rows=vrows_w,
+                wrap_telemetry=wt_w,
+                defer_stitch=True,
+                **(extra_w or {}),
+            )
+            return
+        ln_i = int(ln_w)
+        if is_root:
+            local_wrap_chunks[ln_i] = []
+        arr = local_wrap_chunks.setdefault(ln_i, [])
+        clean_vrows = None
+        if isinstance(vrows_w, list):
+            raw_vr = [str(r) for r in vrows_w if str(r).strip()]
+            if raw_vr:
+                clean_vrows = [
+                    ((r.rstrip() if (ri == 0 and is_root) else r.strip()) + (" " if r.endswith(" ") else ""))
+                    for ri, r in enumerate(raw_vr)
+                ]
+        wt_d = wt_w if isinstance(wt_w, dict) else {}
+        arr.append({
+            "frame_id": str(fid_w or f"page_{page_idx_w or 0}"),
+            "text": str(txt_w or ""),
+            "visual_rows": clean_vrows,
+            "is_root_chunk": bool(is_root),
+            "pd_from_parent": int(wt_d.get("pd_from_parent") or 0),
+            "wrap_subpage": int(wt_d.get("wrap_subpage") or 0),
+            "page_index": int(page_idx_w or 0),
+            "order_idx": len(arr),
+        })
+        if is_root or ln_i not in target_doc_lines:
+            meta_loc = dict(extra_w or {})
+            meta_loc.update({
+                "line_number": ln_i,
+                "is_wrapped": True,
+                "status": "verified",
+                "frame_id": str(fid_w or ""),
+                "page_index": page_idx_w,
+            })
+            meta_loc.pop("text", None)
+            target_doc_lines[ln_i] = state.MasterLine(str(txt_w or ""), **meta_loc)
 
     now_rescan_mono = time.monotonic()
     state.sequential_rescan_progress = {
@@ -1620,14 +1728,14 @@ async def _sequential_rescan_all_frames_task_impl(
                 if lead_cont and lead_cont.get("line_number") and lead_cont.get("text"):
                     _lead_ln = int(lead_cont["line_number"])
                     deferred_wrapped_lines.add(_lead_ln)
-                    state.append_wrapped_continuation_line(
+                    _record_local_wrap_chunk(
                         _lead_ln,
                         fid,
                         lead_cont["text"],
-                        is_root_chunk=False,
-                        page_index=finfo.get("page_index"),
-                        visual_rows=(lead_cont.get("visual_row_texts") if isinstance(lead_cont.get("visual_row_texts"), list) else None),
-                        defer_stitch=True,
+                        is_root=False,
+                        page_idx_w=finfo.get("page_index"),
+                        vrows_w=(lead_cont.get("visual_row_texts") if isinstance(lead_cont.get("visual_row_texts"), list) else None),
+                        wt_w=None,
                     )
 
                 eff_wt_for_stitch = (
@@ -1644,39 +1752,40 @@ async def _sequential_rescan_all_frames_task_impl(
                     item_vrows = l_item.get("visual_row_texts") if isinstance(l_item.get("visual_row_texts"), list) else None
                     if l_item.get("is_wrapped_continuation"):
                         deferred_wrapped_lines.add(int(ln))
-                        state.append_wrapped_continuation_line(
+                        _record_local_wrap_chunk(
                             ln,
                             fid,
                             final_txt,
-                            is_root_chunk=False,
-                            page_index=finfo.get("page_index"),
-                            visual_rows=item_vrows,
-                            wrap_telemetry=eff_wt_for_stitch,
-                            confidence=l_item.get("confidence", 0.99),
-                            defer_stitch=True,
+                            is_root=False,
+                            page_idx_w=finfo.get("page_index"),
+                            vrows_w=item_vrows,
+                            wt_w=eff_wt_for_stitch,
+                            extra_w={"confidence": l_item.get("confidence", 0.99)},
                         )
                         continue
                     if l_item.get("is_wrapped") and not blank_locked:
-                        existing_w = state.document_lines.get(ln)
+                        existing_w = target_doc_lines.get(ln)
                         ex_w_meta = getattr(existing_w, "meta", {}) if (existing_w and hasattr(existing_w, "meta")) else {}
                         cur_map_locked_w = bool(l_item.get("map_locked", False))
                         cur_in_pill_w = False if cur_map_locked_w else bool(l_item.get("in_offline_pill_zone", False))
                         finfo_bl_w = int(finfo.get("bottom_line") or 0)
                         past_frame_span_w = bool(finfo_bl_w > 0 and ln > finfo_bl_w)
-                        # Never let an offline-pill-occluded or past-bottom-span peek overwrite an existing clean line
-                        # (even if `existing_w` was loaded from SQLite where `is_wrapped` metadata wasn't persisted)!
-                        if (
+                        # Never let a stale bottom-clipped peek overwrite a CLEAN frame already scanned in THIS pass,
+                        # EXCEPT always keep an `is_root=True` chunk in `local_wrap_chunks` so any `lead_cont`
+                        # top-wrap tail from Frame N+1 stitches cleanly onto the root instead of overwriting it!
+                        _skip_root_override = bool(
                             not cur_map_locked_w
                             and existing_w is not None
                             and str(existing_w).strip()
                             and (cur_in_pill_w or past_frame_span_w)
                             and not ex_w_meta.get("in_offline_pill_zone", False)
-                            and len(str(existing_w)) >= len(final_txt) - 6
-                        ):
-                            continue
+                            and len(str(existing_w)) > len(final_txt) + 6
+                        )
+                        _root_txt_to_rec = str(existing_w) if _skip_root_override else final_txt
+                        _root_vrows_to_rec = ([str(existing_w)] if _skip_root_override else item_vrows)
                         wrap_extra: Dict[str, Any] = {
                             "confidence": l_item.get("confidence", 0.99),
-                            "in_offline_pill_zone": cur_in_pill_w,
+                            "in_offline_pill_zone": False if _skip_root_override else cur_in_pill_w,
                             "wrapped_line_count": int(l_item.get("wrapped_line_count") or len(item_vrows or [1])),
                         }
                         if l_item.get("y_top") is not None:
@@ -1686,32 +1795,31 @@ async def _sequential_rescan_all_frames_task_impl(
                         if l_item.get("est_monospace_chars") is not None:
                             wrap_extra["est_monospace_chars"] = float(l_item.get("est_monospace_chars"))
                         deferred_wrapped_lines.add(int(ln))
-                        state.append_wrapped_continuation_line(
+                        _record_local_wrap_chunk(
                             ln,
                             fid,
-                            final_txt,
-                            is_root_chunk=True,
-                            page_index=finfo.get("page_index"),
-                            visual_rows=item_vrows,
-                            wrap_telemetry=None,
-                            defer_stitch=True,
-                            **wrap_extra,
+                            _root_txt_to_rec,
+                            is_root=True,
+                            page_idx_w=finfo.get("page_index"),
+                            vrows_w=_root_vrows_to_rec,
+                            wt_w=None,
+                            extra_w=wrap_extra,
                         )
                         continue
-                    existing = state.document_lines.get(ln)
+                    existing = target_doc_lines.get(ln)
                     meta = getattr(existing, "meta", {}).copy() if (existing and hasattr(existing, "meta")) else (dict(existing) if isinstance(existing, dict) else {})
                     cur_map_locked = bool(l_item.get("map_locked", False))
                     cur_in_pill = False if cur_map_locked else bool(l_item.get("in_offline_pill_zone", False))
                     finfo_bl = int(finfo.get("bottom_line") or 0)
                     past_frame_span = bool(finfo_bl > 0 and ln > finfo_bl)
-                    # Never let an offline-pill-occluded or clipped non-wrapped bottom row overwrite a clean or full wrapped line,
-                    # and never let raw OCR overwrite a canonical `_map.md`-locked wrapper line!
+                    # Never let an offline-pill-occluded or clipped non-wrapped bottom row overwrite a clean frame
+                    # ALREADY scanned in this rescan pass (`meta.get("overwritten")`), and never overwrite canonical `_map.md`-locked wrapper lines!
                     if not cur_map_locked and existing is not None and str(existing).strip():
                         if meta.get("map_locked"):
                             continue
-                        if (cur_in_pill or past_frame_span) and not meta.get("in_offline_pill_zone", False):
+                        if (cur_in_pill or past_frame_span) and meta.get("overwritten") and not meta.get("in_offline_pill_zone", False):
                             continue
-                        if meta.get("is_wrapped") and not l_item.get("is_wrapped") and len(str(existing)) > len(final_txt) + 4:
+                        if meta.get("is_wrapped") and meta.get("overwritten") and not l_item.get("is_wrapped") and len(str(existing)) > len(final_txt) + 4:
                             continue
                     meta.update({
                         "line_number": ln,
@@ -1738,12 +1846,12 @@ async def _sequential_rescan_all_frames_task_impl(
                         meta["is_wrapped"] = False if blank_locked else l_item.get("is_wrapped")
                     if l_item.get("wrapped_line_count") is not None:
                         meta["wrapped_line_count"] = 1 if blank_locked else l_item.get("wrapped_line_count")
-                    state.document_lines[ln] = state.MasterLine(
+                    target_doc_lines[ln] = state.MasterLine(
                         final_txt,
                         **meta
                     )
 
-                if fid in state.captured_frames:
+                if is_active_proj and fid in state.captured_frames:
                     state.captured_frames[fid].update({
                         "top_line": top_l,
                         "bottom_line": bot_l,
@@ -1806,7 +1914,7 @@ async def _sequential_rescan_all_frames_task_impl(
                     bfo_node.update({
                         "frames_processed": idx + 1,
                         "total_frames": total_frames,
-                        "total_verified_lines": len(state.document_lines),
+                        "total_verified_lines": len(target_doc_lines),
                         "progress_percent": pct_done,
                         "telemetry_insight": rescan_status_msg,
                     })
@@ -1814,9 +1922,29 @@ async def _sequential_rescan_all_frames_task_impl(
                 if isinstance(g4_grp, dict) and g4_grp.get("status") in ("active", "running"):
                     g4_grp["progress"] = {
                         "percent": max(5, min(65, int(round(5 + 0.60 * pct_done)))),
-                        "stage": f"G4.1 · OCR Scan {idx + 1}/{total_frames} ({pct_done:.0f}% · {len(state.document_lines):,} lines)...",
+                        "stage": f"G4.1 · OCR Scan {idx + 1}/{total_frames} ({pct_done:.0f}% · {len(target_doc_lines):,} lines)...",
                         "status": "running",
                     }
+
+                # Incremental crash-safe SQLite checkpoint + stdout progress every 50 frames
+                if processed_count % 50 == 0 and pid and target_doc_lines:
+                    print(
+                        f"[sequential_rescan] {pid}: {processed_count}/{total_frames} frames "
+                        f"({pct_done:.1f}% · {len(target_doc_lines):,} lines · L{top_l}..{bot_l})",
+                        flush=True,
+                    )
+                    try:
+                        _ckpt_payload = {
+                            int(ln_k): (
+                                val_k.to_dict()
+                                if hasattr(val_k, "to_dict")
+                                else (val_k if isinstance(val_k, dict) else {"line_number": int(ln_k), "text": str(val_k), "confidence": 1.0, "verified": True})
+                            )
+                            for ln_k, val_k in target_doc_lines.items()
+                        }
+                        await asyncio.to_thread(db.save_document_lines, pid, _ckpt_payload)
+                    except Exception:
+                        pass
 
                 state.update_headless_telemetry_session(
                     top_line=top_l,
@@ -1877,20 +2005,71 @@ async def _sequential_rescan_all_frames_task_impl(
                 except Exception:
                     pass
         else:
-            if deferred_wrapped_lines:
-                await asyncio.to_thread(
-                    state.finalize_wrapped_lines,
-                    sorted(deferred_wrapped_lines),
-                )
-            await asyncio.to_thread(state.save_persisted_state)
-            await asyncio.to_thread(state.assemble_and_save_reconstructed_markdown)
+            if is_active_proj:
+                if deferred_wrapped_lines:
+                    await asyncio.to_thread(
+                        state.finalize_wrapped_lines,
+                        sorted(deferred_wrapped_lines),
+                    )
+                await asyncio.to_thread(state.save_persisted_state)
+                await asyncio.to_thread(state.assemble_and_save_reconstructed_markdown)
+            else:
+                if deferred_wrapped_lines and local_wrap_chunks:
+                    from services.wrap_gutter_stamp_service import stitch_wrapped_page_chunks
+
+                    def _finalize_local_wraps() -> None:
+                        for ln_w in sorted(deferred_wrapped_lines):
+                            entries_w = list(local_wrap_chunks.get(int(ln_w)) or [])
+                            if not entries_w:
+                                continue
+                            ex_l = target_doc_lines.get(int(ln_w))
+                            ex_txt = str(ex_l) if ex_l is not None else ""
+                            has_root_entry = any(bool(e.get("is_root_chunk")) for e in entries_w)
+                            # CRITICAL (Fix #33): NEVER let an orphan top-wrap tail (`is_root_chunk=False`, e.g. from a
+                            # partial `frame_ids` rescan or Frame N+1 without Frame N) overwrite an existing root line!
+                            if not has_root_entry and ex_txt.strip():
+                                entries_w.insert(0, {
+                                    "frame_id": "__existing_root__",
+                                    "text": ex_txt,
+                                    "visual_rows": [ex_txt],
+                                    "is_root_chunk": True,
+                                    "pd_from_parent": 0,
+                                    "wrap_subpage": 0,
+                                    "page_index": 0,
+                                    "order_idx": -1,
+                                })
+                            if len(entries_w) == 1 and entries_w[0].get("text"):
+                                full_t = str(entries_w[0]["text"])
+                            else:
+                                full_t, _ = stitch_wrapped_page_chunks(entries_w)
+                            if not has_root_entry and ex_txt.strip() and len(full_t) + 4 < len(ex_txt):
+                                full_t = ex_txt
+                            ex_meta = dict(ex_l.meta) if (ex_l is not None and hasattr(ex_l, "meta")) else {"line_number": int(ln_w)}
+                            ex_meta.pop("text", None)
+                            target_doc_lines[int(ln_w)] = state.MasterLine(full_t, **ex_meta)
+
+                    await asyncio.to_thread(_finalize_local_wraps)
+                if pid:
+                    db_payload = {
+                        int(ln_k): (
+                            val_k.to_dict()
+                            if hasattr(val_k, "to_dict")
+                            else (val_k if isinstance(val_k, dict) else {"line_number": int(ln_k), "text": str(val_k), "confidence": 1.0, "verified": True})
+                        )
+                        for ln_k, val_k in target_doc_lines.items()
+                    }
+                    await asyncio.to_thread(db.save_document_lines, pid, db_payload)
+                    try:
+                        await asyncio.to_thread(state.export_project_markdown_to_disk, pid)
+                    except Exception:
+                        pass
 
             summary = state.complete_headless_telemetry_session(
                 status="CANCELLED" if was_cancelled else "COMPLETED",
                 message=(
                     f"Sequential Rescan Cancelled after {processed_count} frame(s)."
                     if was_cancelled
-                    else f"🎉 Headless Sequential Rescan Complete: {processed_count} frames processed, {len(state.document_lines)} total lines verified."
+                    else f"🎉 Headless Sequential Rescan Complete: {processed_count} frames processed, {len(target_doc_lines)} total lines verified."
                 )
             )
 
@@ -1899,27 +2078,28 @@ async def _sequential_rescan_all_frames_task_impl(
                     "type": "rescan_all_frames_complete",
                     "status": "cancelled" if was_cancelled else "success",
                     "total_frames_processed": processed_count,
-                    "total_verified_lines": len(state.document_lines),
-                    "min_line": min(state.document_lines.keys()) if state.document_lines else 0,
-                    "max_line": max(state.document_lines.keys()) if state.document_lines else 0
+                    "total_verified_lines": len(target_doc_lines),
+                    "min_line": min(target_doc_lines.keys()) if target_doc_lines else 0,
+                    "max_line": max(target_doc_lines.keys()) if target_doc_lines else 0
                 })
                 await state.ws_manager.broadcast({
                     "type": "headless_telemetry_complete",
                     "telemetry": summary
                 })
-                await state.ws_manager.broadcast({
-                    "type": "document_updated",
-                    "data": _doc_payload()
-                })
+                if is_active_proj:
+                    await state.ws_manager.broadcast({
+                        "type": "document_updated",
+                        "data": _doc_payload()
+                    })
 
     return {
         "status": "success",
         "message": f"Successfully completed sequential rescan on {processed_count} frame(s)",
         "frames_processed": processed_count,
         "total_lines_rescanned": total_lines_rescanned,
-        "total_document_lines": len(state.document_lines),
-        "min_line": min(state.document_lines.keys()) if state.document_lines else 0,
-        "max_line": max(state.document_lines.keys()) if state.document_lines else 0
+        "total_document_lines": len(target_doc_lines),
+        "min_line": min(target_doc_lines.keys()) if target_doc_lines else 0,
+        "max_line": max(target_doc_lines.keys()) if target_doc_lines else 0
     }
 
 

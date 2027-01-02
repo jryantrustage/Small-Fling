@@ -49,18 +49,24 @@ async def execute_gutter_gap_backtrack(
     navigate_to_target_fn: Callable[..., Awaitable[Dict[str, Any]]],
     dispatch_page_up_fn: Optional[Callable[[int], Awaitable[None]]] = None,
     actions_log: Optional[List[str]] = None,
+    was_in_wrap: bool = False,
 ) -> Dict[str, Any]:
     """
     Closed-loop zero-skip backtrack for skipped gutter lines (`cur_top > frontier_line + 1`).
 
     Uses caret-aware Up-Arrow bursts (and PageUp for large multi-screen skips), gentle
-    Down-Arrow trim if it overshoots upward, and escalates to `navigate_to_target_top_line`
-    if needed. Strictly verifies `0 < rep_top <= frontier_line + 1` before succeeding.
+    Down-Arrow trim if it overshoots upward (or backs into a 0-gutter wrapped tail when
+    `was_in_wrap=True`), and escalates to `navigate_to_target_top_line` if needed (never
+    rewinding above `frontier_line` via Ctrl+Home when exiting a wrapped line).
+    Strictly verifies `_is_zero_gap_valid` (`0 < rep_top <= frontier_line + 1` AND
+    `rep_bot > frontier_line`) before succeeding.
     """
     t0 = time.perf_counter()
     gap_lo = frontier_line + 1
     gap_hi = max(gap_lo, cur_top - 1)
-    rep_target = max(1, frontier_line + 1 - max(0, int(target_overlap)))
+    # When exiting a multi-page wrapped line (`was_in_wrap=True`), aim strictly for `frontier_line + 1`
+    # (never `frontier_line - target_overlap`, which lies 40+ wrapped pages above!).
+    rep_target = (frontier_line + 1) if was_in_wrap else max(1, frontier_line + 1 - max(0, int(target_overlap)))
     rep_top, rep_sbot, rep_bot = int(cur_top), int(cur_safe_bot), int(cur_bot)
     rep_snap, rep_img, rep_probe = cur_snap, cur_img, cur_probe
     rep_caret = str((rep_probe or {}).get("caret_zone") or caret_pos or "bottom")
@@ -104,7 +110,17 @@ async def execute_gutter_gap_backtrack(
             break
         attempts_used = att
 
-        if rep_top > frontier_line + 1 or rep_top <= 0:
+        if rep_top <= 0 and was_in_wrap:
+            # Backed upward into the 0-gutter tail of the long wrapped line (`frontier_line`)!
+            # Reverse GENTLY DOWNWARD so we step right back out onto `frontier_line + 1` instead of
+            # climbing 40+ pages further up into the wrapped blob!
+            step_dn_wrap = 8 if rep_caret == "top" else 5
+            if rep_caret == "top":
+                step_dn_wrap = max(8, min(eff_vr + 4, 24))
+            await dispatch_arrows_fn(step_dn_wrap)
+            rep_caret = "bottom"
+            rep_caret_idx = None
+        elif rep_top > frontier_line + 1 or rep_top <= 0:
             lines_up = max(1, (rep_top - rep_target) if rep_top > 0 else max(4, gap_hi - gap_lo + 2))
             gmap_r = (rep_probe or {}).get("gutter_map") or []
             avg_rpl = 1.05
@@ -119,7 +135,7 @@ async def execute_gutter_gap_backtrack(
                     ),
                 )
             vis_up = max(1, int(round(lines_up * avg_rpl)))
-            if use_page_up_for_large_gaps and dispatch_page_up_fn is not None and lines_up > eff_vr * 2:
+            if use_page_up_for_large_gaps and dispatch_page_up_fn is not None and lines_up > eff_vr * 2 and not was_in_wrap:
                 pg_ups = max(1, min(6, lines_up // max(12, eff_vr)))
                 await dispatch_page_up_fn(pg_ups)
                 page_ups_used += pg_ups
@@ -134,7 +150,8 @@ async def execute_gutter_gap_backtrack(
                     up_trav = max(0, eff_vr // 2)
                 else:
                     up_trav = 0
-                step_up = max(1, min(70, vis_up + up_trav))
+                step_cap = 26 if was_in_wrap else 70
+                step_up = max(1, min(step_cap, vis_up + up_trav))
                 await dispatch_arrows_fn(-step_up)
                 up_arrows_total += step_up
                 rep_caret = "top"
@@ -177,7 +194,9 @@ async def execute_gutter_gap_backtrack(
         rep_snap, rep_img, rep_probe, rep_top, rep_sbot, rep_bot, rep_caret = last_valid_snapshot
         repositioned_ok = True
 
-    if not repositioned_ok:
+    # NEVER escalate to Ctrl+Home / `navigate_to_target_fn` when exiting a wrapped line
+    # (`was_in_wrap=True`), because jumping back to Line 1 discards 40+ pages of wrapped progress!
+    if not repositioned_ok and not was_in_wrap:
         escalated_target_nav = True
         nav_r = await navigate_to_target_fn(
             target_top=rep_target,
@@ -204,9 +223,9 @@ async def execute_gutter_gap_backtrack(
                 rep_bot = int(rep_probe.get("bottom_line") or rep_sbot)
                 if rep_probe.get("caret_zone"):
                     rep_caret = str(rep_probe["caret_zone"])
-                repositioned_ok = bool(rep_top > 0 and rep_top <= frontier_line + 1)
+                repositioned_ok = _is_zero_gap_valid(rep_top, rep_sbot, rep_bot)
 
-    recovered = bool(repositioned_ok and rep_top > 0 and rep_top <= frontier_line + 1)
+    recovered = bool(repositioned_ok and _is_zero_gap_valid(rep_top, rep_sbot, rep_bot))
     dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
     if recovered:
         msg = (

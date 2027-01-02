@@ -98,12 +98,17 @@ def query_visual_model(
         payload.pop("format", None)
 
     try:
-        res = requests.post(OLLAMA_GENERATE_API, json=payload, timeout=timeout_s).json()
+        resp = requests.post(OLLAMA_GENERATE_API, json=payload, timeout=timeout_s)
+        if resp.status_code >= 500:
+            _OLLAMA_BACKOFF_UNTIL = time.monotonic() + 180.0
+            print(f"[VisualModel] HTTP {resp.status_code} on {model_name} — backing off 180s")
+            return ""
+        res = resp.json()
         return res.get("response", "").strip()
     except Exception as e:
-        # Avoid hammering an unresponsive/offline Ollama daemon every few seconds
-        _OLLAMA_BACKOFF_UNTIL = time.monotonic() + 25.0
-        print(f"[VisualModel] Query error on {model_name}: {e}")
+        # Avoid hammering an unresponsive/offline/500-failing Ollama daemon every few seconds
+        _OLLAMA_BACKOFF_UNTIL = time.monotonic() + 180.0
+        print(f"[VisualModel] Query error on {model_name} (backing off 180s): {e}")
         return ""
 
 

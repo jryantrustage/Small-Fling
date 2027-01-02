@@ -56,26 +56,51 @@ class ResetHomeNode(BaseDagNode):
         detected_first = 0
 
         # Execute up to 3 focused attempts to return to Line 1
+        from services.adb_service import run_adb_shell, get_display_dimensions
+        from services.map_ocr_engine import probe_map_gutter_bounds_fast
+
         for attempt in range(1, 4):
+            # Always dismiss any floating Android spellcheck/context popup (`Ethnicity details / Add to dictionary`)
+            # with Escape BEFORE focusing or sending Ctrl+Home, because Android PopupWindow swallows Ctrl+Home!
             try:
-                from services.adb_service import ensure_editor_content_focused
-                await ensure_editor_content_focused(serial, disp_id)
+                await run_adb_shell(f"input -d {disp_id} keyevent 111", serial)
+                await asyncio.sleep(0.12)
             except Exception:
                 pass
+            if attempt == 1:
+                try:
+                    from services.adb_service import ensure_editor_content_focused
+                    await ensure_editor_content_focused(serial, disp_id)
+                except Exception:
+                    pass
+                # Dismiss spellcheck popup again in case focus tap landed on a red-underlined identifier!
+                try:
+                    await run_adb_shell(f"input -d {disp_id} keyevent 111", serial)
+                except Exception:
+                    pass
+            else:
+                # On retry attempts, tap the empty far-right editor margin (avoids tapping red-underlined code tokens!)
+                try:
+                    dw, dh = await get_display_dimensions(serial, disp_id)
+                    await run_adb_shell(f"input -d {disp_id} tap {int(dw * 0.88)} {int(dh * 0.50)}", serial)
+                    await asyncio.sleep(0.15)
+                    await run_adb_shell(f"input -d {disp_id} keyevent 111", serial)
+                except Exception:
+                    pass
             await dismiss_keyboard(serial, disp_id)
             await asyncio.sleep(0.15)
 
             # Pure HID Ctrl+Home: directly navigates to Line 1
             await send_hid_keycombination(113, 122, serial=serial, caller_node="reset_home")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.55)
             await dismiss_keyboard(serial, disp_id)
 
             dpi_factor, active_dpi = await fetch_current_display_dpi_factor(serial, disp_id)
             blackboard.dpi_factor = dpi_factor
             blackboard.active_dpi = active_dpi
 
-            # Allow scroll convergence
-            for sample_idx in range(6):
+            # Allow scroll convergence using fast 150ms gutter probe first (avoids 54x slow full-frame OCR stalls!)
+            for sample_idx in range(5):
                 await asyncio.sleep(0.35)
                 snap = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
                 if snap:
@@ -85,26 +110,21 @@ class ResetHomeNode(BaseDagNode):
                     blackboard.current_image_bytes = snap
                     blackboard.latest_frame_bytes = snap
 
-                    is_verified, detected_first = await state.verify_first_line_in_process(calib, dpi_factor=dpi_factor)
-                    if not is_verified:
-                        top_detected = await state.detect_top_line_in_process(calib, dpi_factor=dpi_factor)
-                        if top_detected == 1 or (0 < top_detected <= 2):
+                    fast_p = await asyncio.to_thread(probe_map_gutter_bounds_fast, str(calib), 0, "", f"reset_home_{attempt}_{sample_idx}", 1)
+                    fast_top = int((fast_p or {}).get("top_line") or 0)
+                    fast_cnt = int((fast_p or {}).get("visible_gutter_rows_count") or len((fast_p or {}).get("gutter_map") or []))
+                    if fast_cnt >= 1 and fast_top > 0:
+                        detected_first = fast_top
+                        if 1 <= fast_top <= 2:
                             is_verified, detected_first = True, 1
-                    if not is_verified:
-                        try:
-                            scan_res = await state.scan_image_in_process(calib)
-                            top_scan = scan_res.get("top_line")
-                            if top_scan == 1 or (top_scan and 0 < top_scan <= 2):
-                                is_verified, detected_first = True, 1
-                            elif any(l.get("line_number") == 1 for l in scan_res.get("lines", [])):
-                                is_verified, detected_first = True, 1
-                            elif any(l.get("text", "").strip().startswith("#") for l in scan_res.get("lines", [])[:3]):
-                                is_verified, detected_first = True, 1
-                        except Exception:
-                            pass
-
-                    if is_verified:
-                        break
+                            break
+                        if sample_idx >= 1 and fast_top > 10:
+                            # Clearly stuck far from Line 1 -> retry Ctrl+Home immediately instead of looping 6 samples!
+                            break
+                    elif sample_idx == 4:
+                        is_verified, detected_first = await state.verify_first_line_in_process(calib, dpi_factor=dpi_factor)
+                        if is_verified:
+                            break
 
             if is_verified:
                 break

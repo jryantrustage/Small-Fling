@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -80,6 +81,10 @@ from services.session_manager import (
 )
 
 logger = logging.getLogger("rehydrate")
+
+# Serializes read-modify-write updates to SQLite `projects.codescan_index` across concurrent
+# `FileVerificationSwarmCoordinator` file workers (prevents lost updates under max_concurrency > 1).
+_CODESCAN_INDEX_SYNC_LOCK = threading.Lock()
 
 
 def _sanitize_sandbox_rel_path(rel_path: str) -> str:
@@ -297,24 +302,30 @@ def _run_file_ocr_agent_sync(
     covering_frames.sort(key=lambda r: (int(r.get("page_index") or 0), int(r.get("top_line") or 0)))
     covering_fids = [str(f.get("frame_id") or "") for f in covering_frames if f.get("frame_id")]
 
-    # Collect currently verified lines from state.document_lines or SQLite document_lines
+    # Collect currently verified lines from state.document_lines (ONLY if project_id matches active project!)
+    # or strictly from SQLite `db.get_document_lines(project_id)` to guarantee 0 cross-project line bleed!
+    is_active_proj = bool(
+        not project_id
+        or (state.get_current_project_id() and str(project_id) == str(state.get_current_project_id()))
+    )
     line_map: Dict[int, str] = {}
     line_diagnostics: Dict[int, Dict[str, Any]] = {}
-    for ln in range(lo, hi + 1):
-        if ln in state.document_lines:
-            dl_entry = state.document_lines[ln]
-            line_map[ln] = _doc_line_text(dl_entry)
-            dl_meta = getattr(dl_entry, "meta", None) if hasattr(dl_entry, "meta") else (dl_entry if isinstance(dl_entry, dict) else None)
-            if isinstance(dl_meta, dict):
-                line_diagnostics[ln] = {
-                    "frame_id": str(dl_meta.get("frame_id") or ""),
-                    "y_top": int(dl_meta.get("y_top") or 0),
-                    "y_bottom": int(dl_meta.get("y_bottom") or 0),
-                    "confidence": float(dl_meta.get("confidence", 0.98) or 0.98),
-                    "est_monospace_chars": dl_meta.get("est_monospace_chars"),
-                    "in_offline_pill_zone": bool(dl_meta.get("in_offline_pill_zone", False)),
-                }
-    if len(line_map) < max(1, (end_ln - start_ln + 1)) and project_id:
+    if is_active_proj:
+        for ln in range(lo, hi + 1):
+            if ln in state.document_lines:
+                dl_entry = state.document_lines[ln]
+                line_map[ln] = _doc_line_text(dl_entry)
+                dl_meta = getattr(dl_entry, "meta", None) if hasattr(dl_entry, "meta") else (dl_entry if isinstance(dl_entry, dict) else None)
+                if isinstance(dl_meta, dict):
+                    line_diagnostics[ln] = {
+                        "frame_id": str(dl_meta.get("frame_id") or ""),
+                        "y_top": int(dl_meta.get("y_top") or 0),
+                        "y_bottom": int(dl_meta.get("y_bottom") or 0),
+                        "confidence": float(dl_meta.get("confidence", 0.98) or 0.98),
+                        "est_monospace_chars": dl_meta.get("est_monospace_chars"),
+                        "in_offline_pill_zone": bool(dl_meta.get("in_offline_pill_zone", False)),
+                    }
+    if (not is_active_proj or len(line_map) < max(1, (end_ln - start_ln + 1))) and project_id:
         try:
             db_lines = db.get_document_lines(project_id) or {}
             for ln in range(lo, hi + 1):
@@ -370,10 +381,10 @@ def _run_file_ocr_agent_sync(
     if force_rescan_frames:
         line_map.clear()
         line_diagnostics.clear()
-        # Clear stale wrapped chunks in `state.document_lines` for this file's span so multi-page
-        # wrapped lines rebuild cleanly from scratch in strict ascending page order!
-        for _clr_ln in range(lo, hi + 1):
-            state.document_lines.pop(_clr_ln, None)
+        # Clear stale wrapped chunks in `state.document_lines` ONLY when this is the active project!
+        if is_active_proj:
+            for _clr_ln in range(lo, hi + 1):
+                state.document_lines.pop(_clr_ln, None)
     if run_rapidocr_on_missing and covering_frames and (force_rescan_frames or expected_span == 0 or len(line_map) < expected_span):
         try:
             from services.part_fast_ocr_engine import scan_part_frame_fast
@@ -384,6 +395,7 @@ def _run_file_ocr_agent_sync(
         if scan_part_frame_fast is not None:
             eff_map_files = list(part_map_files or [map_file])
             line_occluded: Dict[int, bool] = {}
+            local_wrap_chunks: Dict[int, List[str]] = {}
             for cf in covering_frames:
                 fid = str(cf.get("frame_id") or "")
                 fn = str(cf.get("filename") or f"{fid}.png")
@@ -413,16 +425,22 @@ def _run_file_ocr_agent_sync(
                         lc_txt = str(lead_cont["text"]).strip()
                         lc_vrows = lead_cont.get("visual_row_texts") if isinstance(lead_cont.get("visual_row_texts"), list) else None
                         if lo <= lc_ln <= hi and lc_txt:
-                            stitched_lc = state.append_wrapped_continuation_line(
-                                lc_ln,
-                                fid,
-                                lc_txt,
-                                is_root_chunk=False,
-                                page_index=cf.get("page_index"),
-                                visual_rows=lc_vrows,
-                                defer_stitch=True,
-                            )
-                            new_lc_txt = str((stitched_lc or {}).get("text") or _doc_line_text(state.document_lines.get(lc_ln)))
+                            if is_active_proj:
+                                stitched_lc = state.append_wrapped_continuation_line(
+                                    lc_ln,
+                                    fid,
+                                    lc_txt,
+                                    is_root_chunk=False,
+                                    page_index=cf.get("page_index"),
+                                    visual_rows=lc_vrows,
+                                    defer_stitch=True,
+                                )
+                                new_lc_txt = str((stitched_lc or {}).get("text") or _doc_line_text(state.document_lines.get(lc_ln)))
+                            else:
+                                chunks = local_wrap_chunks.setdefault(lc_ln, [line_map[lc_ln]] if lc_ln in line_map and line_map[lc_ln].strip() else [])
+                                if not chunks or lc_txt not in chunks[-1]:
+                                    chunks.append(lc_txt)
+                                new_lc_txt = " ".join(c.strip() for c in chunks if c.strip())
                             if new_lc_txt:
                                 line_map[lc_ln] = new_lc_txt
                     for item in extracted:
@@ -436,17 +454,23 @@ def _run_file_ocr_agent_sync(
                         is_wrap_i = bool(item.get("is_wrapped"))
                         vrows_i = item.get("visual_row_texts") if isinstance(item.get("visual_row_texts"), list) else None
                         if ln_i > 0 and is_wrap_cont_i and txt_i.strip():
-                            stitched_w = state.append_wrapped_continuation_line(
-                                ln_i,
-                                fid,
-                                txt_i,
-                                is_root_chunk=False,
-                                page_index=cf.get("page_index"),
-                                visual_rows=vrows_i,
-                                wrap_telemetry=(cf.get("wrap_telemetry") if isinstance(cf.get("wrap_telemetry"), dict) else (ocr_out or {}).get("wrap_stamp")),
-                                defer_stitch=True,
-                            )
-                            new_w_txt = str((stitched_w or {}).get("text") or _doc_line_text(state.document_lines.get(ln_i)))
+                            if is_active_proj:
+                                stitched_w = state.append_wrapped_continuation_line(
+                                    ln_i,
+                                    fid,
+                                    txt_i,
+                                    is_root_chunk=False,
+                                    page_index=cf.get("page_index"),
+                                    visual_rows=vrows_i,
+                                    wrap_telemetry=(cf.get("wrap_telemetry") if isinstance(cf.get("wrap_telemetry"), dict) else (ocr_out or {}).get("wrap_stamp")),
+                                    defer_stitch=True,
+                                )
+                                new_w_txt = str((stitched_w or {}).get("text") or _doc_line_text(state.document_lines.get(ln_i)))
+                            else:
+                                chunks = local_wrap_chunks.setdefault(ln_i, [line_map[ln_i]] if ln_i in line_map and line_map[ln_i].strip() else [])
+                                if not chunks or txt_i.strip() not in chunks[-1]:
+                                    chunks.append(txt_i.strip())
+                                new_w_txt = " ".join(c.strip() for c in chunks if c.strip())
                             if lo <= ln_i <= hi and new_w_txt:
                                 line_map[ln_i] = new_w_txt
                                 line_occluded[ln_i] = False
@@ -458,9 +482,13 @@ def _run_file_ocr_agent_sync(
                             prev_occ = line_occluded.get(ln_i, False)
                             prev_len = len(line_map.get(ln_i, ""))
                             prev_is_wrap = bool(
-                                ln_i in state.document_lines
-                                and hasattr(state.document_lines[ln_i], "meta")
-                                and state.document_lines[ln_i].meta.get("is_wrapped")
+                                (
+                                    is_active_proj
+                                    and ln_i in state.document_lines
+                                    and hasattr(state.document_lines[ln_i], "meta")
+                                    and state.document_lines[ln_i].meta.get("is_wrapped")
+                                )
+                                or (not is_active_proj and ln_i in local_wrap_chunks)
                             )
                             prev_in_span = bool((line_diagnostics.get(ln_i) or {}).get("in_frame_span", True))
                             cf_tl = int(cf.get("top_line") or 0)
@@ -483,30 +511,35 @@ def _run_file_ocr_agent_sync(
                             )
                             if lo <= ln_i <= hi and should_take:
                                 if is_wrap_i:
-                                    stitched_root = state.append_wrapped_continuation_line(
-                                        ln_i,
-                                        fid,
-                                        txt_i,
-                                        is_root_chunk=True,
-                                        page_index=cf.get("page_index"),
-                                        visual_rows=vrows_i,
-                                        confidence=float(item.get("confidence", 0.98) or 0.98),
-                                        in_offline_pill_zone=is_occ,
-                                        defer_stitch=True,
-                                    )
-                                    eff_txt_w = str((stitched_root or {}).get("text") or txt_i)
+                                    if is_active_proj:
+                                        stitched_root = state.append_wrapped_continuation_line(
+                                            ln_i,
+                                            fid,
+                                            txt_i,
+                                            is_root_chunk=True,
+                                            page_index=cf.get("page_index"),
+                                            visual_rows=vrows_i,
+                                            confidence=float(item.get("confidence", 0.98) or 0.98),
+                                            in_offline_pill_zone=is_occ,
+                                            defer_stitch=True,
+                                        )
+                                        eff_txt_w = str((stitched_root or {}).get("text") or txt_i)
+                                    else:
+                                        local_wrap_chunks[ln_i] = [txt_i]
+                                        eff_txt_w = txt_i
                                 else:
                                     eff_txt_w = txt_i
-                                    state.document_lines[ln_i] = state.MasterLine(
-                                        txt_i,
-                                        line_number=ln_i,
-                                        gutter_number=ln_i,
-                                        confidence=float(item.get("confidence", 0.98) or 0.98),
-                                        frame_id=fid,
-                                        page_index=cf.get("page_index"),
-                                        visual_row_texts=vrows_i,
-                                        status="verified",
-                                    )
+                                    if is_active_proj:
+                                        state.document_lines[ln_i] = state.MasterLine(
+                                            txt_i,
+                                            line_number=ln_i,
+                                            gutter_number=ln_i,
+                                            confidence=float(item.get("confidence", 0.98) or 0.98),
+                                            frame_id=fid,
+                                            page_index=cf.get("page_index"),
+                                            visual_row_texts=vrows_i,
+                                            status="verified",
+                                        )
                                 line_map[ln_i] = eff_txt_w
                                 line_occluded[ln_i] = is_occ
                                 line_diagnostics[ln_i] = {
@@ -523,7 +556,7 @@ def _run_file_ocr_agent_sync(
                                         db.save_document_line(project_id, ln_i, eff_txt_w, confidence=1.0, frame_id=fid, verified=True)
                                     except Exception:
                                         pass
-                            elif (ln_i not in state.document_lines) and not would_truncate_wrap:
+                            elif is_active_proj and (ln_i not in state.document_lines) and not would_truncate_wrap:
                                 state.document_lines[ln_i] = state.MasterLine(
                                     txt_i,
                                     line_number=ln_i,
@@ -543,13 +576,24 @@ def _run_file_ocr_agent_sync(
                     ocr_errors.append(err_msg)
                     logger.warning("[file_verification_swarm] Fast OCR error on %s: %s", fid, ocr_exc)
         # Finalize all deferred multi-page wrapped lines in O(K) single pass & persist cleanly
-        finalized_wraps = state.finalize_wrapped_lines(
-            [ln_w for ln_w in state.document_lines.keys() if lo <= int(ln_w) <= hi]
-        )
-        for _fln, _ftxt in finalized_wraps.items():
-            if _ftxt and lo <= int(_fln) <= hi:
-                line_map[int(_fln)] = _ftxt
-                if project_id:
+        if is_active_proj:
+            finalized_wraps = state.finalize_wrapped_lines(
+                [ln_w for ln_w in state.document_lines.keys() if lo <= int(ln_w) <= hi]
+            )
+            for _fln, _ftxt in finalized_wraps.items():
+                if _ftxt and lo <= int(_fln) <= hi:
+                    line_map[int(_fln)] = _ftxt
+                    if project_id:
+                        try:
+                            _fid_w = str((line_diagnostics.get(int(_fln)) or {}).get("frame_id") or "")
+                            db.save_document_line(project_id, int(_fln), _ftxt, confidence=1.0, frame_id=_fid_w, verified=True)
+                        except Exception:
+                            pass
+        elif local_wrap_chunks and project_id:
+            for _fln, _chunks in local_wrap_chunks.items():
+                _ftxt = " ".join(c.strip() for c in _chunks if c.strip())
+                if _ftxt and lo <= int(_fln) <= hi:
+                    line_map[int(_fln)] = _ftxt
                     try:
                         _fid_w = str((line_diagnostics.get(int(_fln)) or {}).get("frame_id") or "")
                         db.save_document_line(project_id, int(_fln), _ftxt, confidence=1.0, frame_id=_fid_w, verified=True)
@@ -688,6 +732,22 @@ def _run_filetype_specialist_agent_sync(
     )
     fixes.extend(tuner_fixes)
 
+    # 2B. Bounded 2nd convergence pass when Pass 1 applied fixes and syntax isn't yet valid
+    #     (handles chained interactions like styled-components opener/closer + template interpolation
+    #      or multiline JSX tag repair in a single verification pass!)
+    if tuner_fixes:
+        _syn_p1_ok, _, _ = validate_file_syntax_for_tuning("\n".join(lines_work), tuning_cfg, ext=ext)
+        if _syn_p1_ok is False:
+            lines_work, tuner_fixes_p2 = apply_filetype_tuning_rules(
+                lines_work,
+                line_nums,
+                tuning_cfg,
+                full_path=full_path,
+                ext=ext,
+            )
+            if tuner_fixes_p2:
+                fixes.extend(tuner_fixes_p2)
+
     # 3. Closed-loop `_map.md`-guided targeted re-OCR if byte count or syntax still mismatches!
     reocr_fixes: List[Dict[str, Any]] = []
     if enable_closed_loop_reocr and ocr_result.get("frames_by_id"):
@@ -733,8 +793,12 @@ def _run_filetype_specialist_agent_sync(
         syntax_error_line=syntax_error_line,
     )
 
-    # 6. Persist specialist & closed-loop improvements back to `state.document_lines` & SQLite!
+    # 6. Persist specialist & closed-loop improvements back to `state.document_lines` (ONLY if active project!) & SQLite!
     if fixes:
+        is_active_proj_fix = bool(
+            not project_id
+            or (state.get_current_project_id() and str(project_id) == str(state.get_current_project_id()))
+        )
         seen_fix_lns = set()
         for fix_item in fixes:
             ln_fix = int(fix_item["line_number"])
@@ -743,15 +807,16 @@ def _run_filetype_specialist_agent_sync(
             seen_fix_lns.add(ln_fix)
             idx_pos = line_nums.index(ln_fix)
             new_val = lines_work[idx_pos]
-            existing_ml = state.document_lines.get(ln_fix)
-            fid_keep = ""
-            if existing_ml is not None and hasattr(existing_ml, "meta"):
-                fid_keep = str(existing_ml.meta.get("frame_id") or "")
-                meta_new = dict(existing_ml.meta)
-                meta_new["specialist_fix"] = fix_item["rule_id"]
-                state.document_lines[ln_fix] = state.MasterLine(new_val, **meta_new)
-            else:
-                state.document_lines[ln_fix] = new_val
+            fid_keep = str(((ocr_result.get("line_diagnostics") or {}).get(ln_fix) or {}).get("frame_id") or "")
+            if is_active_proj_fix:
+                existing_ml = state.document_lines.get(ln_fix)
+                if existing_ml is not None and hasattr(existing_ml, "meta"):
+                    fid_keep = fid_keep or str(existing_ml.meta.get("frame_id") or "")
+                    meta_new = dict(existing_ml.meta)
+                    meta_new["specialist_fix"] = fix_item["rule_id"]
+                    state.document_lines[ln_fix] = state.MasterLine(new_val, **meta_new)
+                else:
+                    state.document_lines[ln_fix] = new_val
             if project_id:
                 try:
                     db.save_document_line(project_id, ln_fix, new_val, confidence=1.0, frame_id=fid_keep, verified=True)
@@ -1180,6 +1245,30 @@ class FileVerificationSwarmCoordinator:
         """Updates SQLite `projects.codescan_index` + live telemetry for instant sidebar chip rendering."""
         if not project_id:
             return None
+        with _CODESCAN_INDEX_SYNC_LOCK:
+            return self._sync_file_verification_to_codescan_index_locked(
+                project_id,
+                map_file,
+                ocr_res,
+                sbx_res,
+                cmp_res,
+                duration_ms=duration_ms,
+                specialist_res=specialist_res,
+                triage_res=triage_res,
+            )
+
+    def _sync_file_verification_to_codescan_index_locked(
+        self,
+        project_id: str,
+        map_file: Dict[str, Any],
+        ocr_res: Dict[str, Any],
+        sbx_res: Dict[str, Any],
+        cmp_res: Dict[str, Any],
+        *,
+        duration_ms: int,
+        specialist_res: Optional[Dict[str, Any]] = None,
+        triage_res: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
         proj = db.get_project(project_id)
         if not proj:
             return None
@@ -1275,9 +1364,10 @@ class FileVerificationSwarmCoordinator:
             "pending": sum(1 for e in existing if e.get("verification_status") in ("pending", "undetermined")),
             "has_index": len(existing) > 0,
         }
-        state.latest_telemetry["codescan_index"] = existing
-        state.latest_telemetry["codescan_index_summary"] = summary
-        state.latest_telemetry["codescan_index_project_id"] = project_id
+        if not state.get_current_project_id() or str(project_id) == str(state.get_current_project_id()):
+            state.latest_telemetry["codescan_index"] = existing
+            state.latest_telemetry["codescan_index_summary"] = summary
+            state.latest_telemetry["codescan_index_project_id"] = project_id
         return {"entry": updated_entry, "codescan_index": existing, "summary": summary}
 
     async def verify_single_file(
@@ -1289,6 +1379,7 @@ class FileVerificationSwarmCoordinator:
         run_rapidocr_on_missing: bool = True,
         broadcast: bool = True,
         raise_on_mismatch: bool = False,
+        fast_deterministic_only: bool = False,
     ) -> Dict[str, Any]:
         """Executes the full 3-agent swarm (OCR -> Sandbox -> Attribute Compare) for ONE file."""
         sid = sanitize_session_id(session_id or get_current_session_id())
@@ -1337,6 +1428,7 @@ class FileVerificationSwarmCoordinator:
                     project_id,
                     map_file,
                     ocr_res,
+                    enable_closed_loop_reocr=(not fast_deterministic_only),
                 )
                 triage_res = await asyncio.to_thread(
                     assess_file_reproduction_value,
@@ -1365,6 +1457,7 @@ class FileVerificationSwarmCoordinator:
                 # frames with our latest `_map.md`-guided dark-mode monospace OCR + closed-loop targeted re-OCR!
                 if (
                     run_rapidocr_on_missing
+                    and not fast_deterministic_only
                     and not cmp_res.get("map_accurate")
                     and not ocr_res.get("frames_ocr_ran")
                     and ocr_res.get("covering_frame_ids")
@@ -1576,6 +1669,7 @@ class FileVerificationSwarmCoordinator:
         session_id: Optional[str] = None,
         run_rapidocr_on_missing: bool = True,
         broadcast: bool = True,
+        fast_deterministic_only: bool = False,
     ) -> asyncio.Task:
         """Schedules a single file verification agent swarm task in the background."""
         sid = sanitize_session_id(session_id or get_current_session_id())
@@ -1592,6 +1686,7 @@ class FileVerificationSwarmCoordinator:
                 session_id=sid,
                 run_rapidocr_on_missing=run_rapidocr_on_missing,
                 broadcast=broadcast,
+                fast_deterministic_only=fast_deterministic_only,
             )
         )
         self._tasks[key] = task
@@ -1612,6 +1707,7 @@ class FileVerificationSwarmCoordinator:
         run_rapidocr_on_missing: bool = True,
         broadcast: bool = True,
         raise_on_mismatch: bool = False,
+        fast_deterministic_only: bool = False,
     ) -> Dict[str, Any]:
         """Runs the bounded background swarm across all (or selected) `_map.md` files of a part."""
         sid = sanitize_session_id(session_id or get_current_session_id())
@@ -1629,6 +1725,7 @@ class FileVerificationSwarmCoordinator:
                 session_id=sid,
                 run_rapidocr_on_missing=run_rapidocr_on_missing,
                 broadcast=broadcast,
+                fast_deterministic_only=fast_deterministic_only,
             )
             for mf in targets
         ]

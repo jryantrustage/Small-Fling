@@ -1363,3 +1363,43 @@ async def api_workspace_resume_align_and_continue(payload: WorkspaceResumeContin
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
+
+
+@router.get("/api/dag/autonomous/status")
+async def api_get_autonomous_all_bundles_status(include_matrix: bool = True):
+    """Returns live status and full per-bundle / per-part `_map.json` verification matrix."""
+    from services.autonomous_bundle_orchestrator import get_autonomous_orchestrator_status
+    return await asyncio.to_thread(get_autonomous_orchestrator_status, include_matrix=bool(include_matrix))
+
+
+@router.post("/api/dag/autonomous/reconcile-manifests")
+async def api_reconcile_all_bundle_manifests(payload: Optional[Dict[str, Any]] = None):
+    """Reconciles `_map.json` manifests: purges stale cross-bundle disk exports, re-homes misfiled frames, and creates missing part rows."""
+    from services.autonomous_bundle_orchestrator import reconcile_all_bundle_manifests
+    p = payload or {}
+    return await asyncio.to_thread(
+        reconcile_all_bundle_manifests,
+        auto_rehome_misfiled_frames=bool(p.get("auto_rehome_misfiled_frames", True)),
+    )
+
+
+@router.post("/api/dag/autonomous/run-all")
+async def api_start_autonomous_all_bundles(payload: Optional[Dict[str, Any]] = None):
+    """Starts the continuous autonomous all-bundles DAG runner (capture + isolated G4 OCR + file-swarm + G5 verification)."""
+    from services.autonomous_bundle_orchestrator import start_autonomous_all_bundles_background
+    p = payload or {}
+    return start_autonomous_all_bundles_background(
+        session_id=p.get("session_id"),
+        bundle_ids=p.get("bundle_ids"),
+        run_capture=bool(p.get("run_capture", True)),
+        run_ocr_and_verify=bool(p.get("run_ocr_and_verify", True)),
+        max_passes=int(p.get("max_passes", 3) or 3),
+        serial=p.get("serial"),
+    )
+
+
+@router.post("/api/dag/autonomous/stop")
+async def api_stop_autonomous_all_bundles():
+    """Requests clean cancellation of the autonomous all-bundles DAG runner."""
+    from services.autonomous_bundle_orchestrator import request_stop_autonomous_orchestrator
+    return request_stop_autonomous_orchestrator()

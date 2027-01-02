@@ -270,14 +270,19 @@ def analyze_word_wrap_frame(
         (bottom_wrapped_extra_rows >= 3)
         or (wrap_info.get("is_bottom_wrapped", False) and (w_gutter_cnt < 2 or bottom_wrapped_extra_rows >= 2))
     )
+    # If `probe_map_gutter_bounds_fast` ALREADY detected trusted non-regressed gutter bounds
+    # (e.g. Page 1 L1..L7 where Line 7 is a huge base64 wrap), NEVER misclassify this guttered
+    # frame as a 0-gutter `is_wrapped_continuation` (which would stamp over Lines 1..7 and lose L1..L6)!
+    has_trusted_gutter = bool(not frontier_regressed and gutter_top > 0 and gutter_bottom >= gutter_top)
     is_wrapped_cont = bool(
-        w_gutter_cnt == 0
+        not has_trusted_gutter
+        and w_gutter_cnt == 0
         and w_content_rows >= int(min_wrapped_content_rows)
         and body_lum < float(max_dark_mode_luminance)
     )
 
     # Transition back out of character tracking if real gutter numbers reappeared near frontier
-    if gutter_top > 0 and gutter_bottom >= gutter_top and w_gutter_cnt >= 2:
+    if has_trusted_gutter and w_gutter_cnt >= 2:
         is_wrapped_cont = False
 
     raw_tracked_ln = int(
