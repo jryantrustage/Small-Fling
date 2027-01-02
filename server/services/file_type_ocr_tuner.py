@@ -2023,6 +2023,16 @@ def apply_filetype_tuning_rules(
         tight_colons = sum(1 for s in lines_work if re.search(r'":\S', s))
         prefer_spaced = spaced_colons >= tight_colons
         # Pre-scan repeated JSON property keys (>= 2 occurrences) to detect 1-char dropped key typos (`"groupitle"` -> `"groupTitle"`)
+        _is_openapi_spec = any('"openapi"' in s or '"swagger"' in s for s in lines_work[:25])
+        _openapi_param_names = (
+            {
+                m_op.group(1)
+                for _sl_op in lines_work
+                for m_op in re.finditer(r'"name"\s*:\s*"([A-Za-z_][A-Za-z0-9_-]*)"', _sl_op)
+            }
+            if _is_openapi_spec
+            else set()
+        )
         # Collect Postman `{{varName}}` template variables across the file so 1-char-dropped typos
         # (`{{gatewaysubscriptionke}}` -> `{{gatewaysubscriptionkey}}`) snap to exact declared siblings!
         _postman_vars = {
@@ -2252,9 +2262,21 @@ def apply_filetype_tuning_rules(
                 cur2 = re.sub(r'(:\s*)\[\[(,?\s*)$', r'\1[]\2', cur2)
             if '"raw":' in cur2:
                 cur2 = re.sub(r'("raw":\s*)"(?:\{(?:"|)|\()"(\s*,?\s*)$', r'\1"{}"\2', cur2)
-            if any(tok in cur2 for tok in ("{f", "f{", "{(", ")}/", "idy}", '-number)"', '-id)"', "}}(", "((", "}} {{", "}}f{{", "}}{", "]}", "f(", "{i", "(f", "{sessionID}", "{{tenantKey}", "(servicePath)}")):
+            # Fix #52: OpenAPI/Swagger specs use single-brace `{param}` (NEVER Postman `{{var}}`);
+            # heal any `{i...}` previously mangled to `{{...}}` using declared `"name": "<param>"` params,
+            # and skip Postman `\{i` -> `{{` expansion on OpenAPI/Swagger specs!
+            if _is_openapi_spec and "{{" in cur2 and _openapi_param_names:
+                def _heal_openapi_param(m_oa: re.Match) -> str:
+                    _st_oa = m_oa.group(1)
+                    for _p_cand in ("i" + _st_oa, "I" + _st_oa, "l" + _st_oa, _st_oa):
+                        if _p_cand in _openapi_param_names:
+                            return "/{" + _p_cand + "}"
+                    return m_oa.group(0)
+                cur2 = re.sub(r"/\{\{([A-Za-z0-9_-]+)\}\}", _heal_openapi_param, cur2)
+            if not _is_openapi_spec and any(tok in cur2 for tok in ("{f", "f{", "{(", ")}/", "idy}", '-number)"', '-id)"', "}}(", "((", "}} {{", "}}f{{", "}}{", "]}", "f(", "{i", "(f", "{sessionID}", "{{tenantKey}", "(servicePath)}")):
                 cur2 = re.sub(r'(?<!\{)\{f([A-Za-z0-9_-]+?)y\}', r'{{\1}}', cur2)
-                cur2 = re.sub(r'(?<!\{)(?:\{f|f\{|\(f|\{i)([A-Za-z0-9_-]+)(?:\}\}|\)\)|\})', r'{{\1}}', cur2)
+                cur2 = re.sub(r'(?<!\{)(?:\{f|f\{|\(f)([A-Za-z0-9_-]+)(?:\}\}|\)\)|\})', r'{{\1}}', cur2)
+                cur2 = re.sub(r'(?<!\{)\{i([A-Za-z0-9_-]+)\}\}', r'{{\1}}', cur2)
                 cur2 = re.sub(r'\{\(([A-Za-z0-9_-]+)(?:\)\}|\)\))', r'{{\1}}', cur2)
                 cur2 = re.sub(r'\{\(([A-Za-z0-9_-]+)\)(?=["\\])', r'{{\1}}', cur2)
                 cur2 = re.sub(r'\(\(([A-Za-z0-9_-]+)(?:\}\}|\}|\)\)|(?=["/]))', r'{{\1}}', cur2)
@@ -4323,7 +4345,7 @@ def apply_filetype_tuning_rules(
                 cur2 = re.sub(r"``([^`\n]+`)", r"`\1", cur2)
             # Fix #45: `for (let ] = o; j < ...; j++)` where loop var `j` was OCR-misread as `]`/`1` and `0` as `o`/`O`
             if "for (let " in cur2 and re.search(r"\bfor\s*\(\s*let\s+[\]1]\s*=\s*[0oO]\s*;\s*([a-z])\s*<", cur2):
-                cur2 = re.sub(r"(\bfor\s*\(\s*let\s+)[\]1](\s*=\s*)[0oO](\s*;\s*([a-z])\s*<)", r"\1\4\20\3", cur2)
+                cur2 = re.sub(r"(\bfor\s*\(\s*let\s+)[\]1](\s*=\s*)[0oO](\s*;\s*([a-z])\s*<)", r"\1\4\g<2>0\3", cur2)
             # Fix #44: Blank line inside multiline nullish/OR chain (`expr ??\n\n  }` or `expr ||\n\n  )`) where OCR dropped standalone `''`
             if not cur2.strip() and idx > 0 and nxt.startswith(("}", ")")):
                 _prev_n = lines_work[idx - 1]
@@ -5504,7 +5526,7 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"([A-Za-z0-9_>])\[[lI1](?=[;,):\s|&])", r"\1[]", cur2)
             if cur2.count("[") > cur2.count("]"):
                 cur2 = re.sub(r"(?<!\\)\[([A-Za-z_$][A-Za-z0-9_$]*)l(?=[.,;)\]]|\s*$)", r"[\1]", cur2)
-            cur2 = re.sub(r"\[Y{2,3}-MM-DD\]", "[YYYY-MM-DD]", cur2)
+            # Note (Fix #51): Do NOT blindly rewrite `[YYY-MM-DD]` in comments (source files can contain genuine `[YYY-MM-DD]` comments!)
             cur2 = re.sub(r"\.(then|catch)\(([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>\s*\(\{", r".\1((\2) => {", cur2)
             cur2 = re.sub(r"\.(then|catch)\(([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>", r".\1((\2) =>", cur2)
             # Inside backtick template literal: `$(JSON.stringify(x)` -> `${JSON.stringify(x)}`
@@ -6671,11 +6693,17 @@ def apply_filetype_tuning_rules(
             # 14) Missing `]` on tuple `[a[0], [b],` when `[` exceeds `]` by 1 before `]);`
             if cur2.lstrip().startswith("[") and cur2.rstrip().endswith(",") and cur2.count("[") == cur2.count("]") + 1 and nxt.startswith("]"):
                 cur2 = re.sub(r",(\s*)$", r"],\1", cur2)
-            # 15) `?? ', '` -> `?? '', '` and `'day'')` -> `'day')` (`BillingDateHandler.ts`)
-            if "?? ', '" in cur2 and cur2.count("'") % 2 == 1:
+            # 15) `?? ', '` -> `?? '', '` and `'day'')` -> `'day')` (`BillingDateHandler.ts` — note total quote count can be EVEN when both occur on same line!)
+            if "?? ', '" in cur2:
                 cur2 = cur2.replace("?? ', '", "?? '', '")
-            if re.search(r"'[A-Za-z0-9_-]+''\)", cur2) and cur2.count("'") % 2 == 1:
+            if re.search(r"'[A-Za-z0-9_-]+''\)", cur2):
                 cur2 = re.sub(r"('[A-Za-z0-9_-]+)''(\))", r"\1'\2", cur2)
+            # 15b) Leading `II ` / `Il ` comment prose (`        II ... now run handler`) -> `        // `
+            if re.match(r"^\s+[Il]{2}\s+(?:\.\.\.|[a-z][a-z]+\s+[a-z]+)", cur2) and not any(tok in cur2 for tok in ("=", ";", "{", "}", "(")):
+                cur2 = re.sub(r"^(\s+)[Il]{2}(\s+)", r"\1//\2", cur2, count=1)
+            # 15c) Unclosed single-quoted comparison inside multiline `if (` ending in `;` before `) {` (`=== 'other (please specify);` -> `=== 'other (please specify)'`)
+            if re.search(r"===?\s+'[^'\n]+;\s*$", cur2) and cur2.count("'") % 2 == 1 and nxt.startswith(")"):
+                cur2 = re.sub(r";(\s*)$", r"'\1", cur2)
             # 16) Template literal `+= ~,${expr}";` -> `` += `,${expr}`; ``
             if "+= ~," in cur2 and "${" in cur2 and cur2.rstrip().endswith('";'):
                 cur2 = re.sub(r"\+=\s*~([^\"\n]*\$\{[^\"\n]+)\";(\s*)$", r"+= `\1`;\2", cur2)
@@ -6698,6 +6726,101 @@ def apply_filetype_tuning_rules(
                         if _smc.rstrip().endswith("{"):
                             cur2 = (" " * _ind_mc) + "}"
                         break
+            return cur2, cur
+
+        def _ts_cur2_rules_17(cur2: str, cur: str, idx: int, nxt: str) -> Tuple[str, str]:
+            # Fix #49: 17 high-frequency TS/TSX 0-byte syntax repairs from CommonUI Pt7
+            # 1) Interface method ending with `:` instead of `;` before `}` (`=> TypeName:`)
+            if re.match(r"^\s*[A-Za-z_$][A-Za-z0-9_$]*\??:\s*\([^)\n]*\)\s*=>\s*[A-Za-z0-9_$<>\[\]| ]+:\s*$", cur2) and nxt.startswith("}"):
+                cur2 = re.sub(r":(\s*)$", r";\1", cur2)
+            # 2) `setState(prev) => ({` / `new Promise(resolve) => {` / `renderHook() => fn()};` missing outer `(`
+            if re.search(r"\b(?:set[A-Z][A-Za-z0-9_$]*|new\s+Promise)\([A-Za-z_$][A-Za-z0-9_$]*\)\s*=>\s*\(?\{", cur2):
+                cur2 = re.sub(r"(\b(?:set[A-Z][A-Za-z0-9_$]*|new\s+Promise)\()([A-Za-z_$][A-Za-z0-9_$]*\)\s*=>\s*\(?\{)", r"\1(\2", cur2)
+            if "renderHook() =>" in cur2:
+                cur2 = cur2.replace("renderHook() =>", "renderHook(() =>")
+                cur2 = re.sub(r"\(\)\};(\s*)$", r"()));\1", cur2)
+            # 3) `expect(x).toEqual(arr[0]];` (`]` instead of `)` at EOL when `]` > `[` and `(` > `)`)
+            if "]];" in cur2 and cur2.count("]") == cur2.count("[") + 1 and cur2.count("(") == cur2.count(")") + 1:
+                cur2 = cur2.replace("]];", "]);")
+            # 4) Quoted operator key with both quotes `*`: `*<*:` / `*>*:` -> `'<':`
+            if re.match(r"^\s*\*[=!<>]{1,3}\*:\s+", cur2):
+                cur2 = re.sub(r"^(\s*)\*([=!<>]{1,3})\*:", r"\1'\2':", cur2)
+            # 5) Doubled return-type colon `):: Type => {` -> `): Type => {`
+            if ")::" in cur2:
+                cur2 = cur2.replace(")::", "):")
+            # 6) Mismatched `"word'` inside union type (`| "boolean' |`) -> `| 'boolean' |`
+            if ' | "' in cur2 and "' |" in cur2:
+                cur2 = re.sub(r'(\|\s*)"([A-Za-z0-9_$-]+)\'(?=\s*[|;])', r"\1'\2'", cur2)
+            # 7) `switch ((expr) {` extra `(` when `(` == `)` + 1
+            if "switch ((" in cur2 and cur2.count("(") == cur2.count(")") + 1:
+                cur2 = cur2.replace("switch ((", "switch (")
+            # 8) `return *";` -> `return '';` and `.replace(/.../, *-')` -> `, '-')`
+            if 'return *";' in cur2:
+                cur2 = cur2.replace('return *";', "return '';")
+            if ", *-')" in cur2:
+                cur2 = cur2.replace(", *-')", ", '-')")
+            # 9) React hook dep array `} [deps]);` / `}. [deps]` -> `}, [deps]);`
+            if re.match(r"^\s*\}[.\s]\s*\[", cur2):
+                cur2 = re.sub(r"^(\s*\})[.\s]\s*(\[)", r"\1, \2", cur2)
+            # 10) Missing union pipe between quoted literals (`'in''mm'|` -> `'in'|'mm'|`)
+            if "''" in cur2 and "|" in cur2 and re.search(r"'[a-zA-Z0-9_-]+''[a-zA-Z0-9_-]+'", cur2):
+                cur2 = re.sub(r"('[a-zA-Z0-9_-]+')('[a-zA-Z0-9_-]+')", r"\1|\2", cur2)
+            # 11) `export f a, b, c};` -> `export { a, b, c };`
+            if re.match(r"^\s*export\s+f\s+[^}\n]+\};\s*$", cur2):
+                cur2 = re.sub(r"^(\s*export\s+)f(\s+)", r"\1{\2", cur2)
+            # 12) `let store = {{;` / `const x = {{;` -> `= {};`
+            if "= {{;" in cur2:
+                cur2 = cur2.replace("= {{;", "= {};")
+            # 13) JSX prop `={ident${tyle}` -> `={identStyle}` (`S` OCR'd as `$`, `{` inserted)
+            if "${tyle}" in cur2 and re.search(r"=\{[A-Za-z_$][A-Za-z0-9_$]*\$\{tyle\}", cur2):
+                cur2 = cur2.replace("${tyle}", "Style}")
+            # 14) Block comment ` *//////////////` missing leading `/` -> `/*//////////////`
+            if re.match(r"^\s*\*/{4,}\s*$", cur2) and nxt.startswith("*"):
+                cur2 = re.sub(r"^(\s*)\*(/{4,})", r"\1/*\2", cur2)
+            # Fix #50: 6 high-yield DIXUI/CommonUI 0-byte TS/TSX patterns
+            # 15) `import ... from '..'../../x'` (`/` misread as `'`) & `import ... from 'x'.` (`.` -> `;`)
+            if cur2.lstrip().startswith("import ") and " from " in cur2:
+                cur2 = re.sub(r"(from\s+'(?:\.\./)*\.\.)'(\.\./)", r"\1/\2", cur2)
+                if re.search(r"from\s+['\"][^'\"\n]+['\"]\.\s*$", cur2):
+                    cur2 = re.sub(r"\.(\s*)$", r";\1", cur2)
+            # 16) `styled(Comp)<{ prop: Type >>*` (already has `<{` but `}>` misread as `>>` + `*`)
+            if "styled" in cur2 and ">>" in cur2 and "<{" in cur2:
+                cur2 = re.sub(r"(\bstyled(?:\.[A-Za-z0-9_$]+|\([^)\n]+\))<\{[^>\n]+?)>>\s*['*`~]?\s*$", r"\1}>`", cur2)
+            # 17) Arrow function opener `)=>([` before `const`/`let`/`return`/`if` -> `) => {`
+            if cur2.rstrip().endswith((")=>([", ") => ([", ")=>({", ")=>([ ")) and nxt and nxt.startswith(("const ", "let ", "var ", "return ", "if ", "try ", "await ")):
+                cur2 = re.sub(r"\)\s*=>\s*\([\[\{]\s*$", ") => {", cur2)
+            # 18) JSX empty string prop `alt=*: ` -> `alt='' `
+            if ext in (".tsx", ".jsx") and "=*: " in cur2:
+                cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$-]*)=\*:(?=\s|$|/?>)", r"\1=''", cur2)
+            # 19) Trailing `.` on destructured default param before `}: IProps` -> `,`
+            if re.match(r"^\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*[A-Za-z_$][A-Za-z0-9_$.]+\.\s*$", cur2) and nxt.startswith("}"):
+                cur2 = re.sub(r"\.(\s*)$", r",\1", cur2)
+            # Fix #51: High-yield DIXUI/InsuranceApp general TS/TSX rules:
+            # 20) `const f a, b } =` / `let f a, b } =` -> `const { a, b } =`
+            if re.match(r"^\s*(?:const|let|var)\s+f\s+[A-Za-z_$][^}\n]*\}\s*=", cur2):
+                cur2 = re.sub(r"^(\s*(?:const|let|var)\s+)f(\s+)", r"\1{\2", cur2)
+            # 21) `await vi.waitFor() =>` / `waitFor() =>` -> `waitFor(() =>`
+            if "waitFor() =>" in cur2:
+                cur2 = cur2.replace("waitFor() =>", "waitFor(() =>")
+            # 22) Bare `css` before indented CSS custom property (`--var: ...;`) closed by `` ` `` -> `` css` ``
+            if re.match(r"^\s*css\s*$", cur2) and nxt and (nxt.startswith("--") or re.match(r"^[a-z-]+\s*:", nxt)):
+                if any(lines_work[_kc].strip().startswith("`") for _kc in range(idx + 1, min(len(lines_work), idx + 20))):
+                    cur2 = cur2.rstrip() + "`"
+            # 23) Missing ` => {` at end of typed arrow header (`export const fn = (...): string[]\n    const ...`)
+            if re.match(r"^\s*(?:export\s+)?const\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*(?:async\s+)?\([^)\n]*\)\s*:\s*[A-Za-z0-9_$<>\[\]| ]+\s*$", cur2) and nxt and nxt.startswith(("const ", "let ", "var ", "return ", "if ", "try ")):
+                cur2 = cur2.rstrip() + " => {"
+            # 24) Jest `.toEqual();` with dropped `{}` -> `.toEqual({});`
+            if ".toEqual();" in cur2:
+                cur2 = cur2.replace(".toEqual();", ".toEqual({});")
+            # 25) CTC CamelCase doubled capital+lowercase (`isReviewSsegment` -> `isReviewSegment` when sibling ident exists!)
+            if re.search(r"\b[a-z][A-Za-z0-9]*[A-Z][a-z]{2,}\b", cur2):
+                def _fix_ctc_camel(m_cc: re.Match) -> str:
+                    _w = m_cc.group(0)
+                    _cand = m_cc.group(1) + m_cc.group(2) + m_cc.group(4)
+                    if m_cc.group(2).lower() == m_cc.group(3) and _cand in _ts_file_idents:
+                        return _cand
+                    return _w
+                cur2 = re.sub(r"\b([a-z][A-Za-z0-9]*)([A-Z])([a-z])([a-z]{2,})\b", _fix_ctc_camel, cur2)
             return cur2, cur
 
         for _ts_pass in range(3):
@@ -6886,6 +7009,7 @@ def apply_filetype_tuning_rules(
                 cur2, cur = _ts_cur2_rules_14(cur2, cur, idx, nxt)
                 cur2, cur = _ts_cur2_rules_15(cur2, cur, idx, nxt)
                 cur2, cur = _ts_cur2_rules_16(cur2, cur, idx, nxt)
+                cur2, cur = _ts_cur2_rules_17(cur2, cur, idx, nxt)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_OPERATOR_OCR")
                     cur = cur2
@@ -7809,6 +7933,34 @@ def reconcile_whitespace_encoding_with_map(
                         if t_ok_g4 or cur_db == 0:
                             return lines_work, fixes
 
+    # Case 0C (Fix #51b): Over-counted spaces inside pure-whitespace quoted string literals (`'     '` -> `'    '`)
+    # Teams monospace thin single quotes `'   '` leave extra padding inside their cell, causing +1 space count!
+    # ONLY applies when `cur_db > 0` and trimming 1 space from a >=4-space quoted literal hits EXACT 0-byte match!
+    if cur_db in (1, 2) and ext in (".ts", ".tsx", ".js", ".jsx"):
+        _ws_lit_idxs = [
+            idx_w for idx_w, s_w in enumerate(lines_work)
+            if re.search(r"' {4,}'", s_w)
+        ]
+        if len(_ws_lit_idxs) == cur_db:
+            cand_wl = list(lines_work)
+            for idx_w in _ws_lit_idxs:
+                cand_wl[idx_w] = re.sub(r"' ( {3,})'", r"'\1'", cand_wl[idx_w], count=1)
+            tb_wl = "\n".join(cand_wl)
+            t_ok_wl, _, _, _ = exact_lf_crlf_match(
+                exp_bytes,
+                len(tb_wl.encode("utf-8")),
+                len(tb_wl.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+            )
+            if t_ok_wl:
+                for idx_w in _ws_lit_idxs:
+                    fixes.append({
+                        "line_number": line_nums[idx_w] if idx_w < len(line_nums) else idx_w + 1,
+                        "rule_id": "WHITESPACE_QUOTED_LITERAL_1SP_SNAP",
+                        "before": lines_work[idx_w][:80],
+                        "after": cand_wl[idx_w][:80],
+                    })
+                return cand_wl, fixes
+
     # Case A: Literal `\t` tab-stop recovery when LF or CRLF byte count exceeds `_map.md` `expected_bytes`
     #         Supports BOTH:
     #           (1) Pure tab-indented files (e.g. Postman `.json` collections where Teams renders `\t` as 4 spaces!)
@@ -7946,6 +8098,43 @@ def reconcile_whitespace_encoding_with_map(
                     "after": cand_work[di][:80],
                 })
                 return cand_work, fixes
+
+    # Case A3 (Fix #48): Uniform base tab/space indentation restoration (e.g. copy-pasted JSON fixtures
+    # where every non-empty line including line 1 `{` starts with `\t\t`, `expected_bytes - cur_bytes == k * N`!)
+    # Strictly requires exact 0-byte LF/CRLF match AND valid syntax so there are zero false positives!
+    if cur_db < 0 and ext in (".json", ".ts", ".tsx", ".js", ".jsx", ".yaml", ".yml", ".xml", ".html", ".sql"):
+        _non_empty_cnt = sum(1 for s in lines_work if s.strip())
+        if _non_empty_cnt >= 4:
+            _has_tabs = any(s.startswith("\t") for s in lines_work)
+            _prefix_chars = ("\t", " ") if _has_tabs else (" ", "\t")
+            for _pch in _prefix_chars:
+                for _k_base in (1, 2, 3, 4):
+                    _delta_add = _k_base * _non_empty_cnt
+                    # Quick pre-filter before allocating candidate copy
+                    if not any(
+                        abs((base_b + _delta_add) - exp_bytes) <= 2
+                        for base_b in (lf_bytes, crlf_bytes)
+                    ):
+                        continue
+                    _pref = _pch * _k_base
+                    cand_base = [(_pref + s) if s.strip() else s for s in lines_work]
+                    tb_base = "\n".join(cand_base)
+                    t_syn_b, _, _ = validate_file_syntax_for_tuning(tb_base, cfg, ext=ext)
+                    t_ok_b, _, _, _ = exact_lf_crlf_match(
+                        exp_bytes,
+                        len(tb_base.encode("utf-8")),
+                        len(tb_base.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+                    )
+                    if t_syn_b is not False and t_ok_b:
+                        for idx_b in range(len(lines_work)):
+                            if cand_base[idx_b] != lines_work[idx_b]:
+                                fixes.append({
+                                    "line_number": line_nums[idx_b] if idx_b < len(line_nums) else idx_b + 1,
+                                    "rule_id": "WHITESPACE_UNIFORM_BASE_INDENT_RECOVERY",
+                                    "before": lines_work[idx_b][:80],
+                                    "after": cand_base[idx_b][:80],
+                                })
+                        return cand_base, fixes
 
     # Case B: Invisible auto-indent spaces on empty blank lines (`cur_db < 0`)
     if cur_db < 0:

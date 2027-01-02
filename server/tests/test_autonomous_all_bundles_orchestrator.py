@@ -623,3 +623,129 @@ def test_fixes_39_to_43_json_ts_repairs_and_capture_only_mode():
     assert rep_ts[17].strip() == "};"
     ok_ts, err_ts, _ = validate_file_syntax_for_tuning("\n".join(rep_ts), cfg_ts, ext=".ts")
     assert ok_ts is True, f"TS failed after Fixes #40/#42/#43: {err_ts}"
+
+
+def test_fixes_45_to_48_ts_patterns_and_uniform_base_tab_indent_recovery():
+    from services.file_type_ocr_tuner import (
+        apply_filetype_tuning_rules,
+        get_ocr_tuning_for_file,
+        reconcile_whitespace_encoding_with_map,
+        validate_file_syntax_for_tuning,
+    )
+
+    # 1. Fix #45/#47/#48b TS patterns: `**· Il`, `for (let ] = o; j <`, `.find({ k }) =>`, `number[] I string;`,
+    #    `?? ', '` + `'day'')`, `II ... comment`, `=== 'other';` inside multiline `if (`
+    ts_lines = [
+        "const fn = (arr: Array<{ k: string }>, code: string | null, x?: string): number[] I string => {",
+        "  const found = arr.find({ k }) => k === 'a');",
+        "  for (let ] = o; j < arr.length; j++) {",
+        "    if (code !== null && (code === **· Il code === 'X')) {",
+        "      II ... comment prose line",
+        "      const s = (x ?? ', 'a').replace('x', 'day'');",
+        "      if (",
+        "        s.length > 0 &&",
+        "        s === 'other (please specify);",
+        "      ) {",
+        "        return [j];",
+        "      }",
+        "    }",
+        "  }",
+        "  return found ? 'ok' : '';",
+        "};",
+    ]
+    cfg_ts = get_ocr_tuning_for_file("InsuranceApp/src/Handler.ts", ".ts")
+    rep_ts, _ = apply_filetype_tuning_rules(ts_lines, list(range(1, len(ts_lines) + 1)), cfg_ts, full_path="Handler.ts", ext=".ts")
+    assert "number[] | string" in rep_ts[0]
+    assert "arr.find(({ k }) =>" in rep_ts[1]
+    assert "for (let j = 0; j <" in rep_ts[2]
+    assert "code === '*' ||" in rep_ts[3]
+    assert rep_ts[4].lstrip().startswith("// ... comment")
+    assert "x ?? '', 'a'" in rep_ts[5] and "'day')" in rep_ts[5]
+    assert rep_ts[8].rstrip().endswith("'other (please specify)'")
+    ok_ts, err_ts, _ = validate_file_syntax_for_tuning("\n".join(rep_ts), cfg_ts, ext=".ts")
+    assert ok_ts is True, f"TS failed after Fixes #45-#48b: {err_ts}"
+
+    # 2. Fix #48 Uniform Base Tab Indent Recovery (`\t\t` prepended to every non-empty line -> exact 0B match!)
+    json_base_zero = [
+        "{",
+        '\t"a": 1,',
+        '\t"b": [',
+        "\t\t{",
+        '\t\t\t"c": 2',
+        "\t\t}",
+        "\t]",
+        "}",
+    ]
+    json_with_base2 = ["\t\t" + s for s in json_base_zero]
+    expected_bytes_crlf = len("\r\n".join(json_with_base2).encode("utf-8"))
+    cfg_j = get_ocr_tuning_for_file("InsuranceApp/test/quote.json", ".json")
+    rec_lines, rec_fixes = reconcile_whitespace_encoding_with_map(
+        json_base_zero,
+        list(range(1, len(json_base_zero) + 1)),
+        {"expected_lines": len(json_base_zero), "expected_bytes": expected_bytes_crlf},
+        cfg_j,
+        ext=".json",
+    )
+    assert rec_lines == json_with_base2
+    assert any(f.get("rule_id") == "WHITESPACE_UNIFORM_BASE_INDENT_RECOVERY" for f in rec_fixes)
+
+    # 3. Fix #46 Zero-Regression Guard in `_run_filetype_specialist_agent_sync`
+    from services.file_verification_swarm import _run_filetype_specialist_agent_sync
+    exact_ts = "export const ok = 1;\nexport const two = 2;"
+    ocr_stub = {
+        "code_body": exact_ts,
+        "body_pairs": [(3, "export const ok = 1;"), (4, "export const two = 2;")],
+        "line_diagnostics": {},
+        "frames_by_id": {},
+    }
+    mf_stub = {
+        "full_path": "CommonUI/src/ok.ts",
+        "file_type": ".ts",
+        "expected_lines": 2,
+        "expected_bytes": len(exact_ts.encode("utf-8")),
+    }
+    spec_res = _run_filetype_specialist_agent_sync("", mf_stub, ocr_stub, enable_closed_loop_reocr=False)
+    assert spec_res.get("already_exact_preserved") is True
+    assert spec_res.get("fixes_applied") == 0
+    assert spec_res.get("syntax_valid") is True
+
+    # 4. Fix #50/#51: Preserve genuine `[YYY-MM-DD]` comments, snap `'     '` -> `'    '` on exact 0B match,
+    #    `const f a, b } =`, `await vi.waitFor() =>`, bare `css` before `--var:`, `.toEqual();` -> `.toEqual({});`
+    ts51 = [
+        "const x = 1; // date of birth [YYY-MM-DD] (required).",
+        "const f a, b } = { a: 1, b: 2 };",
+        "export const run = async (vi: any) => {",
+        "  await vi.waitFor() => expect(a).toEqual();",
+        "  return b;",
+        "};",
+    ]
+    rep51, _ = apply_filetype_tuning_rules(ts51, list(range(1, len(ts51) + 1)), cfg_ts, full_path="T51.ts", ext=".ts")
+    assert "[YYY-MM-DD]" in rep51[0], "Fix #51 MUST NOT over-fix genuine [YYY-MM-DD] comments!"
+    assert rep51[1] == "const { a, b } = { a: 1, b: 2 };"
+    assert "vi.waitFor(() => expect(a).toEqual({}));" in rep51[3]
+    ws_lines = ["test.each([undefined, null, '', '     '])('x', () => {});"]
+    ws_exp = len("test.each([undefined, null, '', '    '])('x', () => {});".encode("utf-8"))
+    rec_ws, fx_ws = reconcile_whitespace_encoding_with_map(
+        ws_lines, [1], {"expected_lines": 1, "expected_bytes": ws_exp}, cfg_ts, ext=".ts"
+    )
+    assert rec_ws[0] == "test.each([undefined, null, '', '    '])('x', () => {});"
+    assert any(f.get("rule_id") == "WHITESPACE_QUOTED_LITERAL_1SP_SNAP" for f in fx_ws)
+
+    # 5. Fix #52: OpenAPI/Swagger `{insuranceAppId}` MUST NOT be mangled to `{{nsuranceAppId}}`,
+    #    and previously mangled `{{nsuranceAppId}}` self-heals from declared `"name": "insuranceAppId"`!
+    oa_lines = [
+        "{",
+        '  "openapi": "3.0.0",',
+        '  "paths": {',
+        '    "/v1/apps/{insuranceAppId}": {',
+        '      "get": { "parameters": [{ "name": "insuranceAppId", "in": "path" }] }',
+        "    },",
+        '    "/v1/cancel/{{nsuranceAppId}}": {',
+        '      "post": { "parameters": [{ "name": "insuranceAppId", "in": "path" }] }',
+        "    }",
+        "  }",
+        "}",
+    ]
+    rep_oa, _ = apply_filetype_tuning_rules(oa_lines, list(range(1, len(oa_lines) + 1)), cfg_j, full_path="swagger-output.json", ext=".json")
+    assert '"/v1/apps/{insuranceAppId}"' in rep_oa[3]
+    assert '"/v1/cancel/{insuranceAppId}"' in rep_oa[6]

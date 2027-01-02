@@ -662,6 +662,7 @@ def _run_filetype_specialist_agent_sync(
     from services.file_type_ocr_tuner import (
         apply_filetype_tuning_rules,
         diagnose_file_mismatch_from_sandbox,
+        exact_lf_crlf_match,
         get_ocr_tuning_for_file,
         reconcile_whitespace_encoding_with_map,
         run_closed_loop_targeted_reocr,
@@ -700,10 +701,13 @@ def _run_filetype_specialist_agent_sync(
     # Fix #46 Zero-Regression Pre-Check: if persisted `document_lines` ALREADY passes
     # 100% syntax validation AND exact line/byte match against `_map.json`, NEVER mutate it!
     raw_syn_ok, _, _ = validate_file_syntax_for_tuning(raw_body_snap, tuning_cfg, ext=ext)
+    _raw_lf_b = len(raw_body_snap.encode("utf-8"))
+    _raw_crlf_b = len(raw_body_snap.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+    _raw_exact_b = bool(exp_bytes_mf <= 0 or exact_lf_crlf_match(exp_bytes_mf, _raw_lf_b, _raw_crlf_b)[0])
     if (
         raw_syn_ok is True
         and (exp_lines_mf <= 0 or len(raw_lines_snapshot) == exp_lines_mf)
-        and (exp_bytes_mf <= 0 or exact_lf_crlf_match(raw_body_snap, exp_bytes_mf))
+        and _raw_exact_b
     ):
         ocr_result["syntax_valid"] = True
         ocr_result["syntax_error"] = ""
